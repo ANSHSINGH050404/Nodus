@@ -326,6 +326,7 @@ pub enum ModalKind {
     RenameEntry { relative: PathBuf, current_name: String },
     DeleteConfirm { relative: PathBuf, is_folder: bool },
     WorkspaceSwitcher,
+    QuickSwitcher,
     ShortcutsHelp,
 }
 
