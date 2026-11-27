@@ -1,0 +1,88 @@
+name: Windows release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Check release tag
+        shell: pwsh
+        run: |
+          $manifest = Get-Content Cargo.toml -Raw
+          $match = [regex]::Match($manifest, '(?m)^version\s*=\s*"([^"]+)"')
+          if (-not $match.Success) { throw "Cargo.toml package version was not found" }
+          $cargoVersion = $match.Groups[1].Value
+          $tagVersion = $env:GITHUB_REF_NAME -replace '^v', ''
+          if ($tagVersion -ne $cargoVersion) {
+            throw "Tag $env:GITHUB_REF_NAME must match Cargo.toml version $cargoVersion"
+          }
+          "NODUS_VERSION=$cargoVersion" >> $env:GITHUB_ENV
+
+      - name: Add Windows SDK shader compiler
+        shell: pwsh
+        run: |
+          $sdkBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $fxc = Get-ChildItem $sdkBin -Filter fxc.exe -Recurse |
+            Where-Object { $_.FullName -match '\\x64\\fxc\.exe$' } |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
+            Select-Object -First 1
+          if (-not $fxc) { throw "fxc.exe was not found in the Windows SDK" }
+          "$(Split-Path $fxc.FullName)" >> $env:GITHUB_PATH
+
+      - name: Test Windows build
+        run: cargo test --locked --target x86_64-pc-windows-msvc
+
+      - name: Build release binary
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc
+
+      - name: Sign application binary when certificate is configured
+        env:
+          NODUS_SIGNING_PFX_BASE64: ${{ secrets.NODUS_SIGNING_PFX_BASE64 }}
+          NODUS_SIGNING_PFX_PASSWORD: ${{ secrets.NODUS_SIGNING_PFX_PASSWORD }}
+        shell: pwsh
+        run: ./installer/sign.ps1 'target\x86_64-pc-windows-msvc\release\nodus.exe'
+
+      - name: Package installer and checksum
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) { throw "Inno Setup compiler was not found at $iscc" }
+          & $iscc "/DAppVersion=$env:NODUS_VERSION" 'installer\nodus.iss'
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
+          $installer = "dist\Nodus-Setup-$env:NODUS_VERSION.exe"
+          if (-not (Test-Path $installer)) { throw "Installer was not created" }
+
+      - name: Sign installer when certificate is configured
+        env:
+          NODUS_SIGNING_PFX_BASE64: ${{ secrets.NODUS_SIGNING_PFX_BASE64 }}
+          NODUS_SIGNING_PFX_PASSWORD: ${{ secrets.NODUS_SIGNING_PFX_PASSWORD }}
+        shell: pwsh
+        run: ./installer/sign.ps1 "dist\Nodus-Setup-$env:NODUS_VERSION.exe"
+
+      - name: Create installer checksum
+        shell: pwsh
+        run: |
+          $installer = "dist\Nodus-Setup-$env:NODUS_VERSION.exe"
+          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  Nodus-Setup-$env:NODUS_VERSION.exe" | Set-Content "$installer.sha256" -Encoding ascii
+
+      - name: Create draft GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release create $env:GITHUB_REF_NAME `
+            "dist\Nodus-Setup-$env:NODUS_VERSION.exe" `
+            "dist\Nodus-Setup-$env:NODUS_VERSION.exe.sha256" `
+            --draft `
+            --title "Nodus $env:NODUS_VERSION" `
+            --generate-notes
