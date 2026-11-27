@@ -19,10 +19,11 @@ Workspace leaves its files unchanged.
 
 Nodus is under active development. The local-first core includes a Markdown
 workspace, note editor, WikiLinks, full-text search, tags, backlinks, a local
-and global link graph, quick switching, daily notes, and image previews for
-Markdown embeds. Attachments remain ordinary files in the workspace and can be
-opened from the file explorer. Obsidian Canvas, community plugins, and online
-sync or publishing are outside this local-core phase.
+and global link graph, quick switching, daily notes, image previews for
+Markdown embeds, multiple color themes, split panes, and a command palette.
+Attachments remain ordinary files in the workspace and can be opened from the
+file explorer. Obsidian Canvas, community plugins, and online sync or
+publishing are outside this local-core phase.
 
 ## Keyboard shortcuts
 
@@ -32,6 +33,33 @@ sync or publishing are outside this local-core phase.
 - `Ctrl/Cmd+D`: open today's daily note
 - `Ctrl/Cmd+G`: open or close the graph view
 - `Ctrl/Cmd+Shift+B`: show or hide backlinks
+- `Ctrl/Cmd+T`: cycle through color themes
+- `Ctrl/Cmd+\`: split editor vertically
+- `Ctrl/Cmd+-`: split editor horizontally
+- `Ctrl/Cmd+Shift+U`: remove split
+- `Ctrl/Cmd+1`: focus primary pane
+- `Ctrl/Cmd+2`: focus secondary pane
+
+## Color themes
+
+Nodus ships with several themes you can cycle through with `Ctrl/Cmd+T`:
+
+- **Dark** — muted amber accent (default)
+- **Nord** — arctic blue-grey
+- **Dracula** — dark purple/pink
+- **Catppuccin Mocha** — warm brown/mauve
+- **One Dark** — Atom-style dark
+
+The theme toggle button (palette icon) sits in the header next to the graph view button.
+
+## Split panes
+
+Open a note in two panes side-by-side (vertical split) or stacked (horizontal split):
+
+- `Ctrl/Cmd+\` — split vertically
+- `Ctrl/Cmd+-` — split horizontally
+- `Ctrl/Cmd+Shift+U` — remove split
+- `Ctrl/Cmd+1` / `Ctrl/Cmd+2` — focus primary or secondary pane
 
 ## Stack
 
