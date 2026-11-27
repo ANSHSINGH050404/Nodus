@@ -7,6 +7,7 @@ pub mod editor;
 pub mod quick_switcher;
 pub mod search_panel;
 pub mod sidebar;
+pub mod tags;
 pub mod state;
 pub mod text_field;
 pub mod theme;
@@ -1518,10 +1519,21 @@ impl NodusRoot {
                 let Some(editor) = note_tab.editor.as_ref() else {
                     return div().into_any_element();
                 };
+                let backlinks = self
+                    .runtime
+                    .as_ref()
+                    .and_then(|rt| rt.index.links().backlinks(&note_tab.note).first().map(|_| rt.index.links().backlinks(&note_tab.note).to_vec()))
+                    .unwrap_or_default();
+                let show_backlinks = self.backlinks_open && !backlinks.is_empty();
                 div()
                     .flex_1()
                     .min_h_0()
+                    .flex()
+                    .flex_col()
                     .child(editor.clone())
+                    .when(show_backlinks, |el| {
+                        el.child(render_backlinks_panel(&backlinks))
+                    })
                     .into_any_element()
             }
             None => empty_state(
@@ -2244,4 +2256,54 @@ fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("enter", FieldSubmit, Some("NodusTextField")),
         KeyBinding::new("escape", FieldCancel, Some("NodusTextField")),
     ]);
+}
+
+fn render_backlinks_panel(backlinks: &[crate::backlinks::Backlink]) -> AnyElement {
+    div()
+        .mt(px(12.0))
+        .pt(px(8.0))
+        .border_t_1()
+        .border_color(theme::BORDER)
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(
+            div()
+                .text_xs()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme::MUTED)
+                .child("Backlinks"),
+        )
+        .children(backlinks.iter().map(|bl| {
+            render_backlink_row(bl)
+        }))
+        .into_any_element()
+}
+
+fn render_backlink_row(bl: &crate::backlinks::Backlink) -> AnyElement {
+    div()
+        .px(px(8.0))
+        .py(px(4.0))
+        .rounded(px(4.0))
+        .bg(theme::SURFACE_2)
+        .border_1()
+        .border_color(theme::BORDER)
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::SURFACE_HOVER))
+        .child(
+            div()
+                .text_sm()
+                .text_color(theme::FG)
+                .child(bl.source.title()),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme::MUTED)
+                .child(bl.snippet.clone()),
+        )
+        .into_any_element()
 }

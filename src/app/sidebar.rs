@@ -12,6 +12,7 @@ use crate::app::{
     assets::icon,
     components::{badge, empty_state, icon_button, secondary_button},
     state::{SidebarMode, TreeRow},
+    tags::{extract_tags, group_notes_by_tag},
     theme,
 };
 use crate::workspace::FileKind;
@@ -186,13 +187,7 @@ fn render_sidebar_body(
             .text_color(theme::MUTED)
             .child("Workspace search activates once the search branch is merged.")
             .into_any_element(),
-        SidebarMode::Tags => div()
-            .flex_1()
-            .p(px(12.0))
-            .text_sm()
-            .text_color(theme::MUTED)
-            .child("Tags view activates once the PKM metadata branch is merged.")
-            .into_any_element(),
+        SidebarMode::Tags => render_tags_view(root, cx).into_any_element(),
     }
 }
 
@@ -406,4 +401,75 @@ fn render_tree_row(
                 theme::SURFACE_2,
             ))
         })
+}
+
+fn render_tags_view(root: &mut NodusRoot, _cx: &mut Context<NodusRoot>) -> impl IntoElement {
+    let Some(runtime) = &root.runtime else {
+        return div()
+            .flex_1()
+            .p(px(12.0))
+            .text_sm()
+            .text_color(theme::MUTED)
+            .child("No workspace open")
+            .into_any_element();
+    };
+
+    let (notes, _unreadable) = runtime.workspace.read_all_notes();
+    let by_tag = group_notes_by_tag(&notes);
+
+    if by_tag.is_empty() {
+        return div()
+            .flex_1()
+            .p(px(12.0))
+            .text_sm()
+            .text_color(theme::MUTED)
+            .child("No tags found in workspace")
+            .into_any_element();
+    }
+
+    div()
+        .flex_1()
+        .p(px(12.0))
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .children(by_tag.iter().map(|(tag, note_ids)| {
+            render_tag_row(tag, note_ids.len())
+        }))
+        .into_any_element()
+}
+
+fn render_tag_row(tag: &str, count: usize) -> impl IntoElement {
+    div()
+        .px(px(8.0))
+        .py(px(4.0))
+        .rounded(px(5.0))
+        .bg(theme::SURFACE_2)
+        .border_1()
+        .border_color(theme::BORDER)
+        .flex()
+        .items_center()
+        .justify_between()
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::SURFACE_HOVER))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(icon("tag", 13.0, theme::MUTED))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme::FG)
+                        .child(format!("#{tag}")),
+                ),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme::MUTED)
+                .child(count.to_string()),
+        )
+        .into_any_element()
 }
