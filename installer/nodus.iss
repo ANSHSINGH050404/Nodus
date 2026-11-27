@@ -7,6 +7,7 @@ AppId={{E45DE8C1-572C-4E91-8D49-B21468427A92}
 AppName=Nodus
 AppVersion={#AppVersion}
 AppPublisher=Nodus
+SetupIconFile=..\resources\nodus.ico
 DefaultDirName={localappdata}\Programs\Nodus
 DefaultGroupName=Nodus
 UninstallDisplayName=Nodus
