@@ -26,7 +26,9 @@ fn main() {
     let def = manifest.join("resources").join("ktmw32.def");
     let library = out_dir.join("libktmw32.a");
 
-    let needs_generate = !library.exists()\n        || std::fs::metadata(&library).map(|m| m.len()).unwrap_or(0) == 0;\n    if needs_generate {
+    let needs_generate = !library.exists()
+        || std::fs::metadata(&library).map(|m| m.len()).unwrap_or(0) == 0;
+    if needs_generate {
         let Some(lld) = find_rust_lld() else {
             println!(
                 "cargo:warning=rust-lld was not found; if linking fails with -lktmw32, install a toolchain that ships it"
