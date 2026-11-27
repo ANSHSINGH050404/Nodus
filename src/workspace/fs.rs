@@ -1,0 +1,255 @@
+//! Safe filesystem operations for a workspace. Nothing in this module deletes
+//! a user file permanently: deletion goes to the operating system's trash.
+
+use anyhow::{Context, Result, bail};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use crate::notes::{NoteId, is_markdown_path, is_safe_file_name, note_file_name};
+
+/// Write a file atomically: a temporary file in the same directory is flushed
+/// to disk, then renamed over the destination.
+pub fn atomic_write(path: &Path, contents: &str) -> Result<()> {
+    let parent = path
+        .parent()
+        .with_context(|| format!("{} has no parent directory", path.display()))?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)
+        .with_context(|| format!("could not create a temporary file in {}", parent.display()))?;
+    temp.write_all(contents.as_bytes())
+        .context("could not write the temporary file")?;
+    temp.flush().context("could not flush the temporary file")?;
+    temp.as_file()
+        .sync_all()
+        .context("could not sync the temporary file")?;
+    temp.persist(path)
+        .map_err(|error| error.error)
+        .with_context(|| format!("could not replace {}", path.display()))?;
+    Ok(())
+}
+
+pub fn read_note(path: &Path) -> Result<String> {
+    let bytes = fs::read(path).with_context(|| format!("could not read {}", path.display()))?;
+    String::from_utf8(bytes).with_context(|| format!("{} is not valid UTF-8", path.display()))
+}
+
+/// Create a new, empty Markdown note, choosing a unique name when one exists.
+pub fn create_note(root: &Path, parent: &Path, title: &str) -> Result<NoteId> {
+    let parent_abs = safe_join(root, parent)?;
+    if !parent_abs.is_dir() {
+        bail!("{} is not a folder", parent.display());
+    }
+    let file_name =
+        note_file_name(title).with_context(|| format!("{title:?} is not a valid note title"))?;
+    let path = unique_path(&parent_abs, &file_name);
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .with_context(|| format!("could not create {}", path.display()))?;
+    NoteId::from_absolute(root, &path).context("created note escaped the workspace")
+}
+
+/// Create a new folder, choosing a unique name when one exists.
+pub fn create_folder(root: &Path, parent: &Path, name: &str) -> Result<PathBuf> {
+    let parent_abs = safe_join(root, parent)?;
+    if !parent_abs.is_dir() {
+        bail!("{} is not a folder", parent.display());
+    }
+    let name = name.trim();
+    if !is_safe_file_name(name) {
+        bail!("{name:?} is not a valid folder name");
+    }
+    let path = unique_path(&parent_abs, name);
+    fs::create_dir(&path).with_context(|| format!("could not create {}", path.display()))?;
+    path.strip_prefix(root)
+        .map(Path::to_path_buf)
+        .context("created folder escaped the workspace")
+}
+
+/// Rename a note, folder, or attachment. A Markdown note keeps its extension
+/// when the new title omits one.
+pub fn rename_entry(root: &Path, relative: &Path, new_name: &str) -> Result<PathBuf> {
+    let source = safe_join(root, relative)?;
+    if !source.exists() {
+        bail!("{} does not exist", relative.display());
+    }
+    if relative.as_os_str().is_empty() {
+        bail!("the workspace root cannot be renamed");
+    }
+    let new_name = new_name.trim();
+    if new_name.is_empty() {
+        bail!("a name is required");
+    }
+    let target_name = if source.is_dir() {
+        if !is_safe_file_name(new_name) {
+            bail!("{new_name:?} is not a valid folder name");
+        }
+        new_name.to_string()
+    } else if is_markdown_path(&source) {
+        note_file_name(new_name)
+            .with_context(|| format!("{new_name:?} is not a valid note title"))?
+    } else if Path::new(new_name).extension().is_some() {
+        if !is_safe_file_name(new_name) {
+            bail!("{new_name:?} is not a valid file name");
+        }
+        new_name.to_string()
+    } else {
+        let extension = source
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or_default();
+        let candidate = format!("{new_name}.{extension}");
+        if !is_safe_file_name(&candidate) {
+            bail!("{new_name:?} is not a valid file name");
+        }
+        candidate
+    };
+
+    let parent = source.parent().context("source has no parent")?;
+    let destination = parent.join(&target_name);
+    if destination.exists() {
+        bail!("{} already exists", target_name);
+    }
+    fs::rename(&source, &destination)
+        .with_context(|| format!("could not rename {} to {}", relative.display(), target_name))?;
+    destination
+        .strip_prefix(root)
+        .map(Path::to_path_buf)
+        .context("renamed entry escaped the workspace")
+}
+
+/// Move an entry to the operating system's trash. This function never performs
+/// a permanent delete.
+pub fn delete_entry(root: &Path, relative: &Path) -> Result<()> {
+    if relative.as_os_str().is_empty() {
+        bail!("the workspace root cannot be deleted");
+    }
+    let path = safe_join(root, relative)?;
+    if !path.exists() {
+        bail!("{} does not exist", relative.display());
+    }
+    trash::delete(&path).with_context(|| {
+        format!(
+            "could not move {} to the recycle bin; nothing was deleted",
+            relative.display()
+        )
+    })
+}
+
+pub fn open_external(path: &Path) -> Result<()> {
+    open::that(path).with_context(|| format!("could not open {}", path.display()))?;
+    Ok(())
+}
+
+/// Join a workspace-relative path, rejecting traversal and absolute paths.
+pub fn safe_join(root: &Path, relative: &Path) -> Result<PathBuf> {
+    if relative.is_absolute() {
+        bail!("absolute paths are not allowed");
+    }
+    let mut result = root.to_path_buf();
+    for component in relative.components() {
+        match component {
+            std::path::Component::Normal(part) => result.push(part),
+            std::path::Component::CurDir => {}
+            _ => bail!("path traversal is not allowed"),
+        }
+    }
+    Ok(result)
+}
+
+/// Choose `name`, `name 2`, `name 3`, ... in `directory`.
+pub fn unique_path(directory: &Path, name: &str) -> PathBuf {
+    let candidate = directory.join(name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let path = Path::new(name);
+    let stem = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| name.to_string());
+    let extension = path
+        .extension()
+        .map(|extension| extension.to_string_lossy().into_owned());
+    for index in 2..10_000 {
+        let candidate_name = match &extension {
+            Some(extension) => format!("{stem} {index}.{extension}"),
+            None => format!("{stem} {index}"),
+        };
+        let candidate = directory.join(candidate_name);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    directory.join(format!("{stem} copy"))
+}
+
+/// A file's modified time, if the platform provides one.
+pub fn modified_time(path: &Path) -> Option<std::time::SystemTime> {
+    fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atomic_write_replaces_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.md");
+        atomic_write(&path, "one").unwrap();
+        atomic_write(&path, "two").unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), "two");
+    }
+
+    #[test]
+    fn create_note_avoids_collisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let first = create_note(root, Path::new(""), "Idea").unwrap();
+        let second = create_note(root, Path::new(""), "Idea").unwrap();
+        assert_eq!(first.to_string(), "Idea.md");
+        assert_eq!(second.to_string(), "Idea 2.md");
+        assert!(root.join("Idea.md").exists());
+        assert!(root.join("Idea 2.md").exists());
+    }
+
+    #[test]
+    fn create_folder_is_relative() {
+        let dir = tempfile::tempdir().unwrap();
+        let created = create_folder(dir.path(), Path::new(""), "Notes").unwrap();
+        assert_eq!(created, Path::new("Notes"));
+        assert!(dir.path().join("Notes").is_dir());
+    }
+
+    #[test]
+    fn rename_preserves_markdown_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        create_note(root, Path::new(""), "Old").unwrap();
+        let renamed = rename_entry(root, Path::new("Old.md"), "New").unwrap();
+        assert_eq!(renamed, Path::new("New.md"));
+        assert!(root.join("New.md").exists());
+    }
+
+    #[test]
+    fn safe_join_rejects_escape() {
+        let root = Path::new("C:/vault");
+        assert!(safe_join(root, Path::new("../secret")).is_err());
+        assert!(safe_join(root, Path::new("C:/secret")).is_err());
+        assert_eq!(
+            safe_join(root, Path::new("notes/a.md")).unwrap(),
+            Path::new("C:/vault/notes/a.md")
+        );
+    }
+
+    #[test]
+    fn unique_path_inserts_suffix_before_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.md"), "").unwrap();
+        assert_eq!(unique_path(dir.path(), "a.md"), dir.path().join("a 2.md"));
+    }
+}

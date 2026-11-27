@@ -1,0 +1,815 @@
+//! A pure, testable text buffer with selections, undo/redo, and Markdown-aware
+//! editing helpers. It knows nothing about GPUI or the filesystem.
+
+use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditKind {
+    Insert,
+    Delete,
+    Replace,
+    Format,
+}
+
+#[derive(Clone, Debug)]
+struct Edit {
+    range: Range<usize>,
+    removed: String,
+    inserted: String,
+    before: usize,
+    after: usize,
+    kind: EditKind,
+}
+
+/// The editable state of one note.
+#[derive(Clone, Debug)]
+pub struct NoteBuffer {
+    text: String,
+    selection: Range<usize>,
+    reversed: bool,
+    undo: Vec<Edit>,
+    redo: Vec<Edit>,
+    revision: u64,
+    saved_revision: u64,
+}
+
+impl NoteBuffer {
+    pub fn new(text: impl Into<String>) -> Self {
+        let text = text.into();
+        let len = text.len();
+        Self {
+            text,
+            selection: len..len,
+            reversed: false,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            revision: 1,
+            saved_revision: 1,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn len(&self) -> usize {
+        self.text.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.revision != self.saved_revision
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.saved_revision = self.revision;
+    }
+
+    pub fn cursor(&self) -> usize {
+        if self.reversed {
+            self.selection.start
+        } else {
+            self.selection.end
+        }
+    }
+
+    pub fn selection(&self) -> Range<usize> {
+        self.selection.clone()
+    }
+
+    pub fn selection_reversed(&self) -> bool {
+        self.reversed
+    }
+
+    pub fn has_selection(&self) -> bool {
+        !self.selection.is_empty()
+    }
+
+    pub fn selected_text(&self) -> &str {
+        &self.text[self.selection.clone()]
+    }
+
+    pub fn set_cursor(&mut self, offset: usize) {
+        let offset = self.clamp_boundary(offset);
+        self.selection = offset..offset;
+        self.reversed = false;
+    }
+
+    pub fn select(&mut self, anchor: usize, head: usize) {
+        let anchor = self.clamp_boundary(anchor);
+        let head = self.clamp_boundary(head);
+        if anchor <= head {
+            self.selection = anchor..head;
+            self.reversed = false;
+        } else {
+            self.selection = head..anchor;
+            self.reversed = true;
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        self.selection = 0..self.text.len();
+        self.reversed = false;
+    }
+
+    pub fn select_word_at(&mut self, offset: usize) {
+        let offset = self.clamp_boundary(offset);
+        let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let mut start = offset;
+        while start > 0 {
+            let previous = self.previous_boundary(start);
+            if self.text[previous..start].chars().all(is_word) {
+                start = previous;
+            } else {
+                break;
+            }
+        }
+        let mut end = offset;
+        while end < self.text.len() {
+            let next = self.next_boundary(end);
+            if self.text[end..next].chars().all(is_word) {
+                end = next;
+            } else {
+                break;
+            }
+        }
+        if start == end {
+            self.set_cursor(offset);
+        } else {
+            self.select(start, end);
+        }
+    }
+
+    pub fn select_line_at(&mut self, offset: usize) {
+        let offset = self.clamp_boundary(offset);
+        self.select(self.line_start(offset), self.line_end(offset));
+    }
+
+    pub fn insert_text(&mut self, text: &str) {
+        if self.has_selection() {
+            self.replace_range(self.selection.clone(), text, EditKind::Replace);
+        } else {
+            let cursor = self.cursor();
+            self.replace_range(cursor..cursor, text, EditKind::Insert);
+        }
+    }
+
+    pub fn insert_char(&mut self, ch: char) {
+        let mut buffer = [0u8; 4];
+        self.insert_text(ch.encode_utf8(&mut buffer));
+    }
+
+    pub fn backspace(&mut self) {
+        if self.has_selection() {
+            self.replace_range(self.selection.clone(), "", EditKind::Delete);
+            return;
+        }
+        let cursor = self.cursor();
+        let previous = self.previous_boundary(cursor);
+        if previous < cursor {
+            self.replace_range(previous..cursor, "", EditKind::Delete);
+        }
+    }
+
+    pub fn delete_forward(&mut self) {
+        if self.has_selection() {
+            self.replace_range(self.selection.clone(), "", EditKind::Delete);
+            return;
+        }
+        let cursor = self.cursor();
+        let next = self.next_boundary(cursor);
+        if next > cursor {
+            self.replace_range(cursor..next, "", EditKind::Delete);
+        }
+    }
+
+    pub fn delete_word_backward(&mut self) {
+        if self.has_selection() {
+            self.replace_range(self.selection.clone(), "", EditKind::Delete);
+            return;
+        }
+        let cursor = self.cursor();
+        let mut start = cursor;
+        while start > 0 {
+            let previous = self.previous_boundary(start);
+            let grapheme = &self.text[previous..start];
+            if !grapheme.chars().all(char::is_whitespace) {
+                break;
+            }
+            start = previous;
+        }
+        while start > 0 {
+            let previous = self.previous_boundary(start);
+            let grapheme = &self.text[previous..start];
+            if grapheme.chars().all(char::is_whitespace) {
+                break;
+            }
+            start = previous;
+        }
+        if start < cursor {
+            self.replace_range(start..cursor, "", EditKind::Delete);
+        }
+    }
+
+    pub fn move_left(&mut self) {
+        if self.has_selection() {
+            self.set_cursor(self.selection.start);
+        } else {
+            self.set_cursor(self.previous_boundary(self.cursor()));
+        }
+    }
+
+    pub fn move_right(&mut self) {
+        if self.has_selection() {
+            self.set_cursor(self.selection.end);
+        } else {
+            self.set_cursor(self.next_boundary(self.cursor()));
+        }
+    }
+
+    pub fn move_word_left(&mut self) {
+        let mut offset = self.cursor();
+        while offset > 0 {
+            let previous = self.previous_boundary(offset);
+            if !self.text[previous..offset].chars().all(char::is_whitespace) {
+                break;
+            }
+            offset = previous;
+        }
+        while offset > 0 {
+            let previous = self.previous_boundary(offset);
+            if self.text[previous..offset].chars().all(char::is_whitespace) {
+                break;
+            }
+            offset = previous;
+        }
+        self.set_cursor(offset);
+    }
+
+    pub fn move_word_right(&mut self) {
+        let mut offset = self.cursor();
+        while offset < self.text.len() {
+            let next = self.next_boundary(offset);
+            if !self.text[offset..next].chars().all(char::is_whitespace) {
+                break;
+            }
+            offset = next;
+        }
+        while offset < self.text.len() {
+            let next = self.next_boundary(offset);
+            if self.text[offset..next].chars().all(char::is_whitespace) {
+                break;
+            }
+            offset = next;
+        }
+        self.set_cursor(offset);
+    }
+
+    pub fn move_home(&mut self) {
+        let cursor = self.cursor();
+        let start = self.line_start(cursor);
+        let first_non_space = self.text[start..self.line_end(cursor)]
+            .char_indices()
+            .find_map(|(index, ch)| (!ch.is_whitespace()).then_some(start + index))
+            .unwrap_or(start);
+        if cursor == first_non_space {
+            self.set_cursor(start);
+        } else {
+            self.set_cursor(first_non_space);
+        }
+    }
+
+    pub fn move_end(&mut self) {
+        self.set_cursor(self.line_end(self.cursor()));
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(edit) = self.undo.pop() else {
+            return false;
+        };
+        let inserted_range = edit.range.start..edit.range.start + edit.inserted.len();
+        self.text.replace_range(inserted_range, &edit.removed);
+        self.selection = edit.before..edit.before;
+        self.reversed = false;
+        self.revision += 1;
+        self.redo.push(edit);
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(edit) = self.redo.pop() else {
+            return false;
+        };
+        let removed_range = edit.range.start..edit.range.start + edit.removed.len();
+        self.text.replace_range(removed_range, &edit.inserted);
+        self.selection = edit.after..edit.after;
+        self.reversed = false;
+        self.revision += 1;
+        self.undo.push(edit);
+        true
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Replace the whole document, for example after an external reload.
+    /// Undo history is discarded because its offsets no longer refer to this text.
+    pub fn reload(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        if text == self.text {
+            return;
+        }
+        self.text = text;
+        self.undo.clear();
+        self.redo.clear();
+        self.selection =
+            self.selection.start.min(self.text.len())..self.selection.start.min(self.text.len());
+        self.reversed = false;
+        self.revision += 1;
+        self.saved_revision = self.revision;
+    }
+
+    pub fn line_start(&self, offset: usize) -> usize {
+        let offset = self.clamp_boundary(offset);
+        self.text[..offset]
+            .rfind('\n')
+            .map(|index| index + 1)
+            .unwrap_or(0)
+    }
+
+    pub fn line_end(&self, offset: usize) -> usize {
+        let offset = self.clamp_boundary(offset);
+        self.text[offset..]
+            .find('\n')
+            .map(|index| offset + index)
+            .unwrap_or(self.text.len())
+    }
+
+    pub fn line_col(&self, offset: usize) -> (usize, usize) {
+        let offset = self.clamp_boundary(offset);
+        let line = self.text[..offset]
+            .bytes()
+            .filter(|byte| *byte == b'\n')
+            .count();
+        let column = self.text[self.line_start(offset)..offset].chars().count();
+        (line, column)
+    }
+
+    pub fn offset_for_line_col(&self, line: usize, column: usize) -> usize {
+        let mut start = 0;
+        for _ in 0..line {
+            match self.text[start..].find('\n') {
+                Some(index) => start += index + 1,
+                None => return self.text.len(),
+            }
+        }
+        let end = self.line_end(start);
+        for (count, (index, _)) in self.text[start..end].char_indices().enumerate() {
+            if count == column {
+                return start + index;
+            }
+        }
+        end
+    }
+
+    pub fn line_count(&self) -> usize {
+        self.text.bytes().filter(|byte| *byte == b'\n').count() + 1
+    }
+
+    /// Insert a newline, continuing lists, checkboxes, and blockquotes.
+    pub fn insert_newline(&mut self) {
+        let cursor = self.cursor();
+        let line_start = self.line_start(cursor);
+        let prefix = &self.text[line_start..cursor];
+        let Some(continuation) = list_continuation(prefix) else {
+            self.insert_text("\n");
+            return;
+        };
+        if continuation.is_empty {
+            // Pressing Enter on an empty list item exits the list.
+            self.replace_range(line_start..cursor, "", EditKind::Replace);
+            self.insert_text("\n");
+        } else {
+            self.insert_text(&format!("\n{}", continuation.text));
+        }
+    }
+
+    pub fn insert_newline_plain(&mut self) {
+        self.insert_text("\n");
+    }
+
+    /// Indent every line touched by the selection by four spaces.
+    pub fn indent(&mut self) {
+        self.transform_lines(|line| format!("    {line}"));
+    }
+
+    /// Remove one leading tab or up to four spaces from every selected line.
+    pub fn outdent(&mut self) {
+        self.transform_lines(|line| {
+            if let Some(rest) = line.strip_prefix('\t') {
+                rest.to_string()
+            } else {
+                let spaces = line.bytes().take_while(|byte| *byte == b' ').count();
+                line[spaces.min(4)..].to_string()
+            }
+        });
+    }
+
+    /// Wrap or unwrap the selection with a Markdown marker pair.
+    pub fn toggle_inline(&mut self, prefix: &str, suffix: &str) {
+        if self.has_selection() {
+            let selection = self.selection.clone();
+            let selected = &self.text[selection.clone()];
+            if selected.len() >= prefix.len() + suffix.len()
+                && selected.starts_with(prefix)
+                && selected.ends_with(suffix)
+            {
+                let inner = selected[prefix.len()..selected.len() - suffix.len()].to_string();
+                let start = selection.start;
+                let end = start + inner.len();
+                self.replace_range(selection, &inner, EditKind::Format);
+                self.select(start, end);
+                return;
+            }
+            let before = selection.start.saturating_sub(prefix.len());
+            let after_end = (selection.end + suffix.len()).min(self.text.len());
+            if before + prefix.len() == selection.start
+                && selection.end + suffix.len() <= self.text.len()
+                && self.text[before..selection.start] == *prefix
+                && self.text[selection.end..after_end] == *suffix
+            {
+                let start = before;
+                let end = after_end;
+                let inner = self.text[selection.clone()].to_string();
+                self.replace_range(start..end, &inner, EditKind::Format);
+                self.select(start, start + inner.len());
+                return;
+            }
+            let start = selection.start + prefix.len();
+            let end = start + selected.len();
+            self.replace_range(
+                selection,
+                &format!("{prefix}{selected}{suffix}"),
+                EditKind::Format,
+            );
+            self.select(start, end);
+        } else {
+            let cursor = self.cursor();
+            self.insert_text(&format!("{prefix}{suffix}"));
+            self.set_cursor(cursor + prefix.len());
+        }
+    }
+
+    pub fn word_count(&self) -> usize {
+        self.text.split_whitespace().count()
+    }
+
+    pub fn char_count(&self) -> usize {
+        self.text.chars().count()
+    }
+
+    fn transform_lines(&mut self, transform: impl Fn(&str) -> String) {
+        let selection = self.selection.clone();
+        let start = self.line_start(selection.start);
+        let end =
+            if selection.end > selection.start && selection.end > self.line_start(selection.end) {
+                self.line_end(selection.end)
+            } else if selection.end > selection.start {
+                self.line_end(selection.end.saturating_sub(1))
+            } else {
+                self.line_end(selection.end)
+            };
+        let block = self.text[start..end].to_string();
+        let mut transformed = String::with_capacity(block.len() + 8);
+        for (index, line) in block.split('\n').enumerate() {
+            if index > 0 {
+                transformed.push('\n');
+            }
+            transformed.push_str(&transform(line));
+        }
+        if transformed == block {
+            return;
+        }
+        let new_end = start + transformed.len();
+        self.replace_range(start..end, &transformed, EditKind::Format);
+        self.select(start, new_end);
+    }
+
+    fn replace_range(&mut self, range: Range<usize>, text: &str, kind: EditKind) {
+        let start = self.clamp_boundary(range.start.min(range.end));
+        let end = self.clamp_boundary(range.start.max(range.end));
+        let removed = self.text[start..end].to_string();
+        if removed == text {
+            return;
+        }
+        let before = self.cursor();
+        self.text.replace_range(start..end, text);
+        let after = start + text.len();
+        self.selection = after..after;
+        self.reversed = false;
+        self.revision += 1;
+        self.redo.clear();
+
+        let edit = Edit {
+            range: start..end,
+            removed,
+            inserted: text.to_string(),
+            before,
+            after,
+            kind,
+        };
+        self.push_edit(edit);
+    }
+
+    fn push_edit(&mut self, edit: Edit) {
+        if let Some(last) = self.undo.last_mut() {
+            if last.kind == EditKind::Insert
+                && edit.kind == EditKind::Insert
+                && last.range.start + last.inserted.len() == edit.range.start
+                && last.removed.is_empty()
+                && edit.removed.is_empty()
+                && edit.inserted.chars().count() == 1
+                && !edit.inserted.contains('\n')
+                && last.inserted.len() < 256
+            {
+                last.inserted.push_str(&edit.inserted);
+                last.after = edit.after;
+                return;
+            }
+            if last.kind == EditKind::Delete
+                && edit.kind == EditKind::Delete
+                && last.removed.len() < 64
+            {
+                if edit.range.end == last.range.start {
+                    // Backspace: the new deletion is immediately before the old one.
+                    last.range.start = edit.range.start;
+                    last.range.end = edit.range.end.max(last.range.end);
+                    last.removed = format!("{}{}", edit.removed, last.removed);
+                    return;
+                }
+                if edit.range.start == last.range.end {
+                    // Forward delete: extend to the right.
+                    last.range.end = edit.range.end;
+                    last.removed.push_str(&edit.removed);
+                    last.after = edit.after;
+                    return;
+                }
+            }
+        }
+        self.undo.push(edit);
+    }
+
+    fn clamp_boundary(&self, offset: usize) -> usize {
+        let mut offset = offset.min(self.text.len());
+        while offset > 0 && !self.text.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        offset
+    }
+
+    fn previous_boundary(&self, offset: usize) -> usize {
+        self.text
+            .grapheme_indices(true)
+            .rev()
+            .find_map(|(index, _)| (index < offset).then_some(index))
+            .unwrap_or(0)
+    }
+
+    fn next_boundary(&self, offset: usize) -> usize {
+        self.text
+            .grapheme_indices(true)
+            .find_map(|(index, _)| (index > offset).then_some(index))
+            .unwrap_or(self.text.len())
+    }
+}
+
+struct Continuation {
+    text: String,
+    is_empty: bool,
+}
+
+/// Compute the prefix for a continued list item, or `None` when the line is not
+/// a list. `is_empty` means the list item has no content after its marker.
+fn list_continuation(prefix: &str) -> Option<Continuation> {
+    let line = prefix;
+    let indent_len = line.len() - line.trim_start_matches([' ', '\t']).len();
+    let indent = &line[..indent_len];
+    let rest = &line[indent_len..];
+
+    // Blockquote prefix first, so "> - item" continues as "> - ".
+    let (quote, rest) = if let Some(after) = rest.strip_prefix("> ") {
+        ("> ", after)
+    } else if let Some(after) = rest.strip_prefix('>') {
+        ("> ", after)
+    } else {
+        ("", rest)
+    };
+
+    let list = if let Some(after) = rest
+        .strip_prefix("- ")
+        .or_else(|| rest.strip_prefix("* "))
+        .or_else(|| rest.strip_prefix("+ "))
+    {
+        Some((rest[..2].to_string(), after))
+    } else {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let delimiter = rest.as_bytes().get(digits).copied();
+        if digits == 0
+            || !matches!(delimiter, Some(b'.') | Some(b')'))
+            || !rest[digits + 1..].starts_with(' ')
+        {
+            None
+        } else {
+            rest[..digits].parse::<u64>().ok().map(|number| {
+                let marker = format!("{}{} ", number + 1, delimiter.unwrap() as char);
+                (marker, &rest[digits + 2..])
+            })
+        }
+    };
+
+    let Some((marker, after_marker)) = list else {
+        // A blockquote without a list still continues the quote.
+        if quote.is_empty() {
+            return None;
+        }
+        return Some(Continuation {
+            text: format!("{indent}{quote}"),
+            is_empty: rest.trim().is_empty(),
+        });
+    };
+
+    let (checkbox, content) = if let Some(after) = after_marker.strip_prefix("[ ] ") {
+        ("[ ] ", after)
+    } else if let Some(after) = after_marker
+        .strip_prefix("[x] ")
+        .or_else(|| after_marker.strip_prefix("[X] "))
+    {
+        ("[ ] ", after)
+    } else {
+        ("", after_marker)
+    };
+
+    let is_empty = content.trim().is_empty();
+    Some(Continuation {
+        text: format!("{indent}{quote}{marker}{checkbox}"),
+        is_empty,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn buffer(text: &str) -> NoteBuffer {
+        NoteBuffer::new(text)
+    }
+
+    #[test]
+    fn insert_and_undo() {
+        let mut buffer = buffer("");
+        buffer.insert_text("hello");
+        assert_eq!(buffer.text(), "hello");
+        assert_eq!(buffer.cursor(), 5);
+        assert!(buffer.undo());
+        assert_eq!(buffer.text(), "");
+        assert!(buffer.redo());
+        assert_eq!(buffer.text(), "hello");
+    }
+
+    #[test]
+    fn selection_replacement_is_one_edit() {
+        let mut buffer = buffer("hello world");
+        buffer.select(6, 11);
+        buffer.insert_text("nodus");
+        assert_eq!(buffer.text(), "hello nodus");
+        assert_eq!(buffer.cursor(), 11);
+        buffer.undo();
+        assert_eq!(buffer.text(), "hello world");
+    }
+
+    #[test]
+    fn consecutive_typing_coalesces() {
+        let mut buffer = buffer("");
+        for ch in "abc".chars() {
+            buffer.insert_char(ch);
+        }
+        assert_eq!(buffer.text(), "abc");
+        buffer.undo();
+        assert_eq!(buffer.text(), "");
+    }
+
+    #[test]
+    fn backspace_coalesces() {
+        let mut buffer = buffer("abcd");
+        buffer.backspace();
+        buffer.backspace();
+        assert_eq!(buffer.text(), "ab");
+        buffer.undo();
+        assert_eq!(buffer.text(), "abcd");
+    }
+
+    #[test]
+    fn line_and_column_are_character_based() {
+        let buffer = buffer("héllo\nwörld");
+        assert_eq!(buffer.line_col(2), (0, 1));
+        assert_eq!(buffer.line_col(6), (0, 5));
+        assert_eq!(buffer.line_col(7), (1, 0));
+        assert_eq!(buffer.offset_for_line_col(1, 1), 8);
+        assert_eq!(buffer.line_count(), 2);
+    }
+
+    #[test]
+    fn newline_continues_unordered_list() {
+        let mut buffer = buffer("- one");
+        buffer.set_cursor(5);
+        buffer.insert_newline();
+        assert_eq!(buffer.text(), "- one\n- ");
+        buffer.insert_text("two");
+        assert_eq!(buffer.text(), "- one\n- two");
+    }
+
+    #[test]
+    fn newline_increments_ordered_list() {
+        let mut buffer = buffer("1. one");
+        buffer.set_cursor(6);
+        buffer.insert_newline();
+        assert_eq!(buffer.text(), "1. one\n2. ");
+    }
+
+    #[test]
+    fn newline_resets_checkbox() {
+        let mut buffer = buffer("- [x] done");
+        buffer.set_cursor(10);
+        buffer.insert_newline();
+        assert_eq!(buffer.text(), "- [x] done\n- [ ] ");
+    }
+
+    #[test]
+    fn newline_on_empty_item_exits_list() {
+        let mut buffer = buffer("- ");
+        buffer.set_cursor(2);
+        buffer.insert_newline();
+        assert_eq!(buffer.text(), "\n");
+    }
+
+    #[test]
+    fn newline_continues_blockquote() {
+        let mut buffer = buffer("> quoted");
+        buffer.set_cursor(8);
+        buffer.insert_newline();
+        assert_eq!(buffer.text(), "> quoted\n> ");
+    }
+
+    #[test]
+    fn indent_and_outdent_selected_lines() {
+        let mut buffer = buffer("a\nb\nc");
+        buffer.select(0, 3);
+        buffer.indent();
+        assert_eq!(buffer.text(), "    a\n    b\nc");
+        buffer.outdent();
+        assert_eq!(buffer.text(), "a\nb\nc");
+    }
+
+    #[test]
+    fn toggle_inline_wraps_and_unwraps() {
+        let mut buffer = buffer("word");
+        buffer.select(0, 4);
+        buffer.toggle_inline("**", "**");
+        assert_eq!(buffer.text(), "**word**");
+        assert_eq!(buffer.selected_text(), "word");
+        buffer.toggle_inline("**", "**");
+        assert_eq!(buffer.text(), "word");
+    }
+
+    #[test]
+    fn reload_resets_undo_and_dirty() {
+        let mut buffer = buffer("old");
+        buffer.insert_text("!");
+        assert!(buffer.is_dirty());
+        buffer.reload("new");
+        assert_eq!(buffer.text(), "new");
+        assert!(!buffer.is_dirty());
+        assert!(!buffer.can_undo());
+    }
+
+    #[test]
+    fn utf8_cursor_is_safe() {
+        let mut buffer = buffer("aé");
+        buffer.set_cursor(3);
+        buffer.backspace();
+        assert_eq!(buffer.text(), "a");
+    }
+}

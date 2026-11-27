@@ -1,0 +1,347 @@
+//! In-memory filename and full-text search.
+//!
+//! Documents are indexed when a workspace opens and replaced when a note is
+//! saved. Queries are debounced by the UI; this layer is synchronous and
+//! allocation-light so a search over 10,000 notes stays interactive.
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use crate::notes::NoteId;
+
+/// One ranked search result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchHit {
+    pub note: NoteId,
+    pub title: String,
+    pub score: i64,
+    /// A single line of context, shortened around the first match.
+    pub snippet: String,
+    /// The matched byte range inside `snippet`, if the match is in the body.
+    pub match_range: Range<usize>,
+    /// How many times the query terms occur in the body (capped for scoring).
+    pub matches: usize,
+    /// Whether every query term occurs in the note title.
+    pub title_match: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Document {
+    title: String,
+    title_lower: String,
+    text: String,
+    text_lower: String,
+}
+
+impl Document {
+    fn new(title: &str, text: &str) -> Self {
+        Self {
+            title: title.to_string(),
+            title_lower: title.to_lowercase(),
+            text: text.to_string(),
+            text_lower: text.to_lowercase(),
+        }
+    }
+
+    fn snippet(&self, terms: &[String]) -> (String, Range<usize>) {
+        let Some((position, length)) = first_match(&self.text_lower, terms) else {
+            return (
+                self.text
+                    .lines()
+                    .find(|line| !line.trim().is_empty())
+                    .map(|line| shorten(line.trim(), 140))
+                    .unwrap_or_default(),
+                0..0,
+            );
+        };
+        let source = if self.text_lower.len() == self.text.len() {
+            &self.text
+        } else {
+            // Lowercasing changed byte lengths (rare Unicode); use the folded
+            // text so offsets remain valid.
+            &self.text_lower
+        };
+        snippet_around(source, position, length)
+    }
+}
+
+/// The searchable corpus for one workspace.
+#[derive(Clone, Debug, Default)]
+pub struct SearchIndex {
+    docs: BTreeMap<NoteId, Document>,
+}
+
+impl SearchIndex {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.docs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.docs.is_empty()
+    }
+
+    pub fn contains(&self, note: &NoteId) -> bool {
+        self.docs.contains_key(note)
+    }
+
+    /// Insert or replace a note.
+    pub fn insert(&mut self, note: NoteId, title: &str, text: &str) {
+        self.docs.insert(note, Document::new(title, text));
+    }
+
+    pub fn remove(&mut self, note: &NoteId) -> bool {
+        self.docs.remove(note).is_some()
+    }
+
+    pub fn clear(&mut self) {
+        self.docs.clear();
+    }
+
+    /// Find notes containing every whitespace-separated term, ranked by title
+    /// relevance and body frequency.
+    pub fn search(&self, query: &str, limit: usize) -> Vec<SearchHit> {
+        let terms = query_terms(query);
+        if terms.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        let mut hits = Vec::new();
+        for (note, doc) in &self.docs {
+            let mut score = 0i64;
+            let mut body_matches = 0usize;
+            let mut matches_all = true;
+            for term in &terms {
+                let title_count = doc.title_lower.matches(term.as_str()).count();
+                let body_count = doc.text_lower.matches(term.as_str()).count();
+                if title_count == 0 && body_count == 0 {
+                    matches_all = false;
+                    break;
+                }
+                if doc.title_lower == *term {
+                    score += 1_200;
+                } else if doc.title_lower.starts_with(term.as_str()) {
+                    score += 700;
+                } else if title_has_word(&doc.title_lower, term) {
+                    score += 500;
+                } else if title_count > 0 {
+                    score += 300;
+                }
+                score += (body_count.min(8) as i64) * 20;
+                body_matches += body_count;
+            }
+            if !matches_all {
+                continue;
+            }
+            let title_match = terms
+                .iter()
+                .all(|term| doc.title_lower.contains(term.as_str()));
+            if title_match {
+                score += 200;
+            }
+            let (snippet, match_range) = doc.snippet(&terms);
+            hits.push(SearchHit {
+                note: note.clone(),
+                title: doc.title.clone(),
+                score,
+                snippet,
+                match_range,
+                matches: body_matches,
+                title_match,
+            });
+        }
+        hits.sort_by(|a, b| {
+            b.score
+                .cmp(&a.score)
+                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+                .then_with(|| a.note.cmp(&b.note))
+        });
+        hits.truncate(limit);
+        hits
+    }
+}
+
+fn query_terms(query: &str) -> Vec<String> {
+    query
+        .to_lowercase()
+        .split_whitespace()
+        .filter(|term| !term.is_empty())
+        .take(8)
+        .map(str::to_string)
+        .collect()
+}
+
+fn title_has_word(title: &str, term: &str) -> bool {
+    title
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '-'))
+        .any(|word| word == term)
+}
+
+fn first_match(text: &str, terms: &[String]) -> Option<(usize, usize)> {
+    terms
+        .iter()
+        .filter_map(|term| {
+            text.find(term.as_str())
+                .map(|position| (position, term.len()))
+        })
+        .min_by_key(|(position, _)| *position)
+}
+
+/// Take the line containing the match and keep a readable window around it.
+fn snippet_around(text: &str, position: usize, length: usize) -> (String, Range<usize>) {
+    let line_start = text[..position]
+        .rfind('\n')
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    let line_end = text[position..]
+        .find('\n')
+        .map(|index| position + index)
+        .unwrap_or(text.len());
+    let line = &text[line_start..line_end];
+    let match_start = position - line_start;
+    let match_end = (match_start + length).min(line.len());
+
+    let before = 64;
+    let after = 96;
+    let mut start = match_start.saturating_sub(before);
+    while start > 0 && !line.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut end = (match_end + after).min(line.len());
+    while end < line.len() && !line.is_char_boundary(end) {
+        end += 1;
+    }
+    let prefix = if start > 0 { "…" } else { "" };
+    let suffix = if end < line.len() { "…" } else { "" };
+    let snippet = format!("{prefix}{}{suffix}", &line[start..end]);
+    let offset = prefix.len() + (match_start - start);
+    (snippet, offset..offset + (match_end - match_start))
+}
+
+fn shorten(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn note(path: &str) -> NoteId {
+        NoteId::parse(path).unwrap()
+    }
+
+    fn index(notes: &[(&str, &str)]) -> SearchIndex {
+        let mut index = SearchIndex::new();
+        for (path, text) in notes {
+            let note = note(path);
+            let title = note.title();
+            index.insert(note, &title, text);
+        }
+        index
+    }
+
+    #[test]
+    fn finds_body_matches_case_insensitively() {
+        let index = index(&[("A.md", "The NODUS graph is local."), ("B.md", "unrelated")]);
+        let hits = index.search("nodus", 10);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].note, note("A.md"));
+        assert!(hits[0].snippet.contains("NODUS"));
+        assert_eq!(&hits[0].snippet[hits[0].match_range.clone()], "NODUS");
+    }
+
+    #[test]
+    fn title_matches_rank_above_body_matches() {
+        let index = index(&[
+            ("Graph.md", "A note about edges."),
+            ("Notes.md", "The graph is mentioned here."),
+        ]);
+        let hits = index.search("graph", 10);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].note, note("Graph.md"));
+        assert!(hits[0].title_match);
+        assert!(!hits[1].title_match);
+    }
+
+    #[test]
+    fn all_terms_must_match() {
+        let index = index(&[("A.md", "local first knowledge"), ("B.md", "local only")]);
+        let hits = index.search("local knowledge", 10);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].note, note("A.md"));
+    }
+
+    #[test]
+    fn snippets_include_context_and_ellipses() {
+        let text = format!(
+            "{} needle sits here in a long line of text. {}",
+            "x".repeat(100),
+            "y".repeat(100)
+        );
+        let index = index(&[("A.md", &text)]);
+        let hits = index.search("needle", 10);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].snippet.starts_with('…'));
+        assert!(hits[0].snippet.ends_with('…'));
+        assert_eq!(&hits[0].snippet[hits[0].match_range.clone()], "needle");
+    }
+
+    #[test]
+    fn updates_replace_stale_content() {
+        let mut index = index(&[("A.md", "alpha")]);
+        assert_eq!(index.search("alpha", 10).len(), 1);
+        let note = note("A.md");
+        index.insert(note.clone(), "A", "beta");
+        assert!(index.search("alpha", 10).is_empty());
+        assert_eq!(index.search("beta", 10).len(), 1);
+        assert!(index.remove(&note));
+        assert!(index.search("beta", 10).is_empty());
+    }
+
+    #[test]
+    fn empty_queries_and_zero_limits_return_nothing() {
+        let index = index(&[("A.md", "text")]);
+        assert!(index.search("", 10).is_empty());
+        assert!(index.search("   ", 10).is_empty());
+        assert!(index.search("text", 0).is_empty());
+    }
+
+    #[test]
+    fn unicode_queries_do_not_panic() {
+        let index = index(&[("Über.md", "Über alles")]);
+        let hits = index.search("über", 10);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(&hits[0].snippet[hits[0].match_range.clone()], "Über");
+    }
+
+    #[test]
+    fn filename_search_matches_partial_titles() {
+        let index = index(&[("Meeting notes.md", "nothing")]);
+        let hits = index.search("meet", 10);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].title_match);
+        assert_eq!(hits[0].match_range, 0..0, "no body match");
+    }
+
+    #[test]
+    fn results_are_capped() {
+        let notes: Vec<(String, String)> = (0..20)
+            .map(|index| (format!("Note {index}.md"), "shared term".to_string()))
+            .collect();
+        let mut search = SearchIndex::new();
+        for (path, text) in &notes {
+            let note = NoteId::parse(path).unwrap();
+            let title = note.title();
+            search.insert(note, &title, text);
+        }
+        assert_eq!(search.search("shared", 5).len(), 5);
+        assert_eq!(search.len(), 20);
+    }
+}
