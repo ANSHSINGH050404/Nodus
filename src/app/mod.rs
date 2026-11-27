@@ -36,6 +36,7 @@ use crate::app::state::{
     flatten_tree,
 };
 use crate::app::text_field::{TextField, TextFieldEvent};
+use crate::app::theme::Theme;
 use crate::graph::{Graph, layout as graph_layout};
 use crate::index::NoteIndex;
 use crate::search::SearchHit;
@@ -69,6 +70,7 @@ pub struct NodusRoot {
     pub backlinks_open: bool,
     pub graph_open: bool,
     pub graph_local: bool,
+    pub theme: Theme,
     pub split_active: bool,
     pub split_vertical: bool,
     pub split_primary: Option<TabKey>,
@@ -133,6 +135,7 @@ impl NodusRoot {
             backlinks_open: true,
             graph_open: false,
             graph_local: false,
+            theme: Theme::dark(),
             split_active: false,
             split_vertical: true,
             split_primary: None,
@@ -1189,6 +1192,30 @@ impl NodusRoot {
         cx.notify();
     }
 
+    pub fn set_theme(&mut self, _: &SetTheme, _window: &mut Window, cx: &mut Context<Self>) {
+        // Cycle through themes on each invocation.
+        let names: Vec<&str> = theme::ALL_THEMES.iter().map(|(name, _)| *name).collect();
+        let current = self.theme_name();
+        let next_index = names
+            .iter()
+            .position(|n| *n == current)
+            .map(|i| (i + 1) % names.len())
+            .unwrap_or(0);
+        self.theme = theme::ALL_THEMES[next_index].1;
+        self.save_session_state();
+        cx.notify();
+    }
+
+    /// Returns the name of the currently active theme.
+    pub fn theme_name(&self) -> &'static str {
+        for (name, t) in theme::ALL_THEMES {
+            if self.theme == t {
+                return name;
+            }
+        }
+        "Dark"
+    }
+
     pub fn toggle_reading(&mut self, _: &ToggleReading, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.active_tab_item_mut()
             && let Some(note_tab) = tab.note_mut()
@@ -1318,8 +1345,8 @@ impl Render for NodusRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
-            .bg(theme::BG)
-            .text_color(theme::FG)
+            .bg(self.theme.bg)
+            .text_color(self.theme.fg)
             .key_context("NodusRoot")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::open_workspace_action))
@@ -1346,6 +1373,7 @@ impl Render for NodusRoot {
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::toggle_backlinks))
             .on_action(cx.listener(Self::toggle_graph))
+            .on_action(cx.listener(Self::set_theme))
             .on_action(cx.listener(Self::toggle_reading))
             .on_action(cx.listener(Self::show_shortcuts))
             .on_action(cx.listener(Self::dismiss_overlay_action))
@@ -1410,9 +1438,9 @@ impl NodusRoot {
         div()
             .h(px(theme::HEADER_HEIGHT))
             .px(px(10.0))
-            .bg(theme::SURFACE)
+            .bg(self.theme.surface)
             .border_b_1()
-            .border_color(theme::BORDER)
+            .border_color(self.theme.border)
             .flex()
             .items_center()
             .justify_between()
@@ -1434,25 +1462,25 @@ impl NodusRoot {
                             .px(px(8.0))
                             .py(px(4.0))
                             .rounded(px(5.0))
-                            .bg(theme::SURFACE_2)
+                            .bg(self.theme.surface_2)
                             .border_1()
-                            .border_color(theme::BORDER)
+                            .border_color(self.theme.border)
                             .flex()
                             .items_center()
                             .gap(px(6.0))
                             .cursor_pointer()
-                            .hover(|s| s.bg(theme::SURFACE_HOVER))
+                            .hover(|s| s.bg(self.theme.surface_hover))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.modal = Some(ModalKind::WorkspaceSwitcher);
                                 this.modal_field = None;
                                 cx.notify();
                             }))
-                            .child(icon("workspace", 13.0, theme::ACCENT))
+                            .child(icon("workspace", 13.0, self.theme.accent))
                             .child(
                                 div()
                                     .text_xs()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(theme::FG)
+                                    .text_color(self.theme.fg)
                                     .child(ws_name),
                             ),
                     )
@@ -1473,7 +1501,7 @@ impl NodusRoot {
             .child(
                 div()
                     .text_xs()
-                    .text_color(theme::MUTED)
+                    .text_color(self.theme.muted)
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .child(active_title),
@@ -1491,30 +1519,30 @@ impl NodusRoot {
                                 .py(px(4.0))
                                 .rounded(px(5.0))
                                 .bg(if is_reading {
-                                    theme::ACCENT_SOFT
+                                    self.theme.accent_soft
                                 } else {
-                                    theme::SURFACE_2
+                                    self.theme.surface_2
                                 })
                                 .border_1()
                                 .border_color(if is_reading {
-                                    theme::ACCENT_DIM
+                                    self.theme.accent_dim
                                 } else {
-                                    theme::BORDER
+                                    self.theme.border
                                 })
                                 .flex()
                                 .items_center()
                                 .gap(px(5.0))
                                 .text_xs()
-                                .text_color(if is_reading { theme::ACCENT } else { theme::MUTED })
+                                .text_color(if is_reading { self.theme.accent } else { self.theme.muted })
                                 .cursor_pointer()
-                                .hover(|s| s.bg(theme::SURFACE_HOVER))
+                                .hover(|s| s.bg(self.theme.surface_hover))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.toggle_reading(&ToggleReading, window, cx);
                                 }))
                                 .child(icon(
                                     if is_reading { "edit" } else { "book-open" },
                                     13.0,
-                                    if is_reading { theme::ACCENT } else { theme::MUTED },
+                                    if is_reading { self.theme.accent } else { self.theme.muted },
                                 ))
                                 .child(if is_reading { "Source" } else { "Reading" }),
                         )
@@ -1534,6 +1562,25 @@ impl NodusRoot {
                         ),
                     )
                     .child(
+                        icon_button("hdr-theme", "palette", false).on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.set_theme(&SetTheme, window, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        div()
+                            .px(px(6.0))
+                            .py(px(3.0))
+                            .rounded(px(4.0))
+                            .bg(self.theme.accent_soft)
+                            .border_1()
+                            .border_color(self.theme.border)
+                            .text_xs()
+                            .text_color(self.theme.accent)
+                            .child(format!("Theme: {}", self.theme_name())),
+                    )
+                    .child(
                         icon_button("hdr-help", "help", false).on_click(cx.listener(
                             |this, _, window, cx| {
                                 this.show_shortcuts(&ShowShortcuts, window, cx);
@@ -1550,7 +1597,7 @@ impl NodusRoot {
             .h_full()
             .flex()
             .flex_col()
-            .bg(theme::BG)
+            .bg(self.theme.bg)
             .when(!self.open_tabs.is_empty(), |el| {
                 el.child(self.render_tab_bar(cx))
             })
@@ -2475,6 +2522,7 @@ fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("secondary-b", ToggleSidebar, None),
         KeyBinding::new("secondary-shift-b", ToggleBacklinks, None),
         KeyBinding::new("secondary-g", ToggleGraph, None),
+        KeyBinding::new("secondary-t", SetTheme, None),
         KeyBinding::new("secondary-p", QuickSwitcher, None),
         KeyBinding::new("secondary-shift-p", CommandPalette, None),
         KeyBinding::new("secondary-shift-f", FindInWorkspace, None),
