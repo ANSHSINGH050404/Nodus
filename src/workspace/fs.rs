@@ -50,6 +50,37 @@ pub fn create_note(root: &Path, parent: &Path, title: &str) -> Result<NoteId> {
     NoteId::from_absolute(root, &path).context("created note escaped the workspace")
 }
 
+pub fn create_note_with_contents(
+    root: &Path,
+    parent: &Path,
+    title: &str,
+    contents: &str,
+) -> Result<NoteId> {
+    let parent_abs = safe_join(root, parent)?;
+    if !parent_abs.is_dir() {
+        bail!("{} is not a folder", parent.display());
+    }
+    let file_name =
+        note_file_name(title).with_context(|| format!("{title:?} is not a valid note title"))?;
+    let path = unique_path(&parent_abs, &file_name);
+    let mut temp = tempfile::NamedTempFile::new_in(&parent_abs).with_context(|| {
+        format!(
+            "could not create a temporary file in {}",
+            parent_abs.display()
+        )
+    })?;
+    temp.write_all(contents.as_bytes())
+        .context("could not write the new note")?;
+    temp.flush().context("could not flush the new note")?;
+    temp.as_file()
+        .sync_all()
+        .context("could not sync the new note")?;
+    temp.persist_noclobber(&path)
+        .map_err(|error| error.error)
+        .with_context(|| format!("could not create {}", path.display()))?;
+    NoteId::from_absolute(root, &path).context("created note escaped the workspace")
+}
+
 /// Create a new folder, choosing a unique name when one exists.
 pub fn create_folder(root: &Path, parent: &Path, name: &str) -> Result<PathBuf> {
     let parent_abs = safe_join(root, parent)?;

@@ -7,6 +7,14 @@ It is built with Rust and [GPUI](https://gpui.rs), the GPU-accelerated UI
 framework that powers Zed. There is no Electron, no web view, and no database
 between you and your notes: a workspace is just a folder of Markdown files.
 
+## First launch
+
+Choose an existing Workspace or create one. Before opening an existing folder,
+Nodus shows its path and the number of Markdown notes it found. To create a
+Workspace, choose a parent folder and name. Nodus shows the full path before it
+creates the folder and an editable `Welcome.md` note. Opening an existing
+Workspace leaves its files unchanged.
+
 ## Status
 
 Nodus is under active development. The repository is being built in phases:

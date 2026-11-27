@@ -1,0 +1,409 @@
+//! Left sidebar: mode tabs (Files / Search / Tags), file explorer tree, and entry actions.
+
+use std::path::PathBuf;
+
+use gpui::{
+    Context, MouseButton, SharedString, Window, div, prelude::*, px, uniform_list,
+};
+
+use crate::app::{
+    NodusRoot,
+    actions::{DeleteSelected, NewFolder, NewNote, RefreshWorkspace, RenameSelected},
+    assets::icon,
+    components::{badge, empty_state, icon_button, secondary_button},
+    state::{SidebarMode, TreeRow},
+    theme,
+};
+use crate::workspace::FileKind;
+
+pub fn render_sidebar(root: &mut NodusRoot, _window: &mut Window, cx: &mut Context<NodusRoot>) -> impl IntoElement {
+    let width = root.sidebar_width;
+    let has_workspace = root.runtime.is_some();
+    let mode = root.sidebar_mode;
+
+    div()
+        .flex()
+        .h_full()
+        .flex_shrink_0()
+        .child(
+            div()
+                .w(px(width))
+                .h_full()
+                .bg(theme::SURFACE)
+                .border_r_1()
+                .border_color(theme::BORDER)
+                .flex()
+                .flex_col()
+                .child(render_sidebar_header(root, mode, has_workspace, cx))
+                .child(render_sidebar_body(root, mode, cx)),
+        )
+        .child(
+            div()
+                .id("sidebar-resizer")
+                .w(px(4.0))
+                .h_full()
+                .cursor_col_resize()
+                .hover(|s| s.bg(theme::ACCENT_DIM))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.resizing_sidebar = true;
+                        cx.notify();
+                    }),
+                ),
+        )
+}
+
+fn render_sidebar_header(
+    root: &NodusRoot,
+    mode: SidebarMode,
+    has_workspace: bool,
+    cx: &mut Context<NodusRoot>,
+) -> impl IntoElement {
+    let tab_btn = |id: &'static str, target: SidebarMode, icon_name: &str, label: &'static str| {
+        let active = mode == target;
+        div()
+            .id(id)
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(5.0))
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .bg(if active {
+                theme::SURFACE_2
+            } else {
+                theme::hsla(0.0, 0.0, 0.0, 0.0)
+            })
+            .text_xs()
+            .text_color(if active { theme::FG } else { theme::MUTED })
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::SURFACE_HOVER))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.set_sidebar_mode(target, window, cx);
+            }))
+            .child(icon(
+                icon_name,
+                13.0,
+                if active { theme::ACCENT } else { theme::MUTED },
+            ))
+            .child(label)
+    };
+
+    div()
+        .h(px(36.0))
+        .px(px(8.0))
+        .border_b_1()
+        .border_color(theme::BORDER)
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(2.0))
+                .child(tab_btn("sidebar-tab-files", SidebarMode::Files, "folder", "Files"))
+                .child(tab_btn("sidebar-tab-search", SidebarMode::Search, "search", "Search"))
+                .child(tab_btn("sidebar-tab-tags", SidebarMode::Tags, "tag", "Tags")),
+        )
+        .when(has_workspace && mode == SidebarMode::Files, |el| {
+            let _ = root;
+            el.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .child(
+                        icon_button("btn-new-note", "plus", false).on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.open_new_note_modal(&NewNote, window, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        icon_button("btn-new-folder", "folder-plus", false).on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.open_new_folder_modal(&NewFolder, window, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        icon_button("btn-refresh-ws", "refresh", false).on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.refresh_workspace(&RefreshWorkspace, window, cx);
+                            },
+                        )),
+                    ),
+            )
+        })
+}
+
+fn render_sidebar_body(
+    root: &mut NodusRoot,
+    mode: SidebarMode,
+    cx: &mut Context<NodusRoot>,
+) -> impl IntoElement {
+    if root.scanning {
+        return div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_sm()
+            .text_color(theme::MUTED)
+            .child("Scanning workspace...")
+            .into_any_element();
+    }
+
+    if root.runtime.is_none() {
+        return div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(empty_state(
+                "folder",
+                "No workspace open",
+                "Open an existing folder of Markdown notes or create a new one.",
+                vec![
+                    secondary_button("sidebar-open-folder", "Open Folder")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.prompt_open_workspace(window, cx);
+                        }))
+                        .into_any_element(),
+                ],
+            ))
+            .into_any_element();
+    }
+
+    match mode {
+        SidebarMode::Files => render_file_explorer(root, cx).into_any_element(),
+        SidebarMode::Search => div()
+            .flex_1()
+            .p(px(12.0))
+            .text_sm()
+            .text_color(theme::MUTED)
+            .child("Workspace search activates once the search branch is merged.")
+            .into_any_element(),
+        SidebarMode::Tags => div()
+            .flex_1()
+            .p(px(12.0))
+            .text_sm()
+            .text_color(theme::MUTED)
+            .child("Tags view activates once the PKM metadata branch is merged.")
+            .into_any_element(),
+    }
+}
+
+fn render_file_explorer(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> impl IntoElement {
+    let rows = root.tree_rows.clone();
+    let selected_path = root.selected_entry.clone();
+    let active_note_path = root
+        .active_note()
+        .map(|n| n.as_path().to_path_buf());
+    let has_selection = selected_path.is_some();
+
+    let count = rows.len();
+    let view = cx.entity();
+
+    div()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .when(has_selection, |el| {
+            let sel_label = selected_path
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            el.child(
+                div()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .bg(theme::SURFACE_2)
+                    .border_b_1()
+                    .border_color(theme::BORDER)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_xs()
+                            .text_color(theme::MUTED)
+                            .child(sel_label),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.0))
+                            .child(
+                                icon_button("sel-rename", "edit", false).on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.open_rename_selected_modal(
+                                            &RenameSelected,
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                )),
+                            )
+                            .child(
+                                icon_button("sel-reveal", "external-link", false).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.reveal_selected(cx);
+                                    }),
+                                ),
+                            )
+                            .child(
+                                icon_button("sel-delete", "trash", false).on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.open_delete_selected_modal(
+                                            &DeleteSelected,
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                )),
+                            ),
+                    ),
+            )
+        })
+        .child(if count == 0 {
+            div()
+                .flex_1()
+                .p(px(16.0))
+                .text_sm()
+                .text_color(theme::MUTED)
+                .child("This workspace is empty. Click + to create your first note.")
+                .into_any_element()
+        } else {
+            uniform_list("explorer-tree", count, move |range, _window, _cx| {
+                let mut items = Vec::with_capacity(range.len());
+                for idx in range {
+                    let row = &rows[idx];
+                    let is_selected = selected_path.as_ref() == Some(&row.path);
+                    let is_active = active_note_path.as_ref() == Some(&row.path);
+                    items.push(render_tree_row(
+                        idx,
+                        row,
+                        is_selected,
+                        is_active,
+                        view.clone(),
+                    ));
+                }
+                items
+            })
+            .flex_1()
+            .h_full()
+            .into_any_element()
+        })
+}
+
+fn render_tree_row(
+    idx: usize,
+    row: &TreeRow,
+    is_selected: bool,
+    is_active: bool,
+    root_entity: gpui::Entity<NodusRoot>,
+) -> impl IntoElement + use<> {
+    let indent = px(8.0 + (row.depth as f32) * 14.0);
+    let (icon_name, icon_color) = match row.kind {
+        FileKind::Folder => (
+            if row.expanded { "folder-open" } else { "folder" },
+            if is_selected { theme::ACCENT } else { theme::MUTED },
+        ),
+        FileKind::Note => (
+            "file-text",
+            if is_active { theme::ACCENT } else { theme::MUTED },
+        ),
+        FileKind::Image => ("image", theme::LINK),
+        FileKind::Other => ("file", theme::DIM),
+    };
+
+    let display_name: SharedString = if row.kind == FileKind::Note {
+        row.name
+            .strip_suffix(".md")
+            .or_else(|| row.name.strip_suffix(".markdown"))
+            .unwrap_or(&row.name)
+            .to_string()
+            .into()
+    } else {
+        row.name.clone().into()
+    };
+
+    let row_path: PathBuf = row.path.clone();
+    let kind = row.kind;
+
+    div()
+        .id(("tree-row", idx))
+        .h(px(26.0))
+        .pl(indent)
+        .pr(px(8.0))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .cursor_pointer()
+        .bg(if is_active {
+            theme::ACCENT_SOFT
+        } else if is_selected {
+            theme::SURFACE_2
+        } else {
+            theme::hsla(0.0, 0.0, 0.0, 0.0)
+        })
+        .hover(|s| {
+            if is_active {
+                s
+            } else {
+                s.bg(theme::SURFACE_HOVER)
+            }
+        })
+        .on_click(move |_ev, window, cx| {
+            root_entity.update(cx, |this, cx| {
+                this.on_tree_row_clicked(&row_path, kind, window, cx);
+            });
+        })
+        .child(if kind == FileKind::Folder {
+            icon(
+                if row.expanded {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                },
+                12.0,
+                theme::DIM,
+            )
+            .into_any_element()
+        } else {
+            div().w(px(12.0)).into_any_element()
+        })
+        .child(icon(icon_name, 14.0, icon_color))
+        .child(
+            div()
+                .flex_1()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_sm()
+                .text_color(if is_active {
+                    theme::FG
+                } else if kind == FileKind::Other {
+                    theme::DIM
+                } else {
+                    theme::MUTED
+                })
+                .child(display_name),
+        )
+        .when(kind == FileKind::Folder && row.note_count > 0, |el| {
+            el.child(badge(
+                row.note_count.to_string(),
+                theme::DIM,
+                theme::SURFACE_2,
+            ))
+        })
+}

@@ -1,0 +1,415 @@
+//! UI-only runtime state: open tabs, navigation history, explorer flattening, modals, and toasts.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime};
+
+use gpui::{Context, Entity};
+
+use crate::app::{editor::NoteEditor, NodusRoot};
+use crate::index::NoteIndex;
+use crate::notes::NoteId;
+use crate::workspace::{FileKind, FileNode, Workspace};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkspaceIntent {
+    Open,
+    Create,
+}
+
+#[derive(Clone, Debug)]
+pub enum WorkspaceSetup {
+    Welcome,
+    Scanning {
+        path: PathBuf,
+        intent: WorkspaceIntent,
+        request: u64,
+    },
+    Preview {
+        path: PathBuf,
+        intent: WorkspaceIntent,
+        name: String,
+        note_count: usize,
+    },
+    Error {
+        message: String,
+    },
+}
+
+/// An active workspace loaded into memory alongside its derived link/search index.
+pub struct WorkspaceRuntime {
+    pub workspace: Workspace,
+    pub index: NoteIndex,
+    pub unreadable: Vec<(NoteId, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TabKey {
+    Note(NoteId),
+    Image(PathBuf),
+}
+
+impl TabKey {
+    pub fn title(&self) -> String {
+        match self {
+            TabKey::Note(note) => note.title(),
+            TabKey::Image(path) => path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string()),
+        }
+    }
+
+    pub fn note(&self) -> Option<&NoteId> {
+        match self {
+            TabKey::Note(note) => Some(note),
+            TabKey::Image(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ConflictState {
+    pub disk_text: String,
+    pub disk_mtime: Option<SystemTime>,
+}
+
+pub struct NoteTab {
+    pub note: NoteId,
+    pub editor: Option<Entity<NoteEditor>>,
+    pub disk_mtime: Option<SystemTime>,
+    pub reading: bool,
+    pub conflict: Option<ConflictState>,
+    pub pending_scroll_line: Option<usize>,
+    pub last_edit_at: Option<Instant>,
+}
+
+pub struct ImageTab {
+    pub relative: PathBuf,
+    pub absolute: PathBuf,
+    pub name: String,
+}
+
+pub enum TabItem {
+    Note(NoteTab),
+    Image(ImageTab),
+}
+
+impl TabItem {
+    pub fn key(&self) -> TabKey {
+        match self {
+            TabItem::Note(tab) => TabKey::Note(tab.note.clone()),
+            TabItem::Image(img) => TabKey::Image(img.relative.clone()),
+        }
+    }
+
+    pub fn title(&self) -> String {
+        self.key().title()
+    }
+
+    pub fn is_dirty(&self, cx: &mut Context<NodusRoot>) -> bool {
+        match self {
+            TabItem::Note(tab) => {
+                let Some(editor) = tab.editor.as_ref() else {
+                    return false;
+                };
+                editor.read(cx).is_dirty()
+            }
+            TabItem::Image(_) => false,
+        }
+    }
+
+    pub fn has_conflict(&self) -> bool {
+        match self {
+            TabItem::Note(tab) => tab.conflict.is_some(),
+            TabItem::Image(_) => false,
+        }
+    }
+
+    pub fn note(&self) -> Option<&NoteTab> {
+        match self {
+            TabItem::Note(tab) => Some(tab),
+            TabItem::Image(_) => None,
+        }
+    }
+
+    pub fn note_mut(&mut self) -> Option<&mut NoteTab> {
+        match self {
+            TabItem::Note(tab) => Some(tab),
+            TabItem::Image(_) => None,
+        }
+    }
+}
+
+/// Linear browser-style navigation history over visited notes.
+#[derive(Clone, Debug, Default)]
+pub struct NavigationHistory {
+    entries: Vec<NoteId>,
+    cursor: Option<usize>,
+}
+
+impl NavigationHistory {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.cursor = None;
+    }
+
+    pub fn visit(&mut self, note: NoteId) {
+        if let Some(idx) = self.cursor {
+            if self.entries.get(idx) == Some(&note) {
+                return;
+            }
+            self.entries.truncate(idx + 1);
+        } else {
+            self.entries.clear();
+        }
+        self.entries.push(note);
+        if self.entries.len() > 100 {
+            let overflow = self.entries.len() - 100;
+            self.entries.drain(0..overflow);
+        }
+        self.cursor = Some(self.entries.len() - 1);
+    }
+
+    pub fn can_back(&self) -> bool {
+        self.cursor.is_some_and(|idx| idx > 0)
+    }
+
+    pub fn can_forward(&self) -> bool {
+        self.cursor
+            .is_some_and(|idx| idx + 1 < self.entries.len())
+    }
+
+    pub fn back(&mut self) -> Option<NoteId> {
+        let idx = self.cursor?;
+        if idx == 0 {
+            return None;
+        }
+        let next = idx - 1;
+        self.cursor = Some(next);
+        self.entries.get(next).cloned()
+    }
+
+    pub fn forward(&mut self) -> Option<NoteId> {
+        let idx = self.cursor?;
+        if idx + 1 >= self.entries.len() {
+            return None;
+        }
+        let next = idx + 1;
+        self.cursor = Some(next);
+        self.entries.get(next).cloned()
+    }
+
+    pub fn remove_note(&mut self, note: &NoteId) {
+        let mut new_entries = Vec::with_capacity(self.entries.len());
+        let mut new_cursor = None;
+        for (idx, item) in self.entries.iter().enumerate() {
+            if item == note {
+                continue;
+            }
+            if new_entries.last() != Some(item) {
+                new_entries.push(item.clone());
+            }
+            if self.cursor == Some(idx) {
+                new_cursor = Some(new_entries.len() - 1);
+            }
+        }
+        if new_cursor.is_none() && !new_entries.is_empty() {
+            new_cursor = Some(new_entries.len() - 1);
+        }
+        self.entries = new_entries;
+        self.cursor = new_cursor;
+    }
+
+    pub fn rename_note(&mut self, old: &NoteId, new: &NoteId) {
+        for item in &mut self.entries {
+            if item == old {
+                *item = new.clone();
+            }
+        }
+    }
+}
+
+/// Flattened row for virtualized File Explorer rendering.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeRow {
+    pub path: PathBuf,
+    pub name: String,
+    pub kind: FileKind,
+    pub depth: usize,
+    pub expanded: bool,
+    pub note_count: usize,
+}
+
+pub fn flatten_tree(root: &FileNode, expanded: &HashSet<PathBuf>) -> Vec<TreeRow> {
+    let mut rows = Vec::new();
+    for child in &root.children {
+        push_tree_node(child, 0, expanded, &mut rows);
+    }
+    rows
+}
+
+fn push_tree_node(
+    node: &FileNode,
+    depth: usize,
+    expanded: &HashSet<PathBuf>,
+    rows: &mut Vec<TreeRow>,
+) {
+    let is_expanded = node.is_folder() && expanded.contains(&node.path);
+    rows.push(TreeRow {
+        path: node.path.clone(),
+        name: node.name.clone(),
+        kind: node.kind,
+        depth,
+        expanded: is_expanded,
+        note_count: if node.is_folder() {
+            node.note_count()
+        } else {
+            0
+        },
+    });
+    if is_expanded {
+        for child in &node.children {
+            push_tree_node(child, depth + 1, expanded, rows);
+        }
+    }
+}
+
+/// Collect parent folders of a relative path so revealing an entry can expand them.
+pub fn ancestor_folders(relative: &Path) -> Vec<PathBuf> {
+    let mut folders = Vec::new();
+    let mut current = relative.parent();
+    while let Some(parent) = current {
+        if parent.as_os_str().is_empty() {
+            break;
+        }
+        folders.push(parent.to_path_buf());
+        current = parent.parent();
+    }
+    folders.reverse();
+    folders
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SidebarMode {
+    Files,
+    Search,
+    Tags,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToastKind {
+    Info,
+    Success,
+    Error,
+}
+
+#[derive(Clone, Debug)]
+pub struct Toast {
+    pub id: u64,
+    pub message: String,
+    pub kind: ToastKind,
+    pub created_at: Instant,
+}
+
+#[derive(Clone, Debug)]
+pub enum ModalKind {
+    CreateWorkspaceName {
+        parent: PathBuf,
+    },
+    NewNote { parent: PathBuf },
+    NewFolder { parent: PathBuf },
+    RenameEntry { relative: PathBuf, current_name: String },
+    DeleteConfirm { relative: PathBuf, is_folder: bool },
+    WorkspaceSwitcher,
+    ShortcutsHelp,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn note(path: &str) -> NoteId {
+        NoteId::parse(path).unwrap()
+    }
+
+    #[test]
+    fn navigation_history_back_forward_and_branch_truncate() {
+        let mut history = NavigationHistory::new();
+        assert!(!history.can_back());
+        assert!(!history.can_forward());
+
+        history.visit(note("A.md"));
+        history.visit(note("B.md"));
+        history.visit(note("C.md"));
+        assert!(history.can_back());
+        assert!(!history.can_forward());
+
+        assert_eq!(history.back(), Some(note("B.md")));
+        assert_eq!(history.back(), Some(note("A.md")));
+        assert_eq!(history.back(), None);
+        assert!(history.can_forward());
+
+        assert_eq!(history.forward(), Some(note("B.md")));
+        history.visit(note("D.md"));
+        assert!(!history.can_forward());
+        assert_eq!(history.back(), Some(note("B.md")));
+    }
+
+    #[test]
+    fn navigation_history_removes_and_renames_entries() {
+        let mut history = NavigationHistory::new();
+        history.visit(note("A.md"));
+        history.visit(note("B.md"));
+        history.visit(note("C.md"));
+        history.rename_note(&note("B.md"), &note("B2.md"));
+        assert_eq!(history.back(), Some(note("B2.md")));
+        history.remove_note(&note("B2.md"));
+        assert_eq!(history.back(), Some(note("A.md")));
+    }
+
+    #[test]
+    fn flatten_tree_respects_expanded_folders() {
+        let root = FileNode {
+            path: PathBuf::new(),
+            name: "Root".into(),
+            kind: FileKind::Folder,
+            children: vec![
+                FileNode {
+                    path: PathBuf::from("Docs"),
+                    name: "Docs".into(),
+                    kind: FileKind::Folder,
+                    children: vec![FileNode {
+                        path: PathBuf::from("Docs/A.md"),
+                        name: "A.md".into(),
+                        kind: FileKind::Note,
+                        children: vec![],
+                    }],
+                },
+                FileNode {
+                    path: PathBuf::from("Index.md"),
+                    name: "Index.md".into(),
+                    kind: FileKind::Note,
+                    children: vec![],
+                },
+            ],
+        };
+
+        let collapsed = flatten_tree(&root, &HashSet::new());
+        assert_eq!(collapsed.len(), 2);
+        assert_eq!(collapsed[0].name, "Docs");
+        assert!(!collapsed[0].expanded);
+        assert_eq!(collapsed[0].note_count, 1);
+
+        let mut expanded = HashSet::new();
+        expanded.insert(PathBuf::from("Docs"));
+        let rows = flatten_tree(&root, &expanded);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1].name, "A.md");
+        assert_eq!(rows[1].depth, 1);
+    }
+}

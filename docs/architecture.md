@@ -51,7 +51,9 @@ src/
 
 - **Windows / MinGW**: GPUI's `windows-manifest` feature invokes `windres`,
   which fails when the user profile path contains spaces. Nodus disables GPUI's
-  default features on Windows; the manifest only carries DPI metadata. Debug
+  default features on Windows and embeds `resources/nodus.manifest.xml`
+  directly in `build.rs` (providing both PerMonitorV2 DPI metadata and
+  ComCtl32 v6, required for `TaskDialogIndirect` in `comctl32.dll`). Debug
   builds need no Windows SDK. Release builds require `fxc.exe` for GPUI's HLSL
   shaders (Windows SDK); this is documented rather than silently assumed.
 - **Linux**: GPUI needs its `font-kit`, `x11`, and `wayland` features; they are

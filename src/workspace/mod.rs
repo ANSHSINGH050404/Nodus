@@ -7,8 +7,8 @@
 mod fs;
 
 pub use fs::{
-    atomic_write, create_folder, create_note, delete_entry, modified_time, open_external,
-    read_note, rename_entry, safe_join, unique_path,
+    atomic_write, create_folder, create_note, create_note_with_contents, delete_entry,
+    modified_time, open_external, read_note, rename_entry, safe_join, unique_path,
 };
 
 use anyhow::{Context, Result, bail};
@@ -132,6 +132,13 @@ impl Workspace {
         let root = root.as_ref();
         std_fs::create_dir_all(root)
             .with_context(|| format!("could not create {}", root.display()))?;
+        Self::open(root)
+    }
+
+    pub fn create_new(root: impl AsRef<Path>) -> Result<Self> {
+        let root = root.as_ref();
+        std_fs::create_dir(root)
+            .with_context(|| format!("could not create new workspace {}", root.display()))?;
         Self::open(root)
     }
 

@@ -76,7 +76,7 @@ pub struct Span {
     pub style: Style,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HighlightedLine {
     pub spans: Vec<Span>,
     pub base: Style,

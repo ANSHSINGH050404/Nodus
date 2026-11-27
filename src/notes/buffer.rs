@@ -508,7 +508,7 @@ impl NoteBuffer {
         self.select(start, new_end);
     }
 
-    fn replace_range(&mut self, range: Range<usize>, text: &str, kind: EditKind) {
+    pub fn replace_range(&mut self, range: Range<usize>, text: &str, kind: EditKind) {
         let start = self.clamp_boundary(range.start.min(range.end));
         let end = self.clamp_boundary(range.start.max(range.end));
         let removed = self.text[start..end].to_string();

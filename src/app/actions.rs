@@ -1,0 +1,82 @@
+//! GPUI actions for Nodus window, navigation, and single-line text fields.
+
+use gpui::actions;
+
+actions!(
+    nodus,
+    [
+        NewNote,
+        NewFolder,
+        OpenWorkspace,
+        CreateWorkspace,
+        RefreshWorkspace,
+        RenameSelected,
+        DeleteSelected,
+        Save,
+        ToggleReading,
+        ToggleSidebar,
+        ToggleBacklinks,
+        ToggleGraph,
+        QuickSwitcher,
+        CommandPalette,
+        FindInWorkspace,
+        FindInNote,
+        ReplaceInNote,
+        CloseTab,
+        NextTab,
+        PrevTab,
+        NavigateBack,
+        NavigateForward,
+        DailyNote,
+        ShowShortcuts,
+        DismissOverlay,
+    ]
+);
+
+actions!(
+    nodus_field,
+    [
+        FieldBackspace,
+        FieldDelete,
+        FieldLeft,
+        FieldRight,
+        FieldSelectLeft,
+        FieldSelectRight,
+        FieldSelectAll,
+        FieldHome,
+        FieldEnd,
+        FieldPaste,
+        FieldCopy,
+        FieldCut,
+        FieldSubmit,
+        FieldCancel,
+    ]
+);
+
+actions!(
+    nodus_editor,
+    [
+        EditorUndo,
+        EditorRedo,
+        EditorInsertNewline,
+        EditorIndent,
+        EditorOutdent,
+        EditorToggleBold,
+        EditorToggleItalic,
+        EditorToggleCode,
+        EditorMoveLeft,
+        EditorMoveRight,
+        EditorMoveUp,
+        EditorMoveDown,
+        EditorMoveWordLeft,
+        EditorMoveWordRight,
+        EditorMoveHome,
+        EditorMoveEnd,
+        EditorSelectAll,
+        EditorBackspace,
+        EditorDelete,
+        EditorCopy,
+        EditorPaste,
+        EditorCut,
+    ]
+);
