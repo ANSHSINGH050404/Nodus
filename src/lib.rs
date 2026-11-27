@@ -6,6 +6,7 @@ pub mod markdown;
 pub mod notes;
 pub mod persistence;
 pub mod search;
+pub mod tags;
 pub mod workspace;
 
 pub use index::NoteIndex;

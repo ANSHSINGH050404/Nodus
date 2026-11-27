@@ -8,17 +8,17 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, Entity, EventEmitter,
-    EntityInputHandler, FocusHandle, Focusable, Font, GlobalElementId, Hsla, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta,
-    ScrollWheelEvent, ShapedLine, Style, TextRun, UnderlineStyle, UTF16Selection, Window, div,
-    fill, font, point, prelude::*, px,
+    App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, Entity, EntityInputHandler,
+    EventEmitter, FocusHandle, Focusable, Font, GlobalElementId, Hsla, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollWheelEvent,
+    ShapedLine, Style, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill, font, point,
+    prelude::*, px,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::app::actions::*;
 use crate::app::theme;
-use crate::markdown::{highlight_document, HighlightedLine, Role};
+use crate::markdown::{HighlightedLine, Role, highlight_document};
 use crate::notes::{EditKind, NoteBuffer};
 
 #[derive(Clone, Debug)]
@@ -95,7 +95,8 @@ impl NoteEditor {
         self.content_height = self.buffer.line_count() as f32 * LINE_HEIGHT;
         self.shapes_dirty = true;
         let len = self.buffer.text().len();
-        self.buffer.select(0, len.min(self.buffer.selection().start));
+        self.buffer
+            .select(0, len.min(self.buffer.selection().start));
     }
 
     pub fn cursor(&self) -> usize {
@@ -169,7 +170,7 @@ impl NoteEditor {
         if end < start {
             ""
         } else {
-            &text[start..end]
+            text[start..end].trim_end_matches(['\r', '\n'])
         }
     }
 
@@ -200,21 +201,14 @@ impl NoteEditor {
         let base_style = window.text_style();
         let base_font = base_style.font();
         let base_color = base_style.color;
-        let hl = self
-            .highlighted
-            .get(line)
-            .cloned()
-            .unwrap_or_default();
+        let hl = self.highlighted.get(line).cloned().unwrap_or_default();
         let runs = Self::build_runs(&line_text, &hl, base_font, base_color, window);
         let shaped =
             window
                 .text_system()
                 .shape_line(line_text.clone().into(), px(FONT_SIZE), &runs, None);
         let x = px(position.x.to_f64() as f32 - TEXT_X).max(px(0.0));
-        let byte = shaped
-            .index_for_x(x)
-            .unwrap_or(0)
-            .min(line_text.len());
+        let byte = shaped.index_for_x(x).unwrap_or(0).min(line_text.len());
         *self.line_offsets.get(line).unwrap_or(&0) + byte
     }
 
@@ -229,9 +223,10 @@ impl NoteEditor {
         for (index, hl) in self.highlighted.iter().enumerate() {
             let line_text: String = self.line_text(index).to_string();
             let runs = Self::build_runs(&line_text, hl, base_font.clone(), base_color, window);
-            let line = window
-                .text_system()
-                .shape_line(line_text.into(), px(FONT_SIZE), &runs, None);
+            let line =
+                window
+                    .text_system()
+                    .shape_line(line_text.into(), px(FONT_SIZE), &runs, None);
             width = width.max(line.width.to_f64() as f32 + TEXT_X);
         }
         self.content_width = width;
@@ -388,12 +383,7 @@ impl NoteEditor {
         cx.notify();
     }
 
-    fn move_down(
-        &mut self,
-        _: &EditorMoveDown,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn move_down(&mut self, _: &EditorMoveDown, _window: &mut Window, cx: &mut Context<Self>) {
         let cursor = self.buffer.cursor();
         let (line, col) = self.buffer.line_col(cursor);
         let target = (line + 1).min(self.buffer.line_count().saturating_sub(1));
@@ -632,7 +622,8 @@ impl EntityInputHandler for NoteEditor {
             .as_ref()
             .map(|range_utf16| self.range_from_utf16(range_utf16))
             .unwrap_or_else(|| self.buffer.selection());
-        self.buffer.replace_range(range, new_text, EditKind::Replace);
+        self.buffer
+            .replace_range(range, new_text, EditKind::Replace);
         self.note_edited(cx);
     }
 
@@ -652,11 +643,7 @@ impl EntityInputHandler for NoteEditor {
         let base_style = window.text_style();
         let base_font = base_style.font();
         let base_color = base_style.color;
-        let hl = self
-            .highlighted
-            .get(line)
-            .cloned()
-            .unwrap_or_default();
+        let hl = self.highlighted.get(line).cloned().unwrap_or_default();
         let runs = Self::build_runs(&line_text, &hl, base_font, base_color, window);
         let shaped =
             window
@@ -761,7 +748,8 @@ impl Element for EditorTextElement {
             }
             .min(line_count.saturating_sub(1));
             let last = if LINE_HEIGHT > 0.0 {
-                ((scroll_y + viewport.size.height.to_f64() as f32) / LINE_HEIGHT).ceil() as usize + 1
+                ((scroll_y + viewport.size.height.to_f64() as f32) / LINE_HEIGHT).ceil() as usize
+                    + 1
             } else {
                 line_count
             }
@@ -777,10 +765,12 @@ impl Element for EditorTextElement {
             for index in first..last {
                 let line_text: String = editor.line_text(index).to_string();
                 let hl = editor.highlighted.get(index).cloned().unwrap_or_default();
-                let runs = NoteEditor::build_runs(&line_text, &hl, base_font.clone(), base_color, window);
-                let line = window
-                    .text_system()
-                    .shape_line(line_text.into(), px(FONT_SIZE), &runs, None);
+                let runs =
+                    NoteEditor::build_runs(&line_text, &hl, base_font.clone(), base_color, window);
+                let line =
+                    window
+                        .text_system()
+                        .shape_line(line_text.into(), px(FONT_SIZE), &runs, None);
                 let slot_bounds = Bounds::from_corners(
                     point(viewport.origin.x, viewport.origin.y + px(y)),
                     point(
@@ -788,7 +778,11 @@ impl Element for EditorTextElement {
                         viewport.origin.y + px(y + LINE_HEIGHT),
                     ),
                 );
-                slots.push(EditorSlot { index, bounds: slot_bounds, line });
+                slots.push(EditorSlot {
+                    index,
+                    bounds: slot_bounds,
+                    line,
+                });
                 y += LINE_HEIGHT;
             }
 
@@ -811,13 +805,21 @@ impl Element for EditorTextElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let (focused, cursor, cursor_line, cursor_in_line, selection, highlighted, line_offsets, buffer_len) = {
+        let (
+            focused,
+            cursor,
+            cursor_line,
+            cursor_in_line,
+            selection,
+            highlighted,
+            line_offsets,
+            buffer_len,
+        ) = {
             let editor = self.editor.read(cx);
             let cursor = editor.cursor();
             let cursor_line = editor.line_index_for_offset(cursor);
-            let cursor_in_line = cursor.saturating_sub(
-                *editor.line_offsets.get(cursor_line).unwrap_or(&0),
-            );
+            let cursor_in_line =
+                cursor.saturating_sub(*editor.line_offsets.get(cursor_line).unwrap_or(&0));
             (
                 editor.focus_handle.is_focused(window),
                 cursor,
@@ -843,7 +845,9 @@ impl Element for EditorTextElement {
                 strikethrough: None,
             }];
             let number_line =
-                window.text_system().shape_line(number.clone().into(), px(FONT_SIZE), &runs, None);
+                window
+                    .text_system()
+                    .shape_line(number.clone().into(), px(FONT_SIZE), &runs, None);
             number_line.paint(
                 point(prepaint.viewport.origin.x + px(6.0), slot.bounds.origin.y),
                 px(LINE_HEIGHT),
@@ -874,10 +878,7 @@ impl Element for EditorTextElement {
                     window.paint_quad(fill(
                         Bounds::from_corners(
                             point(origin.x + x1, slot.bounds.origin.y),
-                            point(
-                                origin.x + x2,
-                                slot.bounds.origin.y + px(LINE_HEIGHT),
-                            ),
+                            point(origin.x + x2, slot.bounds.origin.y + px(LINE_HEIGHT)),
                         ),
                         theme::SELECTION,
                     ));
@@ -887,16 +888,12 @@ impl Element for EditorTextElement {
             // Code backgrounds.
             for span in &hl.spans {
                 if span.style.background && span.range.end > span.range.start {
-                    let x1 =
-                        slot.line.x_for_index(span.range.start.min(slot.line.len()));
+                    let x1 = slot.line.x_for_index(span.range.start.min(slot.line.len()));
                     let x2 = slot.line.x_for_index(span.range.end.min(slot.line.len()));
                     window.paint_quad(fill(
                         Bounds::from_corners(
                             point(origin.x + x1, slot.bounds.origin.y),
-                            point(
-                                origin.x + x2,
-                                slot.bounds.origin.y + px(LINE_HEIGHT),
-                            ),
+                            point(origin.x + x2, slot.bounds.origin.y + px(LINE_HEIGHT)),
                         ),
                         theme::CODE_BG,
                     ));
@@ -996,7 +993,9 @@ impl Render for NoteEditor {
                 this.scroll_y = (this.scroll_y + delta).clamp(0.0, this.content_height);
                 cx.notify();
             }))
-            .child(EditorTextElement { editor: cx.entity() })
+            .child(EditorTextElement {
+                editor: cx.entity(),
+            })
             .into_any_element()
     }
 }

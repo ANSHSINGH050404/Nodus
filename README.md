@@ -17,9 +17,21 @@ Workspace leaves its files unchanged.
 
 ## Status
 
-Nodus is under active development. The repository is being built in phases:
-core knowledge engine first, then the native interface, editor, search,
-backlinks, and graph.
+Nodus is under active development. The local-first core includes a Markdown
+workspace, note editor, WikiLinks, full-text search, tags, backlinks, a local
+and global link graph, quick switching, daily notes, and image previews for
+Markdown embeds. Attachments remain ordinary files in the workspace and can be
+opened from the file explorer. Obsidian Canvas, community plugins, and online
+sync or publishing are outside this local-core phase.
+
+## Keyboard shortcuts
+
+- `Ctrl/Cmd+P`: quick switcher (search or create a note)
+- `Ctrl/Cmd+Shift+P`: command palette
+- `Ctrl/Cmd+Shift+F`: workspace search
+- `Ctrl/Cmd+D`: open today's daily note
+- `Ctrl/Cmd+G`: open or close the graph view
+- `Ctrl/Cmd+Shift+B`: show or hide backlinks
 
 ## Stack
 

@@ -42,10 +42,12 @@ src/
 - Each open note owns an `Editor` entity with its own buffer, undo history,
   cursor, scroll, and mode. Editors autosave atomically and emit events; the
   root view owns tabs, navigation, and panels.
-- Reading mode parses Markdown into a block AST and renders it with native
-  GPUI elements. WikiLinks and checkboxes are interactive.
-- The graph is a snapshot of resolved links; layout runs off the UI thread and
-  is painted by a custom canvas element.
+- Reading mode renders headings, lists, paragraphs, and local image embeds.
+  The source editor remains the complete Markdown editing surface.
+- The graph is a snapshot of resolved WikiLinks. A deterministic force layout
+  positions up to 220 visible notes, and a GPUI canvas draws the link lines.
+- Search and tags are derived from the same workspace scan as backlinks; note
+  saves replace the affected index entries.
 
 ## Platform notes
 

@@ -2,9 +2,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{
-    Context, MouseButton, SharedString, Window, div, prelude::*, px, uniform_list,
-};
+use gpui::{Context, MouseButton, SharedString, Window, div, prelude::*, px, uniform_list};
 
 use crate::app::{
     NodusRoot,
@@ -16,7 +14,11 @@ use crate::app::{
 };
 use crate::workspace::FileKind;
 
-pub fn render_sidebar(root: &mut NodusRoot, _window: &mut Window, cx: &mut Context<NodusRoot>) -> impl IntoElement {
+pub fn render_sidebar(
+    root: &mut NodusRoot,
+    _window: &mut Window,
+    cx: &mut Context<NodusRoot>,
+) -> impl IntoElement {
     let width = root.sidebar_width;
     let has_workspace = root.runtime.is_some();
     let mode = root.sidebar_mode;
@@ -103,9 +105,24 @@ fn render_sidebar_header(
                 .flex()
                 .items_center()
                 .gap(px(2.0))
-                .child(tab_btn("sidebar-tab-files", SidebarMode::Files, "folder", "Files"))
-                .child(tab_btn("sidebar-tab-search", SidebarMode::Search, "search", "Search"))
-                .child(tab_btn("sidebar-tab-tags", SidebarMode::Tags, "tag", "Tags")),
+                .child(tab_btn(
+                    "sidebar-tab-files",
+                    SidebarMode::Files,
+                    "folder",
+                    "Files",
+                ))
+                .child(tab_btn(
+                    "sidebar-tab-search",
+                    SidebarMode::Search,
+                    "search",
+                    "Search",
+                ))
+                .child(tab_btn(
+                    "sidebar-tab-tags",
+                    SidebarMode::Tags,
+                    "tag",
+                    "Tags",
+                )),
         )
         .when(has_workspace && mode == SidebarMode::Files, |el| {
             let _ = root;
@@ -179,29 +196,154 @@ fn render_sidebar_body(
 
     match mode {
         SidebarMode::Files => render_file_explorer(root, cx).into_any_element(),
-        SidebarMode::Search => div()
-            .flex_1()
-            .p(px(12.0))
-            .text_sm()
-            .text_color(theme::MUTED)
-            .child("Workspace search activates once the search branch is merged.")
-            .into_any_element(),
-        SidebarMode::Tags => div()
-            .flex_1()
-            .p(px(12.0))
-            .text_sm()
-            .text_color(theme::MUTED)
-            .child("Tags view activates once the PKM metadata branch is merged.")
-            .into_any_element(),
+        SidebarMode::Search => render_search(root, cx).into_any_element(),
+        SidebarMode::Tags => render_tags(root, cx).into_any_element(),
     }
+}
+
+fn render_search(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> impl IntoElement {
+    let query = root.search_query.clone();
+    let hits = root
+        .runtime
+        .as_ref()
+        .map(|rt| rt.index.search(&query, 100))
+        .unwrap_or_default();
+    div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .p(px(10.0))
+        .gap(px(8.0))
+        .child(root.search_field.clone().into_any_element())
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme::DIM)
+                .child(if query.trim().is_empty() {
+                    "Search titles and note contents".to_string()
+                } else {
+                    format!("{} results", hits.len())
+                }),
+        )
+        .children(hits.into_iter().enumerate().map(|(idx, hit)| {
+            let note = hit.note.clone();
+            div()
+                .id(("search-hit", idx))
+                .px(px(8.0))
+                .py(px(7.0))
+                .rounded(px(5.0))
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::SURFACE_HOVER))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_note(note.clone(), true, window, cx)
+                }))
+                .child(div().text_sm().text_color(theme::FG).child(hit.title))
+                .child(div().text_xs().text_color(theme::DIM).child(hit.snippet))
+        }))
+}
+
+fn render_tags(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> impl IntoElement {
+    if let Some(selected) = root.selected_tag.clone() {
+        let notes = root
+            .runtime
+            .as_ref()
+            .and_then(|rt| rt.index.tags().get(&selected).cloned())
+            .unwrap_or_default();
+        return div()
+            .id("tag-notes")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .p(px(8.0))
+            .child(
+                div()
+                    .id("tag-back")
+                    .px(px(8.0))
+                    .py(px(7.0))
+                    .rounded(px(5.0))
+                    .text_sm()
+                    .text_color(theme::ACCENT)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::SURFACE_HOVER))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.selected_tag = None;
+                        cx.notify();
+                    }))
+                    .child(format!("←  #{selected}")),
+            )
+            .children(notes.into_iter().enumerate().map(|(idx, note)| {
+                let selected_note = note.clone();
+                div()
+                    .id(("tag-note", idx))
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded(px(5.0))
+                    .text_sm()
+                    .text_color(theme::FG)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::SURFACE_HOVER))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_note(selected_note.clone(), true, window, cx)
+                    }))
+                    .child(note.title())
+            }))
+            .into_any_element();
+    }
+    let tags = root
+        .runtime
+        .as_ref()
+        .map(|rt| {
+            rt.index
+                .tags()
+                .iter()
+                .map(|(tag, notes)| (tag.clone(), notes.clone()))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    div()
+        .id("tags-list")
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .overflow_y_scroll()
+        .p(px(8.0))
+        .children(tags.into_iter().enumerate().map(|(idx, (tag, notes))| {
+            let count = notes.len();
+            div()
+                .id(("tag-item", idx))
+                .px(px(8.0))
+                .py(px(7.0))
+                .rounded(px(5.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::SURFACE_HOVER))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme::FG)
+                        .child(format!("#{tag}")),
+                )
+                .child(badge(count.to_string(), theme::DIM, theme::SURFACE_2))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.selected_tag = Some(tag.clone());
+                    cx.notify();
+                }))
+        }))
+        .into_any_element()
 }
 
 fn render_file_explorer(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> impl IntoElement {
     let rows = root.tree_rows.clone();
     let selected_path = root.selected_entry.clone();
-    let active_note_path = root
-        .active_note()
-        .map(|n| n.as_path().to_path_buf());
+    let active_note_path = root.active_note().map(|n| n.as_path().to_path_buf());
     let has_selection = selected_path.is_some();
 
     let count = rows.len();
@@ -254,24 +396,16 @@ fn render_file_explorer(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> im
                                     },
                                 )),
                             )
-                            .child(
-                                icon_button("sel-reveal", "external-link", false).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.reveal_selected(cx);
-                                    }),
-                                ),
-                            )
-                            .child(
-                                icon_button("sel-delete", "trash", false).on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.open_delete_selected_modal(
-                                            &DeleteSelected,
-                                            window,
-                                            cx,
-                                        );
-                                    },
-                                )),
-                            ),
+                            .child(icon_button("sel-reveal", "external-link", false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.reveal_selected(cx);
+                                }),
+                            ))
+                            .child(icon_button("sel-delete", "trash", false).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.open_delete_selected_modal(&DeleteSelected, window, cx);
+                                }),
+                            )),
                     ),
             )
         })
@@ -316,12 +450,24 @@ fn render_tree_row(
     let indent = px(8.0 + (row.depth as f32) * 14.0);
     let (icon_name, icon_color) = match row.kind {
         FileKind::Folder => (
-            if row.expanded { "folder-open" } else { "folder" },
-            if is_selected { theme::ACCENT } else { theme::MUTED },
+            if row.expanded {
+                "folder-open"
+            } else {
+                "folder"
+            },
+            if is_selected {
+                theme::ACCENT
+            } else {
+                theme::MUTED
+            },
         ),
         FileKind::Note => (
             "file-text",
-            if is_active { theme::ACCENT } else { theme::MUTED },
+            if is_active {
+                theme::ACCENT
+            } else {
+                theme::MUTED
+            },
         ),
         FileKind::Image => ("image", theme::LINK),
         FileKind::Other => ("file", theme::DIM),

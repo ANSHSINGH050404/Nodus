@@ -6,11 +6,14 @@
 use crate::backlinks::{Backlink, LinkIndex, LinkResolution, OutgoingLink, UnresolvedLink};
 use crate::notes::NoteId;
 use crate::search::{SearchHit, SearchIndex};
+use crate::tags::extract_tags;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default)]
 pub struct NoteIndex {
     links: LinkIndex,
     search: SearchIndex,
+    tags: BTreeMap<String, Vec<NoteId>>,
 }
 
 impl NoteIndex {
@@ -21,11 +24,19 @@ impl NoteIndex {
     pub fn build(notes: impl IntoIterator<Item = (NoteId, String)>) -> Self {
         let entries: Vec<(NoteId, String)> = notes.into_iter().collect();
         let mut search = SearchIndex::new();
+        let mut tags: BTreeMap<String, Vec<NoteId>> = BTreeMap::new();
         for (note, text) in &entries {
             search.insert(note.clone(), &note.title(), text);
+            for tag in extract_tags(text) {
+                tags.entry(tag).or_default().push(note.clone());
+            }
         }
         let links = LinkIndex::build(entries);
-        Self { links, search }
+        Self {
+            links,
+            search,
+            tags,
+        }
     }
 
     pub fn note_count(&self) -> usize {
@@ -42,6 +53,8 @@ impl NoteIndex {
 
     /// Replace a note's text after a save.
     pub fn update(&mut self, note: NoteId, text: &str) {
+        self.remove_tags_for(&note);
+        self.insert_tags_for(&note, text);
         self.links.update(note.clone(), text);
         self.search.insert(note.clone(), &note.title(), text);
     }
@@ -49,11 +62,14 @@ impl NoteIndex {
     /// Add a note that was just created. This re-resolves links across the
     /// workspace, because the new note may satisfy a previously missing link.
     pub fn add(&mut self, note: NoteId, text: &str) {
+        self.remove_tags_for(&note);
+        self.insert_tags_for(&note, text);
         self.search.insert(note.clone(), &note.title(), text);
         self.links.insert(note, text);
     }
 
     pub fn remove(&mut self, note: &NoteId) {
+        self.remove_tags_for(note);
         self.links.remove(note);
         self.search.remove(note);
     }
@@ -61,6 +77,7 @@ impl NoteIndex {
     pub fn clear(&mut self) {
         self.links.clear();
         self.search.clear();
+        self.tags.clear();
     }
 
     pub fn resolve(&self, target: &str) -> LinkResolution {
@@ -81,6 +98,23 @@ impl NoteIndex {
 
     pub fn search(&self, query: &str, limit: usize) -> Vec<SearchHit> {
         self.search.search(query, limit)
+    }
+
+    pub fn tags(&self) -> &BTreeMap<String, Vec<NoteId>> {
+        &self.tags
+    }
+
+    fn remove_tags_for(&mut self, note: &NoteId) {
+        self.tags.retain(|_, notes| {
+            notes.retain(|item| item != note);
+            !notes.is_empty()
+        });
+    }
+
+    fn insert_tags_for(&mut self, note: &NoteId, text: &str) {
+        for tag in extract_tags(text) {
+            self.tags.entry(tag).or_default().push(note.clone());
+        }
     }
 
     pub fn links(&self) -> &LinkIndex {
@@ -145,5 +179,17 @@ mod tests {
         assert!(index.is_empty());
         assert_eq!(index.link_count(), 0);
         assert!(index.search("graph", 10).is_empty());
+        assert!(index.tags().is_empty());
+    }
+
+    #[test]
+    fn tags_follow_note_updates_and_removal() {
+        let mut index = NoteIndex::build(vec![(note("A.md"), "#old #shared".to_string())]);
+        assert_eq!(index.tags()["old"], vec![note("A.md")]);
+        index.update(note("A.md"), "#new #shared");
+        assert!(!index.tags().contains_key("old"));
+        assert_eq!(index.tags()["new"], vec![note("A.md")]);
+        index.remove(&note("A.md"));
+        assert!(index.tags().is_empty());
     }
 }
