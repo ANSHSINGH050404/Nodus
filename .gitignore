@@ -1,4 +1,6 @@
 /target
+/dist
+/c
 *.log
 *.tmp
 .DS_Store
