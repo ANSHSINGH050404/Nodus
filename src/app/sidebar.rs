@@ -10,7 +10,7 @@ use crate::app::{
     assets::icon,
     components::{badge, empty_state, icon_button, secondary_button},
     state::{SidebarMode, TreeRow},
-    theme,
+    theme::{hsla, Theme},
 };
 use crate::workspace::FileKind;
 
@@ -31,9 +31,9 @@ pub fn render_sidebar(
             div()
                 .w(px(width))
                 .h_full()
-                .bg(theme::SURFACE)
+                .bg(root.theme.surface)
                 .border_r_1()
-                .border_color(theme::BORDER)
+                .border_color(root.theme.border)
                 .flex()
                 .flex_col()
                 .child(render_sidebar_header(root, mode, has_workspace, cx))
@@ -45,7 +45,7 @@ pub fn render_sidebar(
                 .w(px(4.0))
                 .h_full()
                 .cursor_col_resize()
-                .hover(|s| s.bg(theme::ACCENT_DIM))
+                .hover(|s| s.bg(root.theme.accent_dim))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
@@ -64,6 +64,7 @@ fn render_sidebar_header(
 ) -> impl IntoElement {
     let tab_btn = |id: &'static str, target: SidebarMode, icon_name: &str, label: &'static str| {
         let active = mode == target;
+        let t = root.theme;
         div()
             .id(id)
             .px(px(8.0))
@@ -73,22 +74,18 @@ fn render_sidebar_header(
             .items_center()
             .gap(px(4.0))
             .bg(if active {
-                theme::SURFACE_2
+                t.surface_2
             } else {
-                theme::hsla(0.0, 0.0, 0.0, 0.0)
+                hsla(0.0, 0.0, 0.0, 0.0)
             })
             .text_xs()
-            .text_color(if active { theme::FG } else { theme::MUTED })
+            .text_color(if active { t.fg } else { t.muted })
             .cursor_pointer()
-            .hover(|s| s.bg(theme::SURFACE_HOVER))
+            .hover(|s| s.bg(t.surface_hover))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.set_sidebar_mode(target, window, cx);
             }))
-            .child(icon(
-                icon_name,
-                13.0,
-                if active { theme::ACCENT } else { theme::MUTED },
-            ))
+            .child(icon(icon_name, 13.0, if active { t.accent } else { t.muted }))
             .child(label)
     };
 
@@ -96,7 +93,7 @@ fn render_sidebar_header(
         .h(px(36.0))
         .px(px(8.0))
         .border_b_1()
-        .border_color(theme::BORDER)
+        .border_color(root.theme.border)
         .flex()
         .items_center()
         .justify_between()
@@ -125,28 +122,27 @@ fn render_sidebar_header(
                 )),
         )
         .when(has_workspace && mode == SidebarMode::Files, |el| {
-            let _ = root;
             el.child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(2.0))
                     .child(
-                        icon_button("btn-new-note", "plus", false).on_click(cx.listener(
+                        icon_button("btn-new-note", "plus", false, root.theme).on_click(cx.listener(
                             |this, _, window, cx| {
                                 this.open_new_note_modal(&NewNote, window, cx);
                             },
                         )),
                     )
                     .child(
-                        icon_button("btn-new-folder", "folder-plus", false).on_click(cx.listener(
+                        icon_button("btn-new-folder", "folder-plus", false, root.theme).on_click(cx.listener(
                             |this, _, window, cx| {
                                 this.open_new_folder_modal(&NewFolder, window, cx);
                             },
                         )),
                     )
                     .child(
-                        icon_button("btn-refresh-ws", "refresh", false).on_click(cx.listener(
+                        icon_button("btn-refresh-ws", "refresh", false, root.theme).on_click(cx.listener(
                             |this, _, window, cx| {
                                 this.refresh_workspace(&RefreshWorkspace, window, cx);
                             },
@@ -168,7 +164,7 @@ fn render_sidebar_body(
             .items_center()
             .justify_center()
             .text_sm()
-            .text_color(theme::MUTED)
+            .text_color(root.theme.muted)
             .child("Scanning workspace...")
             .into_any_element();
     }
@@ -184,12 +180,13 @@ fn render_sidebar_body(
                 "No workspace open",
                 "Open an existing folder of Markdown notes or create a new one.",
                 vec![
-                    secondary_button("sidebar-open-folder", "Open Folder")
+                    secondary_button("sidebar-open-folder", "Open Folder", root.theme)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.prompt_open_workspace(window, cx);
                         }))
                         .into_any_element(),
                 ],
+                root.theme,
             ))
             .into_any_element();
     }
@@ -219,7 +216,7 @@ fn render_search(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> impl Into
         .child(
             div()
                 .text_xs()
-                .text_color(theme::DIM)
+                .text_color(root.theme.dim)
                 .child(if query.trim().is_empty() {
                     "Search titles and note contents".to_string()
                 } else {
@@ -237,12 +234,12 @@ fn render_search(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> impl Into
                 .flex_col()
                 .gap(px(3.0))
                 .cursor_pointer()
-                .hover(|s| s.bg(theme::SURFACE_HOVER))
+                .hover(|s| s.bg(root.theme.surface_hover))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_note(note.clone(), true, window, cx)
                 }))
-                .child(div().text_sm().text_color(theme::FG).child(hit.title))
-                .child(div().text_xs().text_color(theme::DIM).child(hit.snippet))
+                .child(div().text_sm().text_color(root.theme.fg).child(hit.title))
+                .child(div().text_xs().text_color(root.theme.dim).child(hit.snippet))
         }))
 }
 
@@ -267,9 +264,9 @@ fn render_tags(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> impl IntoEl
                     .py(px(7.0))
                     .rounded(px(5.0))
                     .text_sm()
-                    .text_color(theme::ACCENT)
+                    .text_color(root.theme.accent)
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme::SURFACE_HOVER))
+                    .hover(|s| s.bg(root.theme.surface_hover))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.selected_tag = None;
                         cx.notify();
@@ -284,9 +281,9 @@ fn render_tags(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> impl IntoEl
                     .py(px(6.0))
                     .rounded(px(5.0))
                     .text_sm()
-                    .text_color(theme::FG)
+                    .text_color(root.theme.fg)
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme::SURFACE_HOVER))
+                    .hover(|s| s.bg(root.theme.surface_hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_note(selected_note.clone(), true, window, cx)
                     }))
@@ -324,14 +321,14 @@ fn render_tags(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> impl IntoEl
                 .items_center()
                 .justify_between()
                 .cursor_pointer()
-                .hover(|s| s.bg(theme::SURFACE_HOVER))
+                .hover(|s| s.bg(root.theme.surface_hover))
                 .child(
                     div()
                         .text_sm()
-                        .text_color(theme::FG)
+                        .text_color(root.theme.fg)
                         .child(format!("#{tag}")),
                 )
-                .child(badge(count.to_string(), theme::DIM, theme::SURFACE_2))
+                .child(badge(count.to_string(), root.theme.dim, root.theme.surface_2))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.selected_tag = Some(tag.clone());
                     cx.notify();
@@ -364,9 +361,9 @@ fn render_file_explorer(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> im
                 div()
                     .px(px(8.0))
                     .py(px(4.0))
-                    .bg(theme::SURFACE_2)
+                    .bg(root.theme.surface_2)
                     .border_b_1()
-                    .border_color(theme::BORDER)
+                    .border_color(root.theme.border)
                     .flex()
                     .items_center()
                     .justify_between()
@@ -377,7 +374,7 @@ fn render_file_explorer(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> im
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_xs()
-                            .text_color(theme::MUTED)
+                            .text_color(root.theme.muted)
                             .child(sel_label),
                     )
                     .child(
@@ -386,7 +383,7 @@ fn render_file_explorer(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> im
                             .items_center()
                             .gap(px(2.0))
                             .child(
-                                icon_button("sel-rename", "edit", false).on_click(cx.listener(
+                                icon_button("sel-rename", "edit", false, root.theme).on_click(cx.listener(
                                     |this, _, window, cx| {
                                         this.open_rename_selected_modal(
                                             &RenameSelected,
@@ -396,12 +393,12 @@ fn render_file_explorer(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> im
                                     },
                                 )),
                             )
-                            .child(icon_button("sel-reveal", "external-link", false).on_click(
+                            .child(                            icon_button("sel-reveal", "external-link", false, root.theme).on_click(
                                 cx.listener(|this, _, _, cx| {
                                     this.reveal_selected(cx);
                                 }),
                             ))
-                            .child(icon_button("sel-delete", "trash", false).on_click(
+                            .child(icon_button("sel-delete", "trash", false, root.theme).on_click(
                                 cx.listener(|this, _, window, cx| {
                                     this.open_delete_selected_modal(&DeleteSelected, window, cx);
                                 }),
@@ -414,10 +411,11 @@ fn render_file_explorer(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> im
                 .flex_1()
                 .p(px(16.0))
                 .text_sm()
-                .text_color(theme::MUTED)
+                .text_color(root.theme.muted)
                 .child("This workspace is empty. Click + to create your first note.")
                 .into_any_element()
         } else {
+            let theme = root.theme;
             uniform_list("explorer-tree", count, move |range, _window, _cx| {
                 let mut items = Vec::with_capacity(range.len());
                 for idx in range {
@@ -429,6 +427,7 @@ fn render_file_explorer(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> im
                         row,
                         is_selected,
                         is_active,
+                        theme,
                         view.clone(),
                     ));
                 }
@@ -445,6 +444,7 @@ fn render_tree_row(
     row: &TreeRow,
     is_selected: bool,
     is_active: bool,
+    theme: Theme,
     root_entity: gpui::Entity<NodusRoot>,
 ) -> impl IntoElement + use<> {
     let indent = px(8.0 + (row.depth as f32) * 14.0);
@@ -456,21 +456,21 @@ fn render_tree_row(
                 "folder"
             },
             if is_selected {
-                theme::ACCENT
+                theme.accent
             } else {
-                theme::MUTED
+                theme.muted
             },
         ),
         FileKind::Note => (
             "file-text",
             if is_active {
-                theme::ACCENT
+                theme.accent
             } else {
-                theme::MUTED
+                theme.muted
             },
         ),
-        FileKind::Image => ("image", theme::LINK),
-        FileKind::Other => ("file", theme::DIM),
+        FileKind::Image => ("image", theme.link),
+        FileKind::Other => ("file", theme.dim),
     };
 
     let display_name: SharedString = if row.kind == FileKind::Note {
@@ -497,17 +497,17 @@ fn render_tree_row(
         .gap(px(6.0))
         .cursor_pointer()
         .bg(if is_active {
-            theme::ACCENT_SOFT
+            theme.accent_soft
         } else if is_selected {
-            theme::SURFACE_2
+            theme.surface_2
         } else {
-            theme::hsla(0.0, 0.0, 0.0, 0.0)
+            hsla(0.0, 0.0, 0.0, 0.0)
         })
         .hover(|s| {
             if is_active {
                 s
             } else {
-                s.bg(theme::SURFACE_HOVER)
+                s.bg(theme.surface_hover)
             }
         })
         .on_click(move |_ev, window, cx| {
@@ -523,7 +523,7 @@ fn render_tree_row(
                     "chevron-right"
                 },
                 12.0,
-                theme::DIM,
+                theme.dim,
             )
             .into_any_element()
         } else {
@@ -537,19 +537,19 @@ fn render_tree_row(
                 .whitespace_nowrap()
                 .text_sm()
                 .text_color(if is_active {
-                    theme::FG
+                    theme.fg
                 } else if kind == FileKind::Other {
-                    theme::DIM
+                    theme.dim
                 } else {
-                    theme::MUTED
+                    theme.muted
                 })
                 .child(display_name),
         )
         .when(kind == FileKind::Folder && row.note_count > 0, |el| {
             el.child(badge(
                 row.note_count.to_string(),
-                theme::DIM,
-                theme::SURFACE_2,
+                theme.dim,
+                theme.surface_2,
             ))
         })
 }

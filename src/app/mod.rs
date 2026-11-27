@@ -1450,7 +1450,7 @@ impl NodusRoot {
                     .items_center()
                     .gap(px(6.0))
                     .child(
-                        icon_button("hdr-sidebar", "sidebar", self.sidebar_open).on_click(
+                        icon_button("hdr-sidebar", "sidebar", self.sidebar_open, self.theme).on_click(
                             cx.listener(|this, _, window, cx| {
                                 this.toggle_sidebar(&ToggleSidebar, window, cx);
                             }),
@@ -1485,14 +1485,14 @@ impl NodusRoot {
                             ),
                     )
                     .child(
-                        icon_button("hdr-back", "arrow-left", self.history.can_back()).on_click(
+                        icon_button("hdr-back", "arrow-left", self.history.can_back(), self.theme).on_click(
                             cx.listener(|this, _, window, cx| {
                                 this.navigate_back(&NavigateBack, window, cx);
                             }),
                         ),
                     )
                     .child(
-                        icon_button("hdr-forward", "arrow-right", self.history.can_forward())
+                        icon_button("hdr-forward", "arrow-right", self.history.can_forward(), self.theme)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.navigate_forward(&NavigateForward, window, cx);
                             })),
@@ -1548,40 +1548,28 @@ impl NodusRoot {
                         )
                     })
                     .child(
-                        icon_button("hdr-backlinks", "link", self.backlinks_open).on_click(
+                        icon_button("hdr-backlinks", "link", self.backlinks_open, self.theme).on_click(
                             cx.listener(|this, _, window, cx| {
                                 this.toggle_backlinks(&ToggleBacklinks, window, cx);
                             }),
                         ),
                     )
                     .child(
-                        icon_button("hdr-graph", "network", self.graph_open).on_click(
+                        icon_button("hdr-graph", "network", self.graph_open, self.theme).on_click(
                             cx.listener(|this, _, window, cx| {
                                 this.toggle_graph(&ToggleGraph, window, cx);
                             }),
                         ),
                     )
                     .child(
-                        icon_button("hdr-theme", "palette", false).on_click(cx.listener(
+                        icon_button("hdr-theme", "palette", false, self.theme).on_click(cx.listener(
                             |this, _, window, cx| {
                                 this.set_theme(&SetTheme, window, cx);
                             },
                         )),
                     )
                     .child(
-                        div()
-                            .px(px(6.0))
-                            .py(px(3.0))
-                            .rounded(px(4.0))
-                            .bg(self.theme.accent_soft)
-                            .border_1()
-                            .border_color(self.theme.border)
-                            .text_xs()
-                            .text_color(self.theme.accent)
-                            .child(format!("Theme: {}", self.theme_name())),
-                    )
-                    .child(
-                        icon_button("hdr-help", "help", false).on_click(cx.listener(
+                        icon_button("hdr-help", "help", false, self.theme).on_click(cx.listener(
                             |this, _, window, cx| {
                                 this.show_shortcuts(&ShowShortcuts, window, cx);
                             },
@@ -1739,12 +1727,13 @@ impl NodusRoot {
                 "Select or create a note",
                 "Pick a note from the file explorer or press Ctrl+N to create a new Markdown note.",
                 vec![
-                    primary_button("empty-new-note", "New Note")
+                    primary_button("empty-new-note", "New Note", self.theme)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_new_note_modal(&NewNote, window, cx);
                         }))
                         .into_any_element(),
                 ],
+                self.theme,
             )
             .into_any_element(),
         }
@@ -1775,9 +1764,9 @@ impl NodusRoot {
             .child(div().h(px(42.0)).px(px(14.0)).border_b_1().border_color(theme::BORDER).flex().items_center().justify_between()
                 .child(div().flex().items_center().gap(px(8.0)).child(icon("network",15.0,theme::ACCENT)).child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).text_color(theme::FG).child(if local {"Local graph"} else {"Graph view"})).child(div().text_xs().text_color(theme::DIM).child(format!("{} notes · {} links",graph.nodes.len(),graph.edges.len()))))
                 .child(div().flex().gap(px(6.0))
-                    .child(secondary_button("graph-local","Local").on_click(cx.listener(|this,_,_,cx| {this.graph_local=true;cx.notify();})))
-                    .child(secondary_button("graph-global","Global").on_click(cx.listener(|this,_,_,cx| {this.graph_local=false;cx.notify();})))
-                    .child(icon_button("graph-close","x",false).on_click(cx.listener(|this,_,window,cx| this.toggle_graph(&ToggleGraph,window,cx))))))
+                    .child(secondary_button("graph-local","Local", self.theme).on_click(cx.listener(|this,_,_,cx| {this.graph_local=true;cx.notify();})))
+                    .child(secondary_button("graph-global","Global", self.theme).on_click(cx.listener(|this,_,_,cx| {this.graph_local=false;cx.notify();})))
+                    .child(icon_button("graph-close","x",false, self.theme).on_click(cx.listener(|this,_,window,cx| this.toggle_graph(&ToggleGraph,window,cx))))))
             .child(div().id("graph-scroll").flex_1().min_h_0().overflow_scroll().p(px(20.0)).child(
                 div().relative().w(px(GRAPH_SIZE)).h(px(GRAPH_SIZE)).mx_auto().rounded(px(10.0)).bg(theme::BG)
                     .child(canvas(|_,_,_| (), move |bounds,_,window,_| {
@@ -1941,7 +1930,7 @@ impl NodusRoot {
                 let panel = if scanning {
                     if can_cancel_scan {
                         panel.child(
-                            secondary_button("setup-cancel-scan", "Cancel").on_click(
+                            secondary_button("setup-cancel-scan", "Cancel", self.theme).on_click(
                                 cx.listener(|this, _, _, cx| {
                                     this.setup_request = this.setup_request.wrapping_add(1);
                                     this.workspace_setup = WorkspaceSetup::Welcome;
@@ -1955,20 +1944,20 @@ impl NodusRoot {
                 } else {
                     let primary = match intent.as_ref() {
                         Some(WorkspaceIntent::Create) => {
-                            primary_button("setup-confirm-create", "Create Workspace").on_click(
+                            primary_button("setup-confirm-create", "Create Workspace", self.theme).on_click(
                                 cx.listener(|this, _, window, cx| {
                                     this.confirm_setup(window, cx);
                                 }),
                             )
                         }
                         Some(WorkspaceIntent::Open) => {
-                            primary_button("setup-confirm-open", "Open Workspace").on_click(
+                            primary_button("setup-confirm-open", "Open Workspace", self.theme).on_click(
                                 cx.listener(|this, _, window, cx| {
                                     this.confirm_setup(window, cx);
                                 }),
                             )
                         }
-                        None => primary_button("setup-retry-open", "Choose a workspace folder")
+                        None => primary_button("setup-retry-open", "Choose a workspace folder", self.theme)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.workspace_setup = WorkspaceSetup::Welcome;
                                 this.prompt_open_workspace(window, cx);
@@ -1981,15 +1970,15 @@ impl NodusRoot {
                             .gap(px(8.0))
                             .child(primary)
                             .when(intent.is_none(), |el| {
-                                el.child(
-                                    secondary_button("setup-retry-create", "Create a workspace")
+                                el                                .child(
+                                    secondary_button("setup-retry-create", "Create a workspace", self.theme)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.workspace_setup = WorkspaceSetup::Welcome;
                                             this.prompt_create_workspace(window, cx);
                                         })),
                                 )
                             })
-                            .child(secondary_button("setup-back", "Back").on_click(
+                            .child(secondary_button("setup-back", "Back", self.theme).on_click(
                                 cx.listener(|this, _, _, cx| {
                                     this.setup_request = this.setup_request.wrapping_add(1);
                                     this.workspace_setup = WorkspaceSetup::Welcome;
@@ -2005,17 +1994,18 @@ impl NodusRoot {
                     "Welcome to Nodus",
                     "No account needed. Your notes stay in Markdown files on your device.",
                     vec![
-                        primary_button("welcome-open", "Open Workspace")
+                        primary_button("welcome-open", "Open Workspace", self.theme)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.prompt_open_workspace(window, cx);
                             }))
                             .into_any_element(),
-                        secondary_button("welcome-create", "Create Workspace")
+                        secondary_button("welcome-create", "Create Workspace", self.theme)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.prompt_create_workspace(window, cx);
                             }))
                             .into_any_element(),
                     ],
+                    self.theme,
                 )
                 .into_any_element()
             })
@@ -2191,7 +2181,7 @@ impl NodusRoot {
                         .justify_end()
                         .gap(px(8.0))
                         .child(
-                            secondary_button("modal-cancel-del", "Cancel").on_click(cx.listener(
+                            secondary_button("modal-cancel-del", "Cancel", self.theme).on_click(cx.listener(
                                 |this, _, window, cx| {
                                     this.dismiss_modal(window, cx);
                                 },
@@ -2274,14 +2264,14 @@ impl NodusRoot {
                     .justify_end()
                     .gap(px(8.0))
                     .child(
-                        secondary_button("modal-cancel", "Cancel").on_click(cx.listener(
+                        secondary_button("modal-cancel", "Cancel", self.theme).on_click(cx.listener(
                             |this, _, window, cx| {
                                 this.dismiss_modal(window, cx);
                             },
                         )),
                     )
                     .child(
-                        primary_button("modal-confirm", confirm_label).on_click(cx.listener(
+                        primary_button("modal-confirm", confirm_label, self.theme).on_click(cx.listener(
                             |this, _, window, cx| {
                                 if let Some(field) = &this.modal_field {
                                     let val = field.read(cx).text().to_string();
@@ -2295,13 +2285,13 @@ impl NodusRoot {
     }
 
     fn render_command_palette(&self, cx: &mut Context<Self>) -> AnyElement {
-        div().w(px(420.0)).p(px(14.0)).rounded(px(9.0)).bg(theme::OVERLAY).border_1().border_color(theme::BORDER_STRONG).flex().flex_col().gap(px(7.0))
-            .child(div().px(px(4.0)).py(px(3.0)).text_sm().font_weight(gpui::FontWeight::SEMIBOLD).text_color(theme::FG).child("Commands"))
-            .child(secondary_button("command-new-note", "Create a new note").on_click(cx.listener(|this,_,window,cx| { this.dismiss_modal(window,cx); this.open_new_note_modal(&NewNote,window,cx); })))
-            .child(secondary_button("command-daily-note", "Open today's daily note").on_click(cx.listener(|this,_,window,cx| { this.modal=None; this.open_daily_note(&DailyNote,window,cx); })))
-            .child(secondary_button("command-search", "Search workspace").on_click(cx.listener(|this,_,window,cx| { this.modal=None; this.open_search_panel(&FindInWorkspace,window,cx); })))
-            .child(secondary_button("command-graph", "Toggle graph view").on_click(cx.listener(|this,_,window,cx| { this.modal=None; this.toggle_graph(&ToggleGraph,window,cx); })))
-            .child(secondary_button("command-reading", "Toggle reading mode").on_click(cx.listener(|this,_,window,cx| { this.modal=None; this.toggle_reading(&ToggleReading,window,cx); })))
+        div().w(px(420.0)).p(px(14.0)).rounded(px(9.0)).bg(self.theme.overlay).border_1().border_color(self.theme.border_strong).flex().flex_col().gap(px(7.0))
+            .child(div().px(px(4.0)).py(px(3.0)).text_sm().font_weight(gpui::FontWeight::SEMIBOLD).text_color(self.theme.fg).child("Commands"))
+            .child(secondary_button("command-new-note", "Create a new note", self.theme).on_click(cx.listener(|this,_,window,cx| { this.dismiss_modal(window,cx); this.open_new_note_modal(&NewNote,window,cx); })))
+            .child(secondary_button("command-daily-note", "Open today's daily note", self.theme).on_click(cx.listener(|this,_,window,cx| { this.modal=None; this.open_daily_note(&DailyNote,window,cx); })))
+            .child(secondary_button("command-search", "Search workspace", self.theme).on_click(cx.listener(|this,_,window,cx| { this.modal=None; this.open_search_panel(&FindInWorkspace,window,cx); })))
+            .child(secondary_button("command-graph", "Toggle graph view", self.theme).on_click(cx.listener(|this,_,window,cx| { this.modal=None; this.toggle_graph(&ToggleGraph,window,cx); })))
+            .child(secondary_button("command-reading", "Toggle reading mode", self.theme).on_click(cx.listener(|this,_,window,cx| { this.modal=None; this.toggle_reading(&ToggleReading,window,cx); })))
             .into_any_element()
     }
 
@@ -2334,14 +2324,14 @@ impl NodusRoot {
                             .flex()
                             .gap(px(6.0))
                             .child(
-                                secondary_button("ws-modal-create", "New").on_click(cx.listener(
+                                secondary_button("ws-modal-create", "New", self.theme).on_click(cx.listener(
                                     |this, _, window, cx| {
                                         this.prompt_create_workspace(window, cx);
                                     },
                                 )),
                             )
                             .child(
-                                primary_button("ws-modal-open", "Browse...").on_click(cx.listener(
+                                primary_button("ws-modal-open", "Browse...", self.theme).on_click(cx.listener(
                                     |this, _, window, cx| {
                                         this.prompt_open_workspace(window, cx);
                                     },
@@ -2425,7 +2415,7 @@ impl NodusRoot {
                             .child("Keyboard Shortcuts"),
                     )
                     .child(
-                        icon_button("close-shortcuts", "x", false).on_click(cx.listener(
+                        icon_button("close-shortcuts", "x", false, self.theme).on_click(cx.listener(
                             |this, _, window, cx| {
                                 this.dismiss_modal(window, cx);
                             },
@@ -2644,8 +2634,22 @@ fn local_date_string() -> String {
 fn render_markdown_preview(note: &NoteId, markdown: &str, root: &Path) -> impl IntoElement {
     let parent = note.as_path().parent().unwrap_or_else(|| Path::new(""));
     let mut blocks = Vec::new();
+    let mut code_block: Option<(String, Vec<String>)> = None;
     for (index, line) in markdown.lines().enumerate() {
         let trimmed = line.trim();
+        if let Some((_, lines)) = &mut code_block {
+            if trimmed.starts_with("```") {
+                let (language, lines) = code_block.take().expect("code block is open");
+                blocks.push(render_code_block(&language, &lines));
+            } else {
+                lines.push(line.to_string());
+            }
+            continue;
+        }
+        if let Some(language) = trimmed.strip_prefix("```") {
+            code_block = Some((language.trim().to_string(), Vec::new()));
+            continue;
+        }
         if trimmed.is_empty() { blocks.push(div().h(px(8.0)).into_any_element()); continue; }
         if let Some(target) = wiki_image_target(trimmed) {
             if let Some(path) = crate::workspace::safe_join(root, &parent.join(target)).ok().filter(|path| path.is_file()) {
@@ -2661,13 +2665,25 @@ fn render_markdown_preview(note: &NoteId, markdown: &str, root: &Path) -> impl I
         }
         let heading_level = trimmed.chars().take_while(|ch| *ch == '#').count().min(6);
         let content = trimmed.trim_start_matches('#').trim();
-        let mut line_el = div().w_full().py(px(if heading_level > 0 { 8.0 } else { 2.0 })).text_color(if heading_level > 0 { theme::FG } else { theme::MUTED });
-        if heading_level > 0 { line_el = line_el.font_weight(gpui::FontWeight::SEMIBOLD).text_size(px((25.0-heading_level as f32*2.0).max(14.0))); }
+        let mut line_el = div().w_full().py(px(if heading_level > 0 { 10.0 } else { 5.0 })).text_color(theme::FG);
+        if heading_level > 0 { let size = match heading_level { 1 => 32.0, 2 => 25.0, 3 => 21.0, 4 => 18.0, _ => 16.0 }; line_el = line_el.font_weight(gpui::FontWeight::SEMIBOLD).text_size(px(size)); }
         else if trimmed.starts_with("- ") || trimmed.starts_with("* ") { line_el = line_el.child(format!("•  {}", &trimmed[2..])); blocks.push(line_el.into_any_element()); continue; }
-        else { line_el = line_el.text_sm(); }
+        else { line_el = line_el.text_base().line_height(px(27.0)); }
         blocks.push(div().id(("preview-line",index)).child(line_el.child(simplify_preview_line(content))).into_any_element());
     }
-    div().id("markdown-preview-scroll").flex_1().min_h_0().overflow_y_scroll().flex().justify_center().p(px(32.0)).child(div().w_full().max_w(px(780.0)).flex().flex_col().children(blocks))
+    if let Some((language, lines)) = code_block { blocks.push(render_code_block(&language, &lines)); }
+    div().id("markdown-preview-scroll").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().items_center().p(px(32.0)).child(div().w_full().max_w(px(780.0)).flex().flex_col().children(blocks))
+}
+
+fn render_code_block(language: &str, lines: &[String]) -> AnyElement {
+    div().w_full().my(px(10.0)).rounded(px(7.0)).bg(theme::CODE_BG).border_1().border_color(theme::BORDER).overflow_hidden()
+        .child(div().h(px(30.0)).px(px(14.0)).flex().items_center().border_b_1().border_color(theme::BORDER).text_xs().text_color(theme::DIM)
+            .child(if language.is_empty() { "CODE".to_string() } else { language.to_string() }))
+        .child(div().px(px(15.0)).py(px(12.0)).flex().flex_col().children(lines.iter().map(|line| {
+            div().min_h(px(22.0)).font_family(theme::MONO_FONT).text_sm().text_color(theme::FG)
+                .child(if line.is_empty() { " ".to_string() } else { line.clone() }).into_any_element()
+        })))
+        .into_any_element()
 }
 
 fn wiki_image_target(line: &str) -> Option<&str> {
