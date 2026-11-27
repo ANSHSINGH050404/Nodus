@@ -5,6 +5,7 @@ pub mod assets;
 pub mod components;
 pub mod editor;
 pub mod quick_switcher;
+pub mod search_panel;
 pub mod sidebar;
 pub mod state;
 pub mod text_field;
@@ -26,6 +27,7 @@ use crate::app::assets::{NodusAssets, icon};
 use crate::app::components::{empty_state, icon_button, primary_button, secondary_button};
 use crate::app::editor::NoteEditor;
 use crate::app::quick_switcher::render_quick_switcher;
+use crate::app::search_panel::render_search_panel;
 use crate::app::sidebar::render_sidebar;
 use crate::app::state::{
     ImageTab, ModalKind, NavigationHistory, NoteTab, SidebarMode, TabItem, TabKey, Toast,
@@ -34,6 +36,7 @@ use crate::app::state::{
 };
 use crate::app::text_field::{TextField, TextFieldEvent};
 use crate::index::NoteIndex;
+use crate::search::SearchHit;
 use crate::notes::NoteId;
 use crate::persistence::{AppState as PersistedState, SessionState, reconcile_session};
 use crate::workspace::{
@@ -64,6 +67,9 @@ pub struct NodusRoot {
     pub modal_subscription: Option<Subscription>,
     pub quick_switcher_filter: String,
     pub quick_switcher_selected: usize,
+    pub search_query: String,
+    pub search_results: Vec<SearchHit>,
+    pub search_selected: usize,
     pub toasts: Vec<Toast>,
     pub next_toast_id: u64,
     pub focus_handle: FocusHandle,
@@ -105,6 +111,9 @@ impl NodusRoot {
             modal_subscription: None,
             quick_switcher_filter: String::new(),
             quick_switcher_selected: 0,
+            search_query: String::new(),
+            search_results: Vec::new(),
+            search_selected: 0,
             toasts: Vec::new(),
             next_toast_id: 1,
             focus_handle: cx.focus_handle(),
@@ -1184,6 +1193,7 @@ impl Render for NodusRoot {
             .on_action(cx.listener(Self::refresh_workspace))
             .on_action(cx.listener(Self::open_new_note_modal))
             .on_action(cx.listener(Self::open_quick_switcher))
+            .on_action(cx.listener(Self::open_search_panel))
             .on_action(cx.listener(Self::open_new_folder_modal))
             .on_action(cx.listener(Self::open_rename_selected_modal))
             .on_action(cx.listener(Self::open_delete_selected_modal))
@@ -1887,6 +1897,7 @@ impl NodusRoot {
                 .into_any_element(),
             ModalKind::WorkspaceSwitcher => self.render_workspace_switcher(cx),
             ModalKind::QuickSwitcher => render_quick_switcher(self),
+            ModalKind::SearchPanel => render_search_panel(self),
             ModalKind::ShortcutsHelp => self.render_shortcuts_modal(cx),
         };
 

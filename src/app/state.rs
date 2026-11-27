@@ -9,6 +9,7 @@ use gpui::{Context, Entity};
 use crate::app::{editor::NoteEditor, NodusRoot};
 use crate::index::NoteIndex;
 use crate::notes::NoteId;
+use crate::search::SearchHit;
 use crate::workspace::{FileKind, FileNode, Workspace};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -327,6 +328,7 @@ pub enum ModalKind {
     DeleteConfirm { relative: PathBuf, is_folder: bool },
     WorkspaceSwitcher,
     QuickSwitcher,
+    SearchPanel,
     ShortcutsHelp,
 }
 
