@@ -35,6 +35,7 @@ use gpui::actions;
         Unsplit,
         FocusPrimary,
         FocusSecondary,
+        SetTheme,
     ]
 );
 
