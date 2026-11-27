@@ -2,7 +2,7 @@
 
 use gpui::actions;
 
-actions!(
+    actions!(
     nodus,
     [
         NewNote,
@@ -30,6 +30,11 @@ actions!(
         DailyNote,
         ShowShortcuts,
         DismissOverlay,
+        SplitVertical,
+        SplitHorizontal,
+        Unsplit,
+        FocusPrimary,
+        FocusSecondary,
     ]
 );
 

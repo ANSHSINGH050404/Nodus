@@ -63,6 +63,10 @@ pub struct NodusRoot {
     pub resizing_sidebar: bool,
     pub backlinks_open: bool,
     pub graph_open: bool,
+    pub split_active: bool,
+    pub split_vertical: bool,
+    pub split_primary: Option<TabKey>,
+    pub split_secondary: Option<TabKey>,
     pub modal: Option<ModalKind>,
     pub modal_field: Option<Entity<TextField>>,
     pub modal_subscription: Option<Subscription>,
@@ -107,6 +111,10 @@ impl NodusRoot {
             resizing_sidebar: false,
             backlinks_open: true,
             graph_open: false,
+            split_active: false,
+            split_vertical: true,
+            split_primary: None,
+            split_secondary: None,
             modal: None,
             modal_field: None,
             modal_subscription: None,
@@ -1179,6 +1187,76 @@ impl NodusRoot {
             self.dismiss_modal(window, cx);
         }
     }
+
+    /// Split the editor area vertically.
+    pub fn split_vertical_action(
+        &mut self,
+        _: &crate::app::actions::SplitVertical,
+        _window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(active) = self.active_tab.clone() {
+            self.split_active = true;
+            self.split_vertical = true;
+            self.split_primary = Some(active);
+            self.split_secondary = None;
+            cx.notify();
+        }
+    }
+
+    /// Split the editor area horizontally.
+    pub fn split_horizontal_action(
+        &mut self,
+        _: &crate::app::actions::SplitHorizontal,
+        _window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(active) = self.active_tab.clone() {
+            self.split_active = true;
+            self.split_vertical = false;
+            self.split_primary = Some(active);
+            self.split_secondary = None;
+            cx.notify();
+        }
+    }
+
+    /// Remove the split.
+    pub fn unsplit_action(
+        &mut self,
+        _: &crate::app::actions::Unsplit,
+        _window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.split_active = false;
+        self.split_secondary = None;
+        cx.notify();
+    }
+
+    /// Focus the primary pane.
+    pub fn focus_primary_action(
+        &mut self,
+        _: &crate::app::actions::FocusPrimary,
+        _window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(key) = &self.split_primary {
+            self.active_tab = Some(key.clone());
+            cx.notify();
+        }
+    }
+
+    /// Focus the secondary pane.
+    pub fn focus_secondary_action(
+        &mut self,
+        _: &crate::app::actions::FocusSecondary,
+        _window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(key) = &self.split_secondary {
+            self.active_tab = Some(key.clone());
+            cx.notify();
+        }
+    }
 }
 
 impl Render for NodusRoot {
@@ -1195,6 +1273,11 @@ impl Render for NodusRoot {
             .on_action(cx.listener(Self::open_new_note_modal))
             .on_action(cx.listener(Self::open_quick_switcher))
             .on_action(cx.listener(Self::open_search_panel))
+            .on_action(cx.listener(Self::split_vertical_action))
+            .on_action(cx.listener(Self::split_horizontal_action))
+            .on_action(cx.listener(Self::unsplit_action))
+            .on_action(cx.listener(Self::focus_primary_action))
+            .on_action(cx.listener(Self::focus_secondary_action))
             .on_action(cx.listener(Self::open_new_folder_modal))
             .on_action(cx.listener(Self::open_rename_selected_modal))
             .on_action(cx.listener(Self::open_delete_selected_modal))
@@ -1515,6 +1598,7 @@ impl NodusRoot {
                         .rounded(px(6.0)),
                 )
                 .into_any_element(),
+            Some(_) if self.split_active => self.render_split_content(cx),
             Some(TabItem::Note(note_tab)) => {
                 let Some(editor) = note_tab.editor.as_ref() else {
                     return div().into_any_element();
@@ -1550,6 +1634,71 @@ impl NodusRoot {
             )
             .into_any_element(),
         }
+    }
+
+    fn render_split_content(&self, cx: &mut Context<Self>) -> AnyElement {
+        let primary_editor = self
+            .split_primary
+            .as_ref()
+            .and_then(|key| self.editor_for_tab_key(key));
+        let secondary_editor = self
+            .split_secondary
+            .as_ref()
+            .and_then(|key| self.editor_for_tab_key(key));
+
+        let primary = primary_editor.map(|e| {
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(e.clone())
+                .into_any_element()
+        });
+        let secondary = secondary_editor.map(|e| {
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(e.clone())
+                .into_any_element()
+        });
+
+        match (primary, secondary) {
+            (Some(p), Some(s)) => {
+                if self.split_vertical {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .child(p)
+                        .child(s)
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .child(p)
+                        .child(s)
+                        .into_any_element()
+                }
+            }
+            (Some(p), None) => p,
+            (None, Some(s)) => s,
+            (None, None) => div().into_any_element(),
+        }
+    }
+
+    fn editor_for_tab_key(&self, tab_key: &TabKey) -> Option<Entity<NoteEditor>> {
+        self.open_tabs.iter().find_map(|tab| {
+            if tab.key() == *tab_key {
+                match tab {
+                    TabItem::Note(nt) => nt.editor.clone(),
+                    TabItem::Image(_) => None,
+                }
+            } else {
+                None
+            }
+        })
     }
 
     fn render_welcome_screen(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2216,6 +2365,11 @@ fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("f2", RenameSelected, None),
         KeyBinding::new("f1", ShowShortcuts, None),
         KeyBinding::new("escape", DismissOverlay, None),
+        KeyBinding::new("secondary-\\", SplitVertical, None),
+        KeyBinding::new("secondary--", SplitHorizontal, None),
+        KeyBinding::new("secondary-shift-u", Unsplit, None),
+        KeyBinding::new("ctrl-1", FocusPrimary, None),
+        KeyBinding::new("ctrl-2", FocusSecondary, None),
         // Source editor bindings (active when the editor has focus).
         KeyBinding::new("secondary-z", EditorUndo, Some("NodusEditor")),
         KeyBinding::new("secondary-shift-z", EditorRedo, Some("NodusEditor")),
