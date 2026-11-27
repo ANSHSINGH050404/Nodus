@@ -2,14 +2,14 @@
 
 use gpui::{AnyElement, Div, Hsla, Stateful, div, prelude::*, px};
 
-use crate::app::{assets::icon, theme};
+use crate::app::{assets::icon, theme::{hsla, Theme}};
 
-pub fn icon_button(id: &'static str, icon_name: &str, active: bool) -> Stateful<Div> {
-    let fg = if active { theme::ACCENT } else { theme::MUTED };
+pub fn icon_button(id: &'static str, icon_name: &str, active: bool, theme: Theme) -> Stateful<Div> {
+    let fg = if active { theme.accent } else { theme.muted };
     let bg = if active {
-        theme::ACCENT_SOFT
+        theme.accent_soft
     } else {
-        theme::hsla(0.0, 0.0, 0.0, 0.0)
+        hsla(0.0, 0.0, 0.0, 0.0)
     };
     div()
         .id(id)
@@ -21,7 +21,7 @@ pub fn icon_button(id: &'static str, icon_name: &str, active: bool) -> Stateful<
         .justify_center()
         .bg(bg)
         .cursor_pointer()
-        .hover(|s| s.bg(theme::SURFACE_HOVER))
+        .hover(|s| s.bg(theme.surface_hover))
         .child(icon(icon_name, 14.0, fg))
 }
 
@@ -41,6 +41,7 @@ pub fn empty_state(
     title: impl Into<String>,
     subtitle: impl Into<String>,
     actions: Vec<AnyElement>,
+    theme: Theme,
 ) -> impl IntoElement {
     div()
         .flex()
@@ -54,19 +55,19 @@ pub fn empty_state(
                 .w(px(44.0))
                 .h(px(44.0))
                 .rounded(px(10.0))
-                .bg(theme::SURFACE_2)
+                .bg(theme.surface_2)
                 .border_1()
-                .border_color(theme::BORDER)
+                .border_color(theme.border)
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon(icon_name, 20.0, theme::ACCENT)),
+                .child(icon(icon_name, 20.0, theme.accent)),
         )
         .child(
             div()
                 .text_base()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(theme::FG)
+                .text_color(theme.fg)
                 .child(title.into()),
         )
         .child(
@@ -74,7 +75,7 @@ pub fn empty_state(
                 .max_w(px(380.0))
                 .text_sm()
                 .text_center()
-                .text_color(theme::MUTED)
+                .text_color(theme.muted)
                 .child(subtitle.into()),
         )
         .child(
@@ -87,33 +88,33 @@ pub fn empty_state(
         )
 }
 
-pub fn primary_button(id: impl Into<gpui::ElementId>, label: impl Into<String>) -> Stateful<Div> {
+pub fn primary_button(id: impl Into<gpui::ElementId>, label: impl Into<String>, theme: Theme) -> Stateful<Div> {
     div()
         .id(id)
         .px(px(12.0))
         .py(px(6.0))
         .rounded(px(6.0))
-        .bg(theme::ACCENT)
+        .bg(theme.accent)
         .text_sm()
         .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(theme::ACCENT_FG)
+        .text_color(theme.accent_fg)
         .cursor_pointer()
         .hover(|s| s.opacity(0.9))
         .child(label.into())
 }
 
-pub fn secondary_button(id: impl Into<gpui::ElementId>, label: impl Into<String>) -> Stateful<Div> {
+pub fn secondary_button(id: impl Into<gpui::ElementId>, label: impl Into<String>, theme: Theme) -> Stateful<Div> {
     div()
         .id(id)
         .px(px(12.0))
         .py(px(6.0))
         .rounded(px(6.0))
-        .bg(theme::SURFACE_2)
+        .bg(theme.surface_2)
         .border_1()
-        .border_color(theme::BORDER_STRONG)
+        .border_color(theme.border_strong)
         .text_sm()
-        .text_color(theme::FG)
+        .text_color(theme.fg)
         .cursor_pointer()
-        .hover(|s| s.bg(theme::SURFACE_HOVER))
+        .hover(|s| s.bg(theme.surface_hover))
         .child(label.into())
 }
