@@ -1,0 +1,46 @@
+# Nodus
+
+**Your knowledge, interconnected.**
+
+Nodus is a native, local-first knowledge management application for Markdown.
+It is built with Rust and [GPUI](https://gpui.rs), the GPU-accelerated UI
+framework that powers Zed. There is no Electron, no web view, and no database
+between you and your notes: a workspace is just a folder of Markdown files.
+
+## Status
+
+Nodus is under active development. The repository is being built in phases:
+core knowledge engine first, then the native interface, editor, search,
+backlinks, and graph.
+
+## Stack
+
+- Rust 2024 edition
+- GPUI 0.2.x
+- Markdown files on disk as the source of truth
+- An in-memory index for links and full-text search
+
+## Build
+
+Windows (MinGW toolchain, which is what this repository is developed against):
+
+```powershell
+rustup default stable-x86_64-pc-windows-gnu
+cargo run
+```
+
+Linux and macOS are supported by the codebase; see `docs/architecture.md` for
+platform notes.
+
+## Design principles
+
+1. **Your files are the database.** No proprietary format, no lock-in.
+2. **Never lose a note.** Autosave, atomic writes, conflict banners, and
+   recycle-bin deletion.
+3. **Native speed.** The UI thread never scans a vault or reads a file tree.
+4. **Quiet interface.** Near-black surfaces, warm type, one accent, no clutter.
+
+## License
+
+MIT. Bundled fonts are licensed under the SIL Open Font License; see
+`assets/fonts/`.

@@ -1,0 +1,85 @@
+# Nodus
+
+Nodus is a local-first Markdown knowledge application. This glossary defines the
+language the product and the code use. It is deliberately small.
+
+## Language
+
+**Workspace**:
+A folder on disk that Nodus has opened. It contains Markdown notes and folders,
+and nothing else that Nodus requires.
+_Avoid_: Vault, project, library
+
+**Note**:
+A Markdown file inside a workspace. Its identity is its workspace-relative path.
+_Avoid_: Document, file, page
+
+**Folder**:
+A directory inside a workspace. Folders organize notes but carry no meaning of
+their own.
+_Avoid_: Directory, group
+
+**Entry**:
+Any item shown in the file explorer: a folder, a note, an image, or another
+file. Only notes are editable in Nodus.
+_Avoid_: Item, node
+
+**Source mode**:
+The editor mode that shows and edits the Markdown source with syntax
+highlighting.
+_Avoid_: Edit mode, raw mode
+
+**Reading mode**:
+The editor mode that renders the note for reading, with clickable links and
+checkboxes.
+_Avoid_: Preview, render mode
+
+**Tab**:
+A currently open note in the main area. A note has at most one tab.
+_Avoid_: Buffer, document
+
+**WikiLink**:
+A reference written as `[[Target]]`, optionally with an alias (`[[Target|Label]]`)
+or a heading (`[[Target#Heading]]`). A WikiLink points at a note by name, not by
+URL.
+_Avoid_: Internal link, double-bracket link
+
+**Backlink**:
+A WikiLink in another note that resolves to the current note.
+_Avoid_: Incoming link, reference
+
+**Outgoing link**:
+A WikiLink in the current note that resolves to another note.
+_Avoid_: Forward link
+
+**Unresolved link**:
+A WikiLink whose target does not match any note in the workspace.
+_Avoid_: Broken link, missing link
+
+**Ambiguous link**:
+A WikiLink whose target matches more than one note. Nodus asks which note was
+meant instead of guessing.
+_Avoid_: Duplicate link
+
+**Link index**:
+The in-memory map of every note's outgoing links and every note's backlinks.
+_Avoid_: Graph database, cache
+
+**Graph**:
+The network of notes connected by resolved WikiLinks. The **local graph** shows
+one note and its neighbors; the **global graph** shows the whole workspace.
+_Avoid_: Map, network view
+
+**Session**:
+The set of open tabs, the active tab, and the reading mode for one workspace.
+A session is restored the next time the workspace opens.
+_Avoid_: Layout, state
+
+**Autosave**:
+Writing a changed note to disk after a short pause, without a Save command.
+_Avoid_: Sync
+
+**Conflict**:
+The state where a note changed on disk while its tab also has unsaved edits.
+Nodus never resolves a conflict silently.
+_Avoid_: Merge, overwrite
