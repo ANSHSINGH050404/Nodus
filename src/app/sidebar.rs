@@ -202,7 +202,7 @@ fn render_sidebar_body(
 }
 
 fn render_search(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> impl IntoElement {
-    let query = root.search_query.clone();
+    let query = root.sidebar_search_query.clone();
     let hits = root
         .runtime
         .as_ref()
@@ -215,7 +215,7 @@ fn render_search(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> impl Into
         .flex_col()
         .p(px(10.0))
         .gap(px(8.0))
-        .child(root.search_field.clone().into_any_element())
+        .child(root.sidebar_search_field.clone().into_any_element())
         .child(
             div()
                 .text_xs()

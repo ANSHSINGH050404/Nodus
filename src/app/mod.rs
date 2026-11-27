@@ -4,7 +4,10 @@ pub mod actions;
 pub mod assets;
 pub mod components;
 pub mod editor;
+pub mod quick_switcher;
+pub mod search_panel;
 pub mod sidebar;
+pub mod tags;
 pub mod state;
 pub mod text_field;
 pub mod theme;
@@ -16,14 +19,16 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable, MouseButton, MouseMoveEvent,
-    MouseUpEvent, PathBuilder, PathPromptOptions, Render, SharedString, Subscription, Window,
-    WindowBounds, WindowOptions, bounds, canvas, div, img, point, prelude::*, px, size,
+    MouseUpEvent, PathPromptOptions, Render, SharedString, Subscription, Window, WindowBounds,
+    PathBuilder, WindowOptions, bounds, canvas, div, img, point, prelude::*, px, size,
 };
 
 use crate::app::actions::*;
 use crate::app::assets::{NodusAssets, icon};
 use crate::app::components::{empty_state, icon_button, primary_button, secondary_button};
 use crate::app::editor::NoteEditor;
+use crate::app::quick_switcher::render_quick_switcher;
+use crate::app::search_panel::render_search_panel;
 use crate::app::sidebar::render_sidebar;
 use crate::app::state::{
     ImageTab, ModalKind, NavigationHistory, NoteTab, SidebarMode, TabItem, TabKey, Toast,
@@ -33,6 +38,7 @@ use crate::app::state::{
 use crate::app::text_field::{TextField, TextFieldEvent};
 use crate::graph::{Graph, layout as graph_layout};
 use crate::index::NoteIndex;
+use crate::search::SearchHit;
 use crate::notes::NoteId;
 use crate::persistence::{AppState as PersistedState, SessionState, reconcile_session};
 use crate::workspace::{
@@ -54,18 +60,27 @@ pub struct NodusRoot {
     pub selected_entry: Option<PathBuf>,
     pub sidebar_mode: SidebarMode,
     pub selected_tag: Option<String>,
-    pub search_query: String,
-    pub search_field: Entity<TextField>,
-    pub search_subscription: Option<Subscription>,
+    pub sidebar_search_query: String,
+    pub sidebar_search_field: Entity<TextField>,
+    pub sidebar_search_subscription: Option<Subscription>,
     pub sidebar_open: bool,
     pub sidebar_width: f32,
     pub resizing_sidebar: bool,
     pub backlinks_open: bool,
     pub graph_open: bool,
     pub graph_local: bool,
+    pub split_active: bool,
+    pub split_vertical: bool,
+    pub split_primary: Option<TabKey>,
+    pub split_secondary: Option<TabKey>,
     pub modal: Option<ModalKind>,
     pub modal_field: Option<Entity<TextField>>,
     pub modal_subscription: Option<Subscription>,
+    pub quick_switcher_filter: String,
+    pub quick_switcher_selected: usize,
+    pub search_query: String,
+    pub search_results: Vec<SearchHit>,
+    pub search_selected: usize,
     pub toasts: Vec<Toast>,
     pub next_toast_id: u64,
     pub focus_handle: FocusHandle,
@@ -84,13 +99,13 @@ impl NodusRoot {
             .clone()
             .filter(|path| path.is_dir());
 
-        let search_field = cx.new(|cx| TextField::new("Search notes...", cx));
-        let search_subscription = cx.subscribe_in(
-            &search_field,
+        let sidebar_search_field = cx.new(|cx| TextField::new("Search notes...", cx));
+        let sidebar_search_subscription = cx.subscribe_in(
+            &sidebar_search_field,
             window,
             |this, _, event: &TextFieldEvent, _, cx| {
                 if let TextFieldEvent::Changed(value) = event {
-                    this.search_query = value.clone();
+                    this.sidebar_search_query = value.clone();
                     cx.notify();
                 }
             },
@@ -109,18 +124,27 @@ impl NodusRoot {
             selected_entry: None,
             sidebar_mode: SidebarMode::Files,
             selected_tag: None,
-            search_query: String::new(),
-            search_field,
-            search_subscription: Some(search_subscription),
+            sidebar_search_query: String::new(),
+            sidebar_search_field,
+            sidebar_search_subscription: Some(sidebar_search_subscription),
             sidebar_open: true,
             sidebar_width: 268.0,
             resizing_sidebar: false,
             backlinks_open: true,
             graph_open: false,
             graph_local: false,
+            split_active: false,
+            split_vertical: true,
+            split_primary: None,
+            split_secondary: None,
             modal: None,
             modal_field: None,
             modal_subscription: None,
+            quick_switcher_filter: String::new(),
+            quick_switcher_selected: 0,
+            search_query: String::new(),
+            search_results: Vec::new(),
+            search_selected: 0,
             toasts: Vec::new(),
             next_toast_id: 1,
             focus_handle: cx.focus_handle(),
@@ -215,17 +239,12 @@ impl NodusRoot {
                         this.apply_loaded_workspace(runtime, cx);
                         let _ = window_handle.update(cx, |_, window, _| {
                             if let Some(rt) = &this.runtime {
-                                window
-                                    .set_window_title(&format!("{} — Nodus", rt.workspace.name()));
+                                window.set_window_title(&format!("{} — Nodus", rt.workspace.name()));
                             }
                         });
                     }
                     Err(err) => {
-                        this.push_toast(
-                            ToastKind::Error,
-                            format!("Could not open workspace: {err}"),
-                            cx,
-                        );
+                        this.push_toast(ToastKind::Error, format!("Could not open workspace: {err}"), cx);
                     }
                 }
                 cx.notify();
@@ -370,18 +389,16 @@ impl NodusRoot {
                 cx.notify();
                 let window_handle = window.window_handle();
                 cx.spawn(async move |weak, cx| {
-                    let result = cx
-                        .background_executor()
-                        .spawn(async move {
-                            let workspace = Workspace::open(&path)?;
-                            let (notes, unreadable) = workspace.read_all_notes();
-                            Ok::<WorkspaceRuntime, anyhow::Error>(WorkspaceRuntime {
-                                index: NoteIndex::build(notes),
-                                workspace,
-                                unreadable,
-                            })
+                    let result = cx.background_executor().spawn(async move {
+                        let workspace = Workspace::open(&path)?;
+                        let (notes, unreadable) = workspace.read_all_notes();
+                        Ok::<WorkspaceRuntime, anyhow::Error>(WorkspaceRuntime {
+                            index: NoteIndex::build(notes),
+                            workspace,
+                            unreadable,
                         })
-                        .await;
+                    })
+                    .await;
                     let _ = weak.update(cx, |this, cx| {
                         if !matches!(
                             &this.workspace_setup,
@@ -436,9 +453,8 @@ impl NodusRoot {
         self.expanded_folders.clear();
         self.selected_entry = None;
         self.selected_tag = None;
-        self.search_query.clear();
-        self.search_field
-            .update(cx, |field, cx| field.set_text("", false, cx));
+        self.sidebar_search_query.clear();
+        self.sidebar_search_field.update(cx, |field, cx| field.set_text("", false, cx));
         self.sidebar_width = session.sidebar_width;
         self.backlinks_open = session.backlinks_open;
         self.graph_open = session.graph_open;
@@ -506,7 +522,7 @@ impl NodusRoot {
         &mut self,
         note: NoteId,
         record_history: bool,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let default_reading = self
@@ -647,10 +663,13 @@ impl NodusRoot {
     pub fn set_sidebar_mode(
         &mut self,
         mode: SidebarMode,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.sidebar_mode = mode;
+        if mode == SidebarMode::Search {
+            self.sidebar_search_field.read(cx).focus(window);
+        }
         cx.notify();
     }
 
@@ -768,21 +787,13 @@ impl NodusRoot {
             f
         });
         field.read(cx).focus(window);
-        let sub = cx.subscribe_in(
-            &field,
-            window,
-            |this, _, event: &TextFieldEvent, window, cx| match event {
-                TextFieldEvent::Submit(value) => {
-                    this.handle_modal_submit(value.clone(), window, cx)
-                }
+        let sub = cx.subscribe_in(&field, window, |this, _, event: &TextFieldEvent, window, cx| {
+            match event {
+                TextFieldEvent::Submit(value) => this.handle_modal_submit(value.clone(), window, cx),
                 TextFieldEvent::Cancel => this.dismiss_modal(window, cx),
-                TextFieldEvent::Changed(_) => {
-                    if matches!(&this.modal, Some(ModalKind::QuickSwitcher)) {
-                        cx.notify();
-                    }
-                }
-            },
-        );
+                TextFieldEvent::Changed(_) => {}
+            }
+        });
         self.modal = Some(kind);
         self.modal_field = Some(field);
         self.modal_subscription = Some(sub);
@@ -816,34 +827,6 @@ impl NodusRoot {
                     intent: WorkspaceIntent::Create,
                 };
                 cx.notify();
-            }
-            return;
-        }
-        if matches!(&modal, ModalKind::QuickSwitcher) {
-            let result = self.runtime.as_ref().and_then(|rt| {
-                rt.index
-                    .search(&value, 1)
-                    .into_iter()
-                    .next()
-                    .map(|hit| hit.note)
-            });
-            if let Some(note) = result {
-                self.dismiss_modal(window, cx);
-                self.open_note(note, true, window, cx);
-            } else if !value.trim().is_empty() {
-                self.dismiss_modal(window, cx);
-                self.open_text_modal(
-                    ModalKind::NewNote {
-                        parent: PathBuf::new(),
-                    },
-                    "Note title",
-                    value.trim(),
-                    true,
-                    window,
-                    cx,
-                );
-            } else {
-                self.dismiss_modal(window, cx);
             }
             return;
         }
@@ -1038,12 +1021,7 @@ impl NodusRoot {
         self.push_toast(ToastKind::Info, "Workspace refreshed", cx);
     }
 
-    pub fn open_new_note_modal(
-        &mut self,
-        _: &NewNote,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn open_new_note_modal(&mut self, _: &NewNote, window: &mut Window, cx: &mut Context<Self>) {
         if self.runtime.is_none() {
             self.push_toast(ToastKind::Info, "Open a workspace first", cx);
             return;
@@ -1167,7 +1145,12 @@ impl NodusRoot {
         }
     }
 
-    pub fn navigate_back(&mut self, _: &NavigateBack, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn navigate_back(
+        &mut self,
+        _: &NavigateBack,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(note) = self.history.back() {
             self.open_note(note, false, window, cx);
         }
@@ -1184,12 +1167,7 @@ impl NodusRoot {
         }
     }
 
-    pub fn toggle_sidebar(
-        &mut self,
-        _: &ToggleSidebar,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn toggle_sidebar(&mut self, _: &ToggleSidebar, _window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
         cx.notify();
     }
@@ -1211,12 +1189,7 @@ impl NodusRoot {
         cx.notify();
     }
 
-    pub fn toggle_reading(
-        &mut self,
-        _: &ToggleReading,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn toggle_reading(&mut self, _: &ToggleReading, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.active_tab_item_mut()
             && let Some(note_tab) = tab.note_mut()
         {
@@ -1226,58 +1199,20 @@ impl NodusRoot {
         }
     }
 
-    pub fn show_shortcuts(
-        &mut self,
-        _: &ShowShortcuts,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.modal = Some(ModalKind::ShortcutsHelp);
-        self.modal_field = None;
-        cx.notify();
-    }
-
-    pub fn open_quick_switcher(
-        &mut self,
-        _: &QuickSwitcher,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_text_modal(
-            ModalKind::QuickSwitcher,
-            "Search or create a note...",
-            "",
-            false,
-            window,
-            cx,
-        );
-    }
-
     pub fn open_daily_note(&mut self, _: &DailyNote, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(runtime) = &self.runtime else {
-            return;
-        };
-        let date = local_date_string();
-        let target = format!("Daily/{date}.md");
+        let Some(runtime) = &self.runtime else { return; };
         let root = runtime.workspace.root().to_path_buf();
-        let note = crate::notes::NoteId::parse(&target).expect("generated date path is valid");
+        let date = local_date_string();
+        let note = NoteId::parse(format!("Daily/{date}.md")).expect("generated daily note path is valid");
         if !note.to_absolute(&root).exists() {
             if !root.join("Daily").is_dir() {
                 if let Err(error) = create_folder(&root, Path::new(""), "Daily") {
-                    self.push_toast(
-                        ToastKind::Error,
-                        format!("Could not create Daily folder: {error}"),
-                        cx,
-                    );
+                    self.push_toast(ToastKind::Error, format!("Could not create Daily folder: {error}"), cx);
                     return;
                 }
             }
             if let Err(error) = create_note_with_contents(&root, Path::new("Daily"), &date, "") {
-                self.push_toast(
-                    ToastKind::Error,
-                    format!("Could not create daily note: {error}"),
-                    cx,
-                );
+                self.push_toast(ToastKind::Error, format!("Could not create daily note: {error}"), cx);
                 return;
             }
             self.refresh_workspace_sync(cx);
@@ -1285,25 +1220,14 @@ impl NodusRoot {
         self.open_note(note, true, window, cx);
     }
 
-    pub fn find_in_workspace(
-        &mut self,
-        _: &FindInWorkspace,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.sidebar_open = true;
-        self.sidebar_mode = SidebarMode::Search;
-        self.search_field.read(cx).focus(window);
+    pub fn show_command_palette(&mut self, _: &CommandPalette, _window: &mut Window, cx: &mut Context<Self>) {
+        self.modal = Some(ModalKind::CommandPalette);
+        self.modal_field = None;
         cx.notify();
     }
 
-    pub fn show_command_palette(
-        &mut self,
-        _: &CommandPalette,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.modal = Some(ModalKind::CommandPalette);
+    pub fn show_shortcuts(&mut self, _: &ShowShortcuts, _window: &mut Window, cx: &mut Context<Self>) {
+        self.modal = Some(ModalKind::ShortcutsHelp);
         self.modal_field = None;
         cx.notify();
     }
@@ -1316,6 +1240,76 @@ impl NodusRoot {
     ) {
         if self.modal.is_some() {
             self.dismiss_modal(window, cx);
+        }
+    }
+
+    /// Split the editor area vertically.
+    pub fn split_vertical_action(
+        &mut self,
+        _: &crate::app::actions::SplitVertical,
+        _window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(active) = self.active_tab.clone() {
+            self.split_active = true;
+            self.split_vertical = true;
+            self.split_primary = Some(active);
+            self.split_secondary = None;
+            cx.notify();
+        }
+    }
+
+    /// Split the editor area horizontally.
+    pub fn split_horizontal_action(
+        &mut self,
+        _: &crate::app::actions::SplitHorizontal,
+        _window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(active) = self.active_tab.clone() {
+            self.split_active = true;
+            self.split_vertical = false;
+            self.split_primary = Some(active);
+            self.split_secondary = None;
+            cx.notify();
+        }
+    }
+
+    /// Remove the split.
+    pub fn unsplit_action(
+        &mut self,
+        _: &crate::app::actions::Unsplit,
+        _window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.split_active = false;
+        self.split_secondary = None;
+        cx.notify();
+    }
+
+    /// Focus the primary pane.
+    pub fn focus_primary_action(
+        &mut self,
+        _: &crate::app::actions::FocusPrimary,
+        _window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(key) = &self.split_primary {
+            self.active_tab = Some(key.clone());
+            cx.notify();
+        }
+    }
+
+    /// Focus the secondary pane.
+    pub fn focus_secondary_action(
+        &mut self,
+        _: &crate::app::actions::FocusSecondary,
+        _window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(key) = &self.split_secondary {
+            self.active_tab = Some(key.clone());
+            cx.notify();
         }
     }
 }
@@ -1332,6 +1326,15 @@ impl Render for NodusRoot {
             .on_action(cx.listener(Self::create_workspace_action))
             .on_action(cx.listener(Self::refresh_workspace))
             .on_action(cx.listener(Self::open_new_note_modal))
+            .on_action(cx.listener(Self::open_quick_switcher))
+            .on_action(cx.listener(Self::open_search_panel))
+            .on_action(cx.listener(Self::open_daily_note))
+            .on_action(cx.listener(Self::show_command_palette))
+            .on_action(cx.listener(Self::split_vertical_action))
+            .on_action(cx.listener(Self::split_horizontal_action))
+            .on_action(cx.listener(Self::unsplit_action))
+            .on_action(cx.listener(Self::focus_primary_action))
+            .on_action(cx.listener(Self::focus_secondary_action))
             .on_action(cx.listener(Self::open_new_folder_modal))
             .on_action(cx.listener(Self::open_rename_selected_modal))
             .on_action(cx.listener(Self::open_delete_selected_modal))
@@ -1344,10 +1347,6 @@ impl Render for NodusRoot {
             .on_action(cx.listener(Self::toggle_backlinks))
             .on_action(cx.listener(Self::toggle_graph))
             .on_action(cx.listener(Self::toggle_reading))
-            .on_action(cx.listener(Self::open_quick_switcher))
-            .on_action(cx.listener(Self::open_daily_note))
-            .on_action(cx.listener(Self::find_in_workspace))
-            .on_action(cx.listener(Self::show_command_palette))
             .on_action(cx.listener(Self::show_shortcuts))
             .on_action(cx.listener(Self::dismiss_overlay_action))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
@@ -1374,9 +1373,7 @@ impl Render for NodusRoot {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .when(self.sidebar_open, |el| {
-                        el.child(render_sidebar(self, window, cx))
-                    })
+                    .when(self.sidebar_open, |el| el.child(render_sidebar(self, window, cx)))
                     .child(self.render_main_area(cx)),
             )
             .child(self.render_status_bar(cx))
@@ -1508,11 +1505,7 @@ impl NodusRoot {
                                 .items_center()
                                 .gap(px(5.0))
                                 .text_xs()
-                                .text_color(if is_reading {
-                                    theme::ACCENT
-                                } else {
-                                    theme::MUTED
-                                })
+                                .text_color(if is_reading { theme::ACCENT } else { theme::MUTED })
                                 .cursor_pointer()
                                 .hover(|s| s.bg(theme::SURFACE_HOVER))
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1521,11 +1514,7 @@ impl NodusRoot {
                                 .child(icon(
                                     if is_reading { "edit" } else { "book-open" },
                                     13.0,
-                                    if is_reading {
-                                        theme::ACCENT
-                                    } else {
-                                        theme::MUTED
-                                    },
+                                    if is_reading { theme::ACCENT } else { theme::MUTED },
                                 ))
                                 .child(if is_reading { "Source" } else { "Reading" }),
                         )
@@ -1538,17 +1527,19 @@ impl NodusRoot {
                         ),
                     )
                     .child(
-                        icon_button("hdr-graph", "network", self.graph_open).on_click(cx.listener(
-                            |this, _, window, cx| {
+                        icon_button("hdr-graph", "network", self.graph_open).on_click(
+                            cx.listener(|this, _, window, cx| {
                                 this.toggle_graph(&ToggleGraph, window, cx);
+                            }),
+                        ),
+                    )
+                    .child(
+                        icon_button("hdr-help", "help", false).on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.show_shortcuts(&ShowShortcuts, window, cx);
                             },
                         )),
-                    )
-                    .child(icon_button("hdr-help", "help", false).on_click(cx.listener(
-                        |this, _, window, cx| {
-                            this.show_shortcuts(&ShowShortcuts, window, cx);
-                        },
-                    ))),
+                    ),
             )
     }
 
@@ -1563,146 +1554,7 @@ impl NodusRoot {
             .when(!self.open_tabs.is_empty(), |el| {
                 el.child(self.render_tab_bar(cx))
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(self.render_active_content(cx))
-                    .when(
-                        self.backlinks_open && !self.graph_open && self.active_note().is_some(),
-                        |el| el.child(self.render_backlinks(cx)),
-                    ),
-            )
-    }
-
-    fn render_backlinks(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(note) = self.active_note() else {
-            return div().into_any_element();
-        };
-        let Some(runtime) = &self.runtime else {
-            return div().into_any_element();
-        };
-        let backlinks = runtime.index.backlinks(note).to_vec();
-        let outgoing = runtime.index.outgoing(note).to_vec();
-        div()
-            .w(px(270.0))
-            .h_full()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .border_l_1()
-            .border_color(theme::BORDER)
-            .bg(theme::SURFACE)
-            .child(
-                div()
-                    .h(px(38.0))
-                    .px(px(12.0))
-                    .border_b_1()
-                    .border_color(theme::BORDER)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme::FG)
-                            .child("Links"),
-                    )
-                    .child(div().text_xs().text_color(theme::DIM).child(format!(
-                        "{} in · {} out",
-                        backlinks.len(),
-                        outgoing.len()
-                    ))),
-            )
-            .child(
-                div()
-                    .id("backlinks-list")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .p(px(8.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .px(px(4.0))
-                            .py(px(4.0))
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme::MUTED)
-                            .child("Linked mentions"),
-                    )
-                    .when(backlinks.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .px(px(5.0))
-                                .py(px(4.0))
-                                .text_xs()
-                                .text_color(theme::DIM)
-                                .child("No notes link here yet."),
-                        )
-                    })
-                    .children(backlinks.into_iter().enumerate().map(|(idx, backlink)| {
-                        let source = backlink.source.clone();
-                        div()
-                            .id(("backlink", idx))
-                            .px(px(7.0))
-                            .py(px(6.0))
-                            .rounded(px(4.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.0))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme::SURFACE_HOVER))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_note(source.clone(), true, window, cx)
-                            }))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme::LINK)
-                                    .child(backlink.source.title()),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme::DIM)
-                                    .child(backlink.snippet),
-                            )
-                    }))
-                    .child(
-                        div()
-                            .px(px(4.0))
-                            .py(px(6.0))
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme::MUTED)
-                            .child("Outgoing links"),
-                    )
-                    .children(outgoing.into_iter().enumerate().filter_map(|(idx, link)| {
-                        let target = link.resolution.note()?.clone();
-                        let target_title = target.title();
-                        Some(
-                            div()
-                                .id(("outgoing", idx))
-                                .px(px(7.0))
-                                .py(px(5.0))
-                                .rounded(px(4.0))
-                                .text_xs()
-                                .text_color(theme::LINK)
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme::SURFACE_HOVER))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_note(target.clone(), true, window, cx)
-                                }))
-                                .child(target_title),
-                        )
-                    })),
-            )
-            .into_any_element()
+            .child(self.render_active_content(cx))
     }
 
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1729,7 +1581,11 @@ impl NodusRoot {
                     .px(px(12.0))
                     .border_r_1()
                     .border_color(theme::BORDER)
-                    .bg(if is_active { theme::BG } else { theme::SURFACE })
+                    .bg(if is_active {
+                        theme::BG
+                    } else {
+                        theme::SURFACE
+                    })
                     .flex()
                     .items_center()
                     .gap(px(6.0))
@@ -1745,13 +1601,7 @@ impl NodusRoot {
                         cx.notify();
                     }))
                     .when(is_dirty, |el| {
-                        el.child(
-                            div()
-                                .w(px(6.0))
-                                .h(px(6.0))
-                                .rounded(px(3.0))
-                                .bg(theme::ACCENT),
-                        )
+                        el.child(div().w(px(6.0)).h(px(6.0)).rounded(px(3.0)).bg(theme::ACCENT))
                     })
                     .child(
                         div()
@@ -1808,26 +1658,33 @@ impl NodusRoot {
                         .rounded(px(6.0)),
                 )
                 .into_any_element(),
+            Some(_) if self.split_active => self.render_split_content(cx),
             Some(TabItem::Note(note_tab)) => {
                 let Some(editor) = note_tab.editor.as_ref() else {
                     return div().into_any_element();
                 };
-                if note_tab.reading {
+                let content = if note_tab.reading {
                     let text = editor.read(cx).text().to_string();
-                    let root = self
-                        .runtime
-                        .as_ref()
-                        .unwrap()
-                        .workspace
-                        .root()
-                        .to_path_buf();
-                    return render_markdown_preview(&note_tab.note, &text, &root)
-                        .into_any_element();
-                }
+                    let root = self.runtime.as_ref().unwrap().workspace.root().to_path_buf();
+                    render_markdown_preview(&note_tab.note, &text, &root).into_any_element()
+                } else {
+                    editor.clone().into_any_element()
+                };
+                let backlinks = self
+                    .runtime
+                    .as_ref()
+                    .and_then(|rt| rt.index.links().backlinks(&note_tab.note).first().map(|_| rt.index.links().backlinks(&note_tab.note).to_vec()))
+                    .unwrap_or_default();
+                let show_backlinks = self.backlinks_open && !backlinks.is_empty();
                 div()
                     .flex_1()
                     .min_h_0()
-                    .child(editor.clone())
+                    .flex()
+                    .flex_col()
+                    .child(content)
+                    .when(show_backlinks, |el| {
+                        el.child(render_backlinks_panel(&backlinks))
+                    })
                     .into_any_element()
             }
             None => empty_state(
@@ -1850,190 +1707,110 @@ impl NodusRoot {
         let runtime = self.runtime.as_ref().expect("graph requires a workspace");
         let mut graph = Graph::build(runtime.index.links());
         if self.graph_local {
-            if let Some(note) = self.active_note() {
-                graph = graph.local(note, 2);
-            }
+            if let Some(note) = self.active_note() { graph = graph.local(note, 2); }
         }
         if graph.nodes.len() > 220 {
             graph.nodes.truncate(220);
             let visible: HashSet<_> = graph.nodes.iter().map(|node| node.note.clone()).collect();
-            graph
-                .edges
-                .retain(|edge| visible.contains(&edge.source) && visible.contains(&edge.target));
+            graph.edges.retain(|edge| visible.contains(&edge.source) && visible.contains(&edge.target));
         }
         if graph.nodes.is_empty() {
-            return div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_sm()
-                .text_color(theme::MUTED)
+            return div().flex_1().flex().items_center().justify_center().text_sm().text_color(theme::MUTED)
                 .child("No linked notes yet. Add [[WikiLinks]] to see them in the graph.");
         }
         const GRAPH_SIZE: f32 = 620.0;
-        let layout = graph_layout(&graph, GRAPH_SIZE, 100);
-        let positions = layout.positions.clone();
-        let edge_positions = graph
-            .edges
-            .iter()
-            .filter_map(|edge| Some((positions.get(&edge.source)?, positions.get(&edge.target)?)))
-            .map(|(a, b)| (a.x, a.y, b.x, b.y))
-            .collect::<Vec<_>>();
-        let nodes = graph
-            .nodes
-            .iter()
-            .map(|node| {
-                (
-                    node.note.clone(),
-                    node.title.clone(),
-                    node.degree,
-                    positions.get(&node.note).copied(),
-                )
-            })
-            .collect::<Vec<_>>();
+        let positions = graph_layout(&graph, GRAPH_SIZE, 100).positions;
+        let edges = graph.edges.iter().filter_map(|edge| Some((positions.get(&edge.source)?, positions.get(&edge.target)?)))
+            .map(|(a,b)| (a.x,a.y,b.x,b.y)).collect::<Vec<_>>();
+        let nodes = graph.nodes.iter().map(|node| (node.note.clone(), node.title.clone(), node.degree, positions.get(&node.note).copied())).collect::<Vec<_>>();
         let local = self.graph_local;
-        let graph_title = if local { "Local graph" } else { "Graph view" };
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .child(
-                div()
-                    .h(px(42.0))
-                    .px(px(14.0))
-                    .border_b_1()
-                    .border_color(theme::BORDER)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(icon("network", 15.0, theme::ACCENT))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(theme::FG)
-                                    .child(graph_title),
-                            )
-                            .child(div().text_xs().text_color(theme::DIM).child(format!(
-                                "{} notes · {} links",
-                                graph.nodes.len(),
-                                graph.edges.len()
-                            ))),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(6.0))
-                            .child(
-                                secondary_button("graph-local", "Local").on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.graph_local = true;
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(secondary_button("graph-global", "Global").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.graph_local = false;
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(icon_button("graph-close", "x", false).on_click(cx.listener(
-                                |this, _, window, cx| this.toggle_graph(&ToggleGraph, window, cx),
-                            ))),
-                    ),
-            )
-            .child(
-                div()
-                    .id("graph-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_scroll()
-                    .p(px(20.0))
-                    .child(
-                        div()
-                            .relative()
-                            .w(px(GRAPH_SIZE))
-                            .h(px(GRAPH_SIZE))
-                            .mx_auto()
-                            .rounded(px(10.0))
-                            .bg(theme::BG)
-                            .child(
-                                canvas(
-                                    |_, _, _| (),
-                                    move |bounds, _, window, _| {
-                                        for (x1, y1, x2, y2) in &edge_positions {
-                                            let mut path = PathBuilder::stroke(px(1.2));
-                                            path.move_to(point(
-                                                bounds.origin.x + px(*x1),
-                                                bounds.origin.y + px(*y1),
-                                            ));
-                                            path.line_to(point(
-                                                bounds.origin.x + px(*x2),
-                                                bounds.origin.y + px(*y2),
-                                            ));
-                                            if let Ok(path) = path.build() {
-                                                window.paint_path(path, theme::BORDER_STRONG);
-                                            }
-                                        }
-                                    },
-                                )
-                                .size_full(),
-                            )
-                            .children(nodes.into_iter().enumerate().filter_map(
-                                |(idx, (note, title, degree, pos))| {
-                                    let pos = pos?;
-                                    let left = (pos.x - 54.0).clamp(0.0, GRAPH_SIZE - 112.0);
-                                    let top = (pos.y - 15.0).clamp(0.0, GRAPH_SIZE - 34.0);
-                                    Some(
-                                        div()
-                                            .id(("graph-node", idx))
-                                            .absolute()
-                                            .left(px(left))
-                                            .top(px(top))
-                                            .max_w(px(140.0))
-                                            .px(px(8.0))
-                                            .py(px(5.0))
-                                            .rounded(px(6.0))
-                                            .bg(theme::SURFACE_2)
-                                            .border_1()
-                                            .border_color(if self.active_note() == Some(&note) {
-                                                theme::ACCENT
-                                            } else {
-                                                theme::BORDER
-                                            })
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(theme::SURFACE_HOVER))
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.open_note(note.clone(), true, window, cx)
-                                            }))
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(theme::FG)
-                                                    .overflow_hidden()
-                                                    .whitespace_nowrap()
-                                                    .child(title),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(theme::DIM)
-                                                    .child(format!("{degree} links")),
-                                            ),
-                                    )
-                                },
-                            )),
-                    ),
-            )
+        div().flex_1().min_h_0().flex().flex_col().overflow_hidden()
+            .child(div().h(px(42.0)).px(px(14.0)).border_b_1().border_color(theme::BORDER).flex().items_center().justify_between()
+                .child(div().flex().items_center().gap(px(8.0)).child(icon("network",15.0,theme::ACCENT)).child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).text_color(theme::FG).child(if local {"Local graph"} else {"Graph view"})).child(div().text_xs().text_color(theme::DIM).child(format!("{} notes · {} links",graph.nodes.len(),graph.edges.len()))))
+                .child(div().flex().gap(px(6.0))
+                    .child(secondary_button("graph-local","Local").on_click(cx.listener(|this,_,_,cx| {this.graph_local=true;cx.notify();})))
+                    .child(secondary_button("graph-global","Global").on_click(cx.listener(|this,_,_,cx| {this.graph_local=false;cx.notify();})))
+                    .child(icon_button("graph-close","x",false).on_click(cx.listener(|this,_,window,cx| this.toggle_graph(&ToggleGraph,window,cx))))))
+            .child(div().id("graph-scroll").flex_1().min_h_0().overflow_scroll().p(px(20.0)).child(
+                div().relative().w(px(GRAPH_SIZE)).h(px(GRAPH_SIZE)).mx_auto().rounded(px(10.0)).bg(theme::BG)
+                    .child(canvas(|_,_,_| (), move |bounds,_,window,_| {
+                        for (x1,y1,x2,y2) in &edges {
+                            let mut path=PathBuilder::stroke(px(1.2));
+                            path.move_to(point(bounds.origin.x+px(*x1),bounds.origin.y+px(*y1)));
+                            path.line_to(point(bounds.origin.x+px(*x2),bounds.origin.y+px(*y2)));
+                            if let Ok(path)=path.build(){window.paint_path(path,theme::BORDER_STRONG);}
+                        }
+                    }).size_full())
+                    .children(nodes.into_iter().enumerate().filter_map(|(idx,(note,title,degree,pos))| {
+                        let pos=pos?; let left=(pos.x-54.0).clamp(0.0,GRAPH_SIZE-112.0); let top=(pos.y-15.0).clamp(0.0,GRAPH_SIZE-34.0);
+                        Some(div().id(("graph-node",idx)).absolute().left(px(left)).top(px(top)).max_w(px(140.0)).px(px(8.0)).py(px(5.0)).rounded(px(6.0)).bg(theme::SURFACE_2).border_1().border_color(if self.active_note()==Some(&note){theme::ACCENT}else{theme::BORDER}).cursor_pointer().hover(|s|s.bg(theme::SURFACE_HOVER)).on_click(cx.listener(move |this,_,window,cx|this.open_note(note.clone(),true,window,cx))).child(div().text_xs().text_color(theme::FG).overflow_hidden().whitespace_nowrap().child(title)).child(div().text_xs().text_color(theme::DIM).child(format!("{degree} links"))))
+                    }))
+            ))
+    }
+
+    fn render_split_content(&self, cx: &mut Context<Self>) -> AnyElement {
+        let primary_editor = self
+            .split_primary
+            .as_ref()
+            .and_then(|key| self.editor_for_tab_key(key));
+        let secondary_editor = self
+            .split_secondary
+            .as_ref()
+            .and_then(|key| self.editor_for_tab_key(key));
+
+        let primary = primary_editor.map(|e| {
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(e.clone())
+                .into_any_element()
+        });
+        let secondary = secondary_editor.map(|e| {
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(e.clone())
+                .into_any_element()
+        });
+
+        match (primary, secondary) {
+            (Some(p), Some(s)) => {
+                if self.split_vertical {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .child(p)
+                        .child(s)
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .child(p)
+                        .child(s)
+                        .into_any_element()
+                }
+            }
+            (Some(p), None) => p,
+            (None, Some(s)) => s,
+            (None, None) => div().into_any_element(),
+        }
+    }
+
+    fn editor_for_tab_key(&self, tab_key: &TabKey) -> Option<Entity<NoteEditor>> {
+        self.open_tabs.iter().find_map(|tab| {
+            if tab.key() == *tab_key {
+                match tab {
+                    TabItem::Note(nt) => nt.editor.clone(),
+                    TabItem::Image(_) => None,
+                }
+            } else {
+                None
+            }
+        })
     }
 
     fn render_welcome_screen(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2043,7 +1820,7 @@ impl NodusRoot {
             WorkspaceSetup::Scanning { path, intent, .. } => Some((
                 "Checking workspace".to_string(),
                 format!(
-                    "{} · {}…",
+                    "{}\n{}…",
                     path.display(),
                     if *intent == WorkspaceIntent::Create {
                         "Creating workspace"
@@ -2061,7 +1838,7 @@ impl NodusRoot {
             } => Some((
                 name.clone(),
                 format!(
-                    "{} · {}",
+                    "{}\n{}",
                     path.display(),
                     if *note_count == 1 {
                         "1 Markdown note".to_string()
@@ -2116,13 +1893,15 @@ impl NodusRoot {
 
                 let panel = if scanning {
                     if can_cancel_scan {
-                        panel.child(secondary_button("setup-cancel-scan", "Cancel").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.setup_request = this.setup_request.wrapping_add(1);
-                                this.workspace_setup = WorkspaceSetup::Welcome;
-                                cx.notify();
-                            }),
-                        ))
+                        panel.child(
+                            secondary_button("setup-cancel-scan", "Cancel").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.setup_request = this.setup_request.wrapping_add(1);
+                                    this.workspace_setup = WorkspaceSetup::Welcome;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
                     } else {
                         panel
                     }
@@ -2163,13 +1942,13 @@ impl NodusRoot {
                                         })),
                                 )
                             })
-                            .child(secondary_button("setup-back", "Back").on_click(cx.listener(
-                                |this, _, _, cx| {
+                            .child(secondary_button("setup-back", "Back").on_click(
+                                cx.listener(|this, _, _, cx| {
                                     this.setup_request = this.setup_request.wrapping_add(1);
                                     this.workspace_setup = WorkspaceSetup::Welcome;
                                     cx.notify();
-                                },
-                            ))),
+                                }),
+                            )),
                     )
                 };
                 panel.into_any_element()
@@ -2258,10 +2037,7 @@ impl NodusRoot {
                     .as_ref()
                     .map(|e| (e.cursor(), e.is_dirty()))
                     .unwrap_or((0, false));
-                let (line, col) = editor
-                    .as_ref()
-                    .map(|e| e.line_col(cursor))
-                    .unwrap_or((0, 0));
+                let (line, col) = editor.as_ref().map(|e| e.line_col(cursor)).unwrap_or((0, 0));
                 let words = editor.as_ref().map(|e| e.word_count()).unwrap_or(0);
                 let status = if nt.conflict.is_some() {
                     "Conflict"
@@ -2270,14 +2046,7 @@ impl NodusRoot {
                 } else {
                     "Saved"
                 };
-                format!(
-                    "Ln {}, Col {} · {} words · {}",
-                    line + 1,
-                    col + 1,
-                    words,
-                    status
-                )
-                .into()
+                format!("Ln {}, Col {} · {} words · {}", line + 1, col + 1, words, status).into()
             }
             _ => "F1 for shortcuts".into(),
         };
@@ -2374,11 +2143,13 @@ impl NodusRoot {
                         .flex()
                         .justify_end()
                         .gap(px(8.0))
-                        .child(secondary_button("modal-cancel-del", "Cancel").on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.dismiss_modal(window, cx);
-                            }),
-                        ))
+                        .child(
+                            secondary_button("modal-cancel-del", "Cancel").on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.dismiss_modal(window, cx);
+                                },
+                            )),
+                        )
                         .child(
                             div()
                                 .id("modal-confirm-del")
@@ -2398,7 +2169,8 @@ impl NodusRoot {
                 )
                 .into_any_element(),
             ModalKind::WorkspaceSwitcher => self.render_workspace_switcher(cx),
-            ModalKind::QuickSwitcher => self.render_quick_switcher(cx),
+            ModalKind::QuickSwitcher => render_quick_switcher(self),
+            ModalKind::SearchPanel => render_search_panel(self),
             ModalKind::CommandPalette => self.render_command_palette(cx),
             ModalKind::ShortcutsHelp => self.render_shortcuts_modal(cx),
         };
@@ -2476,168 +2248,19 @@ impl NodusRoot {
     }
 
     fn render_command_palette(&self, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .w(px(420.0))
-            .p(px(14.0))
-            .rounded(px(9.0))
-            .bg(theme::OVERLAY)
-            .border_1()
-            .border_color(theme::BORDER_STRONG)
-            .flex()
-            .flex_col()
-            .gap(px(7.0))
-            .child(
-                div()
-                    .px(px(4.0))
-                    .py(px(3.0))
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme::FG)
-                    .child("Commands"),
-            )
-            .child(
-                secondary_button("command-new-note", "Create a new note").on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.dismiss_modal(window, cx);
-                        this.open_new_note_modal(&NewNote, window, cx);
-                    },
-                )),
-            )
-            .child(
-                secondary_button("command-daily-note", "Open today's daily note").on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.modal = None;
-                        this.open_daily_note(&DailyNote, window, cx);
-                    }),
-                ),
-            )
-            .child(
-                secondary_button("command-search", "Search workspace").on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.modal = None;
-                        this.find_in_workspace(&FindInWorkspace, window, cx);
-                    },
-                )),
-            )
-            .child(
-                secondary_button("command-graph", "Toggle graph view").on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.modal = None;
-                        this.toggle_graph(&ToggleGraph, window, cx);
-                    },
-                )),
-            )
-            .child(
-                secondary_button("command-reading", "Toggle reading mode").on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.modal = None;
-                        this.toggle_reading(&ToggleReading, window, cx);
-                    },
-                )),
-            )
-            .into_any_element()
-    }
-
-    fn render_quick_switcher(&self, cx: &mut Context<Self>) -> AnyElement {
-        let query = self
-            .modal_field
-            .as_ref()
-            .map(|field| field.read(cx).text().to_string())
-            .unwrap_or_default();
-        let results = self
-            .runtime
-            .as_ref()
-            .map(|rt| {
-                if query.trim().is_empty() {
-                    rt.workspace
-                        .notes()
-                        .iter()
-                        .take(16)
-                        .map(|note| (note.clone(), note.title()))
-                        .collect::<Vec<_>>()
-                } else {
-                    rt.index
-                        .search(&query, 30)
-                        .into_iter()
-                        .map(|hit| (hit.note, hit.title))
-                        .collect()
-                }
-            })
-            .unwrap_or_default();
-        let empty = results.is_empty() && !query.trim().is_empty();
-        div()
-            .w(px(520.0))
-            .max_h(px(560.0))
-            .p(px(12.0))
-            .rounded(px(9.0))
-            .bg(theme::OVERLAY)
-            .border_1()
-            .border_color(theme::BORDER_STRONG)
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .px(px(4.0))
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme::FG)
-                    .child("Quick switcher"),
-            )
-            .when_some(self.modal_field.clone(), |el, field| {
-                el.child(field.into_any_element())
-            })
-            .child(
-                div()
-                    .id("quick-switcher-results")
-                    .max_h(px(390.0))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .children(results.into_iter().enumerate().map(|(idx, (note, title))| {
-                        let selected = note.clone();
-                        div()
-                            .id(("quick-note", idx))
-                            .px(px(9.0))
-                            .py(px(7.0))
-                            .rounded(px(5.0))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme::SURFACE_HOVER))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.dismiss_modal(window, cx);
-                                this.open_note(selected.clone(), true, window, cx);
-                            }))
-                            .child(div().text_sm().text_color(theme::FG).child(title))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme::DIM)
-                                    .child(note.as_path().display().to_string()),
-                            )
-                    })),
-            )
-            .when(empty, |el| {
-                el.child(
-                    div()
-                        .p(px(8.0))
-                        .text_sm()
-                        .text_color(theme::MUTED)
-                        .child("Press Enter to create a note with this title."),
-                )
-            })
+        div().w(px(420.0)).p(px(14.0)).rounded(px(9.0)).bg(theme::OVERLAY).border_1().border_color(theme::BORDER_STRONG).flex().flex_col().gap(px(7.0))
+            .child(div().px(px(4.0)).py(px(3.0)).text_sm().font_weight(gpui::FontWeight::SEMIBOLD).text_color(theme::FG).child("Commands"))
+            .child(secondary_button("command-new-note", "Create a new note").on_click(cx.listener(|this,_,window,cx| { this.dismiss_modal(window,cx); this.open_new_note_modal(&NewNote,window,cx); })))
+            .child(secondary_button("command-daily-note", "Open today's daily note").on_click(cx.listener(|this,_,window,cx| { this.modal=None; this.open_daily_note(&DailyNote,window,cx); })))
+            .child(secondary_button("command-search", "Search workspace").on_click(cx.listener(|this,_,window,cx| { this.modal=None; this.open_search_panel(&FindInWorkspace,window,cx); })))
+            .child(secondary_button("command-graph", "Toggle graph view").on_click(cx.listener(|this,_,window,cx| { this.modal=None; this.toggle_graph(&ToggleGraph,window,cx); })))
+            .child(secondary_button("command-reading", "Toggle reading mode").on_click(cx.listener(|this,_,window,cx| { this.modal=None; this.toggle_reading(&ToggleReading,window,cx); })))
             .into_any_element()
     }
 
     fn render_workspace_switcher(&self, cx: &mut Context<Self>) -> AnyElement {
         let recents = self.persisted.lock().unwrap().recent_workspaces.clone();
-        let current = self
-            .runtime
-            .as_ref()
-            .map(|r| r.workspace.root().to_path_buf());
+        let current = self.runtime.as_ref().map(|r| r.workspace.root().to_path_buf());
         div()
             .w(px(440.0))
             .p(px(16.0))
@@ -2663,49 +2286,57 @@ impl NodusRoot {
                         div()
                             .flex()
                             .gap(px(6.0))
-                            .child(secondary_button("ws-modal-create", "New").on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.prompt_create_workspace(window, cx);
-                                }),
-                            ))
-                            .child(primary_button("ws-modal-open", "Browse...").on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.prompt_open_workspace(window, cx);
-                                }),
-                            )),
+                            .child(
+                                secondary_button("ws-modal-create", "New").on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.prompt_create_workspace(window, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                primary_button("ws-modal-open", "Browse...").on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.prompt_open_workspace(window, cx);
+                                    },
+                                )),
+                            ),
                     ),
             )
-            .child(div().flex().flex_col().gap(px(4.0)).children(
-                recents.into_iter().enumerate().map(|(idx, path)| {
-                    let is_current = current.as_ref() == Some(&path);
-                    let name: SharedString = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| path.display().to_string())
-                        .into();
-                    let full: SharedString = path.display().to_string().into();
-                    div()
-                        .id(("ws-switch-item", idx))
-                        .px(px(10.0))
-                        .py(px(7.0))
-                        .rounded(px(5.0))
-                        .bg(if is_current {
-                            theme::ACCENT_SOFT
-                        } else {
-                            theme::SURFACE_2
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme::SURFACE_HOVER))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.load_workspace_async(path.clone(), false, window, cx);
-                        }))
-                        .child(div().text_sm().text_color(theme::FG).child(name))
-                        .child(div().text_xs().text_color(theme::DIM).child(full))
-                }),
-            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .children(recents.into_iter().enumerate().map(|(idx, path)| {
+                        let is_current = current.as_ref() == Some(&path);
+                        let name: SharedString = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| path.display().to_string())
+                            .into();
+                        let full: SharedString = path.display().to_string().into();
+                        div()
+                            .id(("ws-switch-item", idx))
+                            .px(px(10.0))
+                            .py(px(7.0))
+                            .rounded(px(5.0))
+                            .bg(if is_current {
+                                theme::ACCENT_SOFT
+                            } else {
+                                theme::SURFACE_2
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme::SURFACE_HOVER))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.load_workspace_async(path.clone(), false, window, cx);
+                            }))
+                            .child(div().text_sm().text_color(theme::FG).child(name))
+                            .child(div().text_xs().text_color(theme::DIM).child(full))
+                    })),
+            )
             .into_any_element()
     }
 
@@ -2858,6 +2489,11 @@ fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("f2", RenameSelected, None),
         KeyBinding::new("f1", ShowShortcuts, None),
         KeyBinding::new("escape", DismissOverlay, None),
+        KeyBinding::new("secondary-\\", SplitVertical, None),
+        KeyBinding::new("secondary--", SplitHorizontal, None),
+        KeyBinding::new("secondary-shift-u", Unsplit, None),
+        KeyBinding::new("ctrl-1", FocusPrimary, None),
+        KeyBinding::new("ctrl-2", FocusSecondary, None),
         // Source editor bindings (active when the editor has focus).
         KeyBinding::new("secondary-z", EditorUndo, Some("NodusEditor")),
         KeyBinding::new("secondary-shift-z", EditorRedo, Some("NodusEditor")),
@@ -2900,6 +2536,28 @@ fn bind_default_keys(cx: &mut App) {
     ]);
 }
 
+fn render_backlinks_panel(backlinks: &[crate::backlinks::Backlink]) -> AnyElement {
+    div()
+        .mt(px(12.0))
+        .pt(px(8.0))
+        .border_t_1()
+        .border_color(theme::BORDER)
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(
+            div()
+                .text_xs()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme::MUTED)
+                .child("Backlinks"),
+        )
+        .children(backlinks.iter().map(|bl| {
+            render_backlink_row(bl)
+        }))
+        .into_any_element()
+}
+
 #[cfg(windows)]
 fn local_date_string() -> String {
     let mut local: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { std::mem::zeroed() };
@@ -2916,21 +2574,12 @@ fn local_date_string() -> String {
     let mut local = std::mem::MaybeUninit::<libc::tm>::uninit();
     unsafe { libc::localtime_r(&timestamp, local.as_mut_ptr()) };
     let local = unsafe { local.assume_init() };
-    format!(
-        "{:04}-{:02}-{:02}",
-        local.tm_year + 1900,
-        local.tm_mon + 1,
-        local.tm_mday
-    )
+    format!("{:04}-{:02}-{:02}", local.tm_year + 1900, local.tm_mon + 1, local.tm_mday)
 }
 
 #[cfg(not(any(windows, unix)))]
 fn local_date_string() -> String {
-    let days = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64
-        / 86_400;
+    let days = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64 / 86_400;
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = z - era * 146_097;
@@ -2949,109 +2598,68 @@ fn render_markdown_preview(note: &NoteId, markdown: &str, root: &Path) -> impl I
     let mut blocks = Vec::new();
     for (index, line) in markdown.lines().enumerate() {
         let trimmed = line.trim();
-        if trimmed.is_empty() {
-            blocks.push(div().h(px(8.0)).into_any_element());
-            continue;
-        }
+        if trimmed.is_empty() { blocks.push(div().h(px(8.0)).into_any_element()); continue; }
         if let Some(target) = wiki_image_target(trimmed) {
-            let path = crate::workspace::safe_join(root, &parent.join(target)).ok();
-            if let Some(path) = path.filter(|path| path.is_file()) {
-                blocks.push(
-                    div()
-                        .py(px(8.0))
-                        .child(img(path).max_w(px(760.0)).max_h(px(520.0)).rounded(px(6.0)))
-                        .into_any_element(),
-                );
+            if let Some(path) = crate::workspace::safe_join(root, &parent.join(target)).ok().filter(|path| path.is_file()) {
+                blocks.push(div().py(px(8.0)).child(img(path).max_w(px(760.0)).max_h(px(520.0)).rounded(px(6.0))).into_any_element());
                 continue;
             }
         }
         if let Some((alt, target)) = markdown_image_target(trimmed) {
-            let path = crate::workspace::safe_join(root, &parent.join(target)).ok();
-            if let Some(path) = path.filter(|path| path.is_file()) {
-                blocks.push(
-                    div()
-                        .py(px(8.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(img(path).max_w(px(760.0)).max_h(px(520.0)).rounded(px(6.0)))
-                        .when(!alt.is_empty(), |el| {
-                            el.child(div().text_xs().text_color(theme::DIM).child(alt))
-                        })
-                        .into_any_element(),
-                );
+            if let Some(path) = crate::workspace::safe_join(root, &parent.join(target)).ok().filter(|path| path.is_file()) {
+                blocks.push(div().py(px(8.0)).flex().flex_col().gap(px(4.0)).child(img(path).max_w(px(760.0)).max_h(px(520.0)).rounded(px(6.0))).when(!alt.is_empty(), |el| el.child(div().text_xs().text_color(theme::DIM).child(alt))).into_any_element());
                 continue;
             }
         }
         let heading_level = trimmed.chars().take_while(|ch| *ch == '#').count().min(6);
         let content = trimmed.trim_start_matches('#').trim();
-        let mut line_el = div()
-            .w_full()
-            .py(px(if heading_level > 0 { 8.0 } else { 2.0 }))
-            .text_color(if heading_level > 0 {
-                theme::FG
-            } else {
-                theme::MUTED
-            });
-        if heading_level > 0 {
-            line_el = line_el
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_size(px((25.0 - heading_level as f32 * 2.0).max(14.0)));
-        } else if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
-            line_el = line_el.child(format!("•  {}", &trimmed[2..]));
-            blocks.push(line_el.into_any_element());
-            continue;
-        } else {
-            line_el = line_el.text_sm();
-        }
-        let content = simplify_preview_line(content);
-        line_el = line_el.child(content);
-        blocks.push(
-            div()
-                .id(("preview-line", index))
-                .child(line_el)
-                .into_any_element(),
-        );
+        let mut line_el = div().w_full().py(px(if heading_level > 0 { 8.0 } else { 2.0 })).text_color(if heading_level > 0 { theme::FG } else { theme::MUTED });
+        if heading_level > 0 { line_el = line_el.font_weight(gpui::FontWeight::SEMIBOLD).text_size(px((25.0-heading_level as f32*2.0).max(14.0))); }
+        else if trimmed.starts_with("- ") || trimmed.starts_with("* ") { line_el = line_el.child(format!("•  {}", &trimmed[2..])); blocks.push(line_el.into_any_element()); continue; }
+        else { line_el = line_el.text_sm(); }
+        blocks.push(div().id(("preview-line",index)).child(line_el.child(simplify_preview_line(content))).into_any_element());
     }
-    div()
-        .id("markdown-preview-scroll")
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .flex()
-        .justify_center()
-        .p(px(32.0))
-        .child(
-            div()
-                .w_full()
-                .max_w(px(780.0))
-                .flex()
-                .flex_col()
-                .children(blocks),
-        )
+    div().id("markdown-preview-scroll").flex_1().min_h_0().overflow_y_scroll().flex().justify_center().p(px(32.0)).child(div().w_full().max_w(px(780.0)).flex().flex_col().children(blocks))
 }
 
 fn wiki_image_target(line: &str) -> Option<&str> {
-    let inner = line
-        .strip_prefix("![[")?
-        .strip_suffix("]] ")
-        .or_else(|| line.strip_prefix("![[")?.strip_suffix("]]"))?;
-    Some(inner.split(['|', '#']).next().unwrap_or(inner).trim())
+    let inner = line.strip_prefix("![[")?.strip_suffix("]] ").or_else(|| line.strip_prefix("![[")?.strip_suffix("]]"))?;
+    Some(inner.split(['|','#']).next().unwrap_or(inner).trim())
 }
 
 fn markdown_image_target(line: &str) -> Option<(String, &str)> {
-    let rest = line.strip_prefix("![")?;
-    let close_alt = rest.find("](")?;
-    let target_end = rest[close_alt + 2..].find(')')? + close_alt + 2;
-    Some((
-        rest[..close_alt].to_string(),
-        rest[close_alt + 2..target_end].trim(),
-    ))
+    let rest=line.strip_prefix("![")?; let close_alt=rest.find("](")?; let end=rest[close_alt+2..].find(')')?+close_alt+2;
+    Some((rest[..close_alt].to_string(),rest[close_alt+2..end].trim()))
 }
 
 fn simplify_preview_line(line: &str) -> String {
-    line.replace("**", "")
-        .replace("__", "")
-        .replace("~~", "")
-        .replace('`', "")
+    line.replace("**", "").replace("__", "").replace("~~", "").replace('`', "")
+}
+
+fn render_backlink_row(bl: &crate::backlinks::Backlink) -> AnyElement {
+    div()
+        .px(px(8.0))
+        .py(px(4.0))
+        .rounded(px(4.0))
+        .bg(theme::SURFACE_2)
+        .border_1()
+        .border_color(theme::BORDER)
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::SURFACE_HOVER))
+        .child(
+            div()
+                .text_sm()
+                .text_color(theme::FG)
+                .child(bl.source.title()),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme::MUTED)
+                .child(bl.snippet.clone()),
+        )
+        .into_any_element()
 }

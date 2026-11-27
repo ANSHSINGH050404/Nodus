@@ -6,9 +6,10 @@ use std::time::{Instant, SystemTime};
 
 use gpui::{Context, Entity};
 
-use crate::app::{NodusRoot, editor::NoteEditor};
+use crate::app::{editor::NoteEditor, NodusRoot};
 use crate::index::NoteIndex;
 use crate::notes::NoteId;
+use crate::search::SearchHit;
 use crate::workspace::{FileKind, FileNode, Workspace};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,7 +181,8 @@ impl NavigationHistory {
     }
 
     pub fn can_forward(&self) -> bool {
-        self.cursor.is_some_and(|idx| idx + 1 < self.entries.len())
+        self.cursor
+            .is_some_and(|idx| idx + 1 < self.entries.len())
     }
 
     pub fn back(&mut self) -> Option<NoteId> {
@@ -320,22 +322,13 @@ pub enum ModalKind {
     CreateWorkspaceName {
         parent: PathBuf,
     },
-    NewNote {
-        parent: PathBuf,
-    },
-    NewFolder {
-        parent: PathBuf,
-    },
-    RenameEntry {
-        relative: PathBuf,
-        current_name: String,
-    },
-    DeleteConfirm {
-        relative: PathBuf,
-        is_folder: bool,
-    },
+    NewNote { parent: PathBuf },
+    NewFolder { parent: PathBuf },
+    RenameEntry { relative: PathBuf, current_name: String },
+    DeleteConfirm { relative: PathBuf, is_folder: bool },
     WorkspaceSwitcher,
     QuickSwitcher,
+    SearchPanel,
     CommandPalette,
     ShortcutsHelp,
 }

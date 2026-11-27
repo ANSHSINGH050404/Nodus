@@ -1,0 +1,193 @@
+//! Search Panel — full-text search across the workspace (Ctrl+Shift+F).
+//!
+//! Uses the workspace's SearchIndex to find notes matching the query,
+//! ranked by title relevance and body frequency.
+
+use gpui::{
+    AnyElement, Context, Window, div, prelude::*, px,
+};
+
+use crate::app::{
+    assets::icon, components::badge, text_field::TextField, NodusRoot, TextFieldEvent,
+};
+use crate::app::theme;
+use crate::search::SearchHit;
+
+/// Render the Search Panel modal content.
+pub fn render_search_panel(root: &NodusRoot) -> AnyElement {
+    let query = &root.search_query;
+    let selected = root.search_selected.min(root.search_results.len().saturating_sub(1));
+
+    let is_empty = root.search_results.is_empty();
+
+    div()
+        .w(px(520.0))
+        .p(px(16.0))
+        .rounded(px(8.0))
+        .bg(theme::OVERLAY)
+        .border_1()
+        .border_color(theme::BORDER_STRONG)
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(
+            div()
+                .text_base()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme::FG)
+                .child("Search"),
+        )
+        .when_some(root.modal_field.as_ref(), |el, field| {
+            el.child(field.clone())
+        })
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .max_h(px(320.0))
+                .when(
+                    !is_empty,
+                    |el| {
+                        el.children(
+                            root.search_results
+                                .iter()
+                                .enumerate()
+                                .map(|(i, hit)| render_search_row(hit, i, i == selected)),
+                        )
+                    },
+                )
+                .when(is_empty, |el| {
+                    el.child(
+                        div()
+                            .py(px(8.0))
+                            .text_xs()
+                            .text_color(theme::MUTED)
+                            .text_center()
+                            .child(if query.is_empty() {
+                                "Type to search notes"
+                            } else {
+                                "No matching notes"
+                            }),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme::MUTED)
+                .child(format!(
+                    "{} result{} · ↑↓ to navigate · ⏎ to open · Esc to close",
+                    root.search_results.len(),
+                    if root.search_results.len() == 1 { "" } else { "s" }
+                )),
+        )
+        .into_any_element()
+}
+
+/// Render a single search result row.
+fn render_search_row(hit: &SearchHit, index: usize, selected: bool) -> AnyElement {
+    let fg = if selected { theme::ACCENT_FG } else { theme::FG };
+    let bg = if selected { theme::ACCENT } else { theme::hsla(0.0, 0.0, 0.0, 0.0) };
+
+    div()
+        .px(px(10.0))
+        .py(px(6.0))
+        .rounded(px(5.0))
+        .bg(bg)
+        .text_color(fg)
+        .text_sm()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::SURFACE_HOVER))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(icon("file-text", 13.0, fg))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(fg)
+                                .child(hit.title.clone()),
+                        ),
+        )
+        .when(!hit.snippet.is_empty(), |el| {
+            el.child(
+                div()
+                    .text_xs()
+                    .text_color(theme::MUTED)
+                    .child(hit.snippet.clone()),
+            )
+        })
+        .when(selected, |el| {
+            el.child(badge("selected", theme::ACCENT_FG, theme::ACCENT_SOFT))
+        })
+        .into_any_element()
+}
+
+impl NodusRoot {
+    /// Open the Search Panel modal.
+    pub fn open_search_panel(
+        &mut self,
+        _: &crate::app::actions::FindInWorkspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.runtime.is_none() {
+            self.push_toast(crate::app::state::ToastKind::Info, "Open a workspace first", cx);
+            return;
+        }
+
+        self.search_query.clear();
+        self.search_results.clear();
+        self.search_selected = 0;
+
+        let field = cx.new(|cx| TextField::new("Search notes...", cx));
+
+        let sub = cx.subscribe_in(&field, window, |this, _, event, window, cx| {
+            match event {
+                TextFieldEvent::Changed(value) => {
+                    this.search_query = value.clone();
+                    if let Some(rt) = &this.runtime {
+                        this.search_results = rt.index.search(&value, 50);
+                    } else {
+                        this.search_results.clear();
+                    }
+                    this.search_selected = 0;
+                    cx.notify();
+                }
+                TextFieldEvent::Submit(_) => {
+                    this.open_selected_search_result(window, cx);
+                }
+                TextFieldEvent::Cancel => {
+                    this.dismiss_modal(window, cx);
+                }
+            }
+        });
+
+        field.read(cx).focus(window);
+
+        self.modal = Some(crate::app::state::ModalKind::SearchPanel);
+        self.modal_field = Some(field);
+        self.modal_subscription = Some(sub);
+        cx.notify();
+    }
+
+    /// Open the currently selected search result.
+    fn open_selected_search_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(hit) = self.search_results.get(self.search_selected).cloned() {
+            self.modal = None;
+            self.modal_field = None;
+            self.modal_subscription = None;
+            self.search_query.clear();
+            self.search_results.clear();
+            self.search_selected = 0;
+            self.open_note(hit.note, true, window, cx);
+        }
+    }
+}
