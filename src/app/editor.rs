@@ -160,12 +160,18 @@ impl NoteEditor {
     fn line_text(&self, index: usize) -> &str {
         let text = self.buffer.text();
         let start = *self.line_offsets.get(index).unwrap_or(&0);
-        let end = self
+        let mut end = self
             .line_offsets
             .get(index + 1)
             .copied()
             .unwrap_or(text.len())
             .min(text.len());
+        if end > start && text.as_bytes().get(end - 1) == Some(&b'\n') {
+            end -= 1;
+            if end > start && text.as_bytes().get(end - 1) == Some(&b'\r') {
+                end -= 1;
+            }
+        }
         if end < start {
             ""
         } else {
