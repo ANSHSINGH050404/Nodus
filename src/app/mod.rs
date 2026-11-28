@@ -12,8 +12,9 @@ pub mod state;
 pub mod text_field;
 pub mod theme;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -32,19 +33,23 @@ use crate::app::quick_switcher::render_quick_switcher;
 use crate::app::search_panel::render_search_panel;
 use crate::app::sidebar::render_sidebar;
 use crate::app::state::{
-    ImageTab, ModalKind, NavigationHistory, NoteTab, SidebarMode, TabItem, TabKey, Toast,
+    ConflictState, ImageTab, ModalKind, NavigationHistory, NoteTab, SidebarMode, TabItem, TabKey, Toast,
     ToastKind, TreeRow, WorkspaceIntent, WorkspaceRuntime, WorkspaceSetup, ancestor_folders,
     flatten_tree,
 };
 use crate::app::text_field::{TextField, TextFieldEvent};
 use crate::app::theme::Theme;
+use crate::extensions::{LoadedTemplate, TemplateCatalog};
 use crate::graph::{Graph, layout as graph_layout};
+use crate::history::SnapshotInfo;
 use crate::index::NoteIndex;
+use crate::project_views::{ProjectBoard, ProjectView, build_board};
 use crate::search::SearchHit;
 use crate::notes::NoteId;
+use crate::vault_health::{VaultHealthReport, analyze_vault};
 use crate::persistence::{AppState as PersistedState, SessionState, reconcile_session};
 use crate::workspace::{
-    FileKind, Workspace, create_folder, create_note, create_note_with_contents, delete_entry,
+    FileKind, Workspace, atomic_write, create_folder, create_note, create_note_with_contents, delete_entry,
     modified_time, open_external, read_note, rename_entry,
 };
 
@@ -87,6 +92,11 @@ pub struct NodusRoot {
     pub toasts: Vec<Toast>,
     pub next_toast_id: u64,
     pub autosave_pending: HashSet<NoteId>,
+    pub syncing: bool,
+    pub vault_health_report: Option<VaultHealthReport>,
+    pub project_board: Option<ProjectBoard>,
+    pub project_view: ProjectView,
+    pub extensions: TemplateCatalog,
     pub focus_handle: FocusHandle,
     pub drop_active: bool,
     pub drop_paths: Vec<PathBuf>,
@@ -155,6 +165,15 @@ impl NodusRoot {
             toasts: Vec::new(),
             next_toast_id: 1,
             autosave_pending: HashSet::new(),
+            syncing: false,
+            vault_health_report: None,
+            project_board: None,
+            project_view: ProjectView {
+                group_by: "status".into(),
+                filter: None,
+                sort_by: Some("title".into()),
+            },
+            extensions: load_extensions(),
             focus_handle: cx.focus_handle(),
             drop_active: false,
             drop_paths: Vec::new(),
@@ -216,6 +235,15 @@ impl NodusRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let dirty_notes: Vec<NoteId> = self.open_tabs.iter().filter_map(|tab| match tab {
+            TabItem::Note(note) if note.editor.as_ref().is_some_and(|editor| editor.read(cx).is_dirty()) => Some(note.note.clone()),
+            _ => None,
+        }).collect();
+        for note in dirty_notes {
+            if !self.save_note(&note, cx) {
+                return;
+            }
+        }
         self.save_session_state();
         self.scanning = true;
         self.modal = None;
@@ -234,9 +262,11 @@ impl NodusRoot {
                     };
                     let (notes, unreadable) = workspace.read_all_notes();
                     let index = NoteIndex::build(notes);
+                    let history = crate::history::HistoryStore::for_workspace(workspace.root())?;
                     Ok::<WorkspaceRuntime, anyhow::Error>(WorkspaceRuntime {
                         workspace,
                         index,
+                        history,
                         unreadable,
                     })
                 })
@@ -340,10 +370,12 @@ impl NodusRoot {
                         })?;
                         let workspace = workspace.refresh()?;
                         let (notes, unreadable) = workspace.read_all_notes();
+                        let history = crate::history::HistoryStore::for_workspace(workspace.root())?;
                         Ok(Some((
                             WorkspaceRuntime {
                                 index: NoteIndex::build(notes),
                                 workspace,
+                                history,
                                 unreadable,
                             },
                             welcome_note,
@@ -402,9 +434,11 @@ impl NodusRoot {
                     let result = cx.background_executor().spawn(async move {
                         let workspace = Workspace::open(&path)?;
                         let (notes, unreadable) = workspace.read_all_notes();
+                        let history = crate::history::HistoryStore::for_workspace(workspace.root())?;
                         Ok::<WorkspaceRuntime, anyhow::Error>(WorkspaceRuntime {
                             index: NoteIndex::build(notes),
                             workspace,
+                            history,
                             unreadable,
                         })
                     })
@@ -664,6 +698,11 @@ impl NodusRoot {
         let Some(idx) = self.open_tabs.iter().position(|t| &t.key() == key) else {
             return;
         };
+        if let Some(note) = key.note()
+            && !self.save_note(note, cx)
+        {
+            return;
+        }
         self.open_tabs.remove(idx);
         if self.active_tab.as_ref() == Some(key) {
             if self.open_tabs.is_empty() {
@@ -821,6 +860,31 @@ impl NodusRoot {
         let Some(modal) = self.modal.clone() else {
             return;
         };
+        if matches!(modal, ModalKind::QuickCapture) {
+            let body = value.trim();
+            if body.is_empty() {
+                self.push_toast(ToastKind::Error, "Capture text cannot be empty", cx);
+                return;
+            }
+            let Some(runtime) = &mut self.runtime else { return; };
+            let root = runtime.workspace.root().to_path_buf();
+            let inbox = root.join("Inbox");
+            let contents = format!("# Capture\n\n{body}\n");
+            let result = std::fs::create_dir_all(&inbox)
+                .map_err(anyhow::Error::from)
+                .and_then(|_| create_note_with_contents(&root, Path::new("Inbox"), "Capture", &contents));
+            match result {
+                Ok(note) => {
+                    runtime.index.add(note.clone(), &contents);
+                    if let Ok(workspace) = runtime.workspace.refresh() { runtime.workspace = workspace; }
+                    self.dismiss_modal(window, cx);
+                    self.open_note(note, true, window, cx);
+                    self.push_toast(ToastKind::Success, "Captured to Inbox", cx);
+                }
+                Err(error) => self.push_toast(ToastKind::Error, format!("Could not capture note: {error}"), cx),
+            }
+            return;
+        }
         if let ModalKind::CreateWorkspaceName { parent } = modal {
             let name = value.trim();
             if !crate::notes::is_safe_file_name(name) {
@@ -978,9 +1042,29 @@ impl NodusRoot {
         match runtime.workspace.refresh() {
             Ok(ws) => {
                 let (notes, unreadable) = ws.read_all_notes();
+                let note_text: HashMap<NoteId, String> = notes.iter().cloned().collect();
                 runtime.index = NoteIndex::build(notes);
                 runtime.unreadable = unreadable;
                 runtime.workspace = ws;
+                for item in &mut self.open_tabs {
+                    let TabItem::Note(tab) = item else { continue; };
+                    let Some(text) = note_text.get(&tab.note) else { continue; };
+                    let path = runtime.workspace.note_path(&tab.note);
+                    let mtime = modified_time(&path);
+                    if mtime == tab.disk_mtime { continue; }
+                    if let Some(editor) = &tab.editor {
+                        if editor.read(cx).is_dirty() {
+                            tab.conflict = Some(ConflictState { disk_text: text.clone() });
+                        } else {
+                            editor.update(cx, |editor, _| {
+                                editor.reload(text.clone());
+                                editor.mark_saved();
+                            });
+                            tab.disk_mtime = mtime;
+                            tab.conflict = None;
+                        }
+                    }
+                }
                 self.rebuild_tree_rows();
                 cx.notify();
             }
@@ -1009,6 +1093,225 @@ impl NodusRoot {
     }
 
     // --- Action Handlers ---
+
+    pub fn save_active_note(&mut self, _: &Save, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(note) = self.active_note().cloned() else {
+            return;
+        };
+        self.save_note(&note, cx);
+    }
+
+    pub fn sync_vault(&mut self, _: &SyncVault, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.syncing { return; }
+        let dirty_notes: Vec<NoteId> = self.open_tabs.iter().filter_map(|tab| match tab {
+            TabItem::Note(note) if note.editor.as_ref().is_some_and(|editor| editor.read(cx).is_dirty()) => Some(note.note.clone()),
+            _ => None,
+        }).collect();
+        for note in dirty_notes {
+            if !self.save_note(&note, cx) { return; }
+        }
+        let Some(root) = self.runtime.as_ref().map(|runtime| runtime.workspace.root().to_path_buf()) else {
+            self.push_toast(ToastKind::Info, "Open a Git-backed workspace to sync", cx);
+            return;
+        };
+        self.syncing = true;
+        self.push_toast(ToastKind::Info, "Syncing with the configured Git remote…", cx);
+        cx.notify();
+        cx.spawn(async move |weak, cx| {
+            let result = cx.background_executor().spawn(async move {
+                let pull = Command::new("git").args(["-C"]).arg(&root).args(["pull", "--rebase"]).env("GIT_TERMINAL_PROMPT", "0").output()?;
+                if !pull.status.success() { anyhow::bail!("pull failed"); }
+                let push = Command::new("git").args(["-C"]).arg(&root).args(["push"]).env("GIT_TERMINAL_PROMPT", "0").output()?;
+                if !push.status.success() { anyhow::bail!("push failed"); }
+                Ok::<(), anyhow::Error>(())
+            }).await;
+            let _ = weak.update(cx, |this, cx| {
+                this.syncing = false;
+                this.refresh_workspace_sync(cx);
+                match result {
+                    Ok(()) => {
+                        this.push_toast(ToastKind::Success, "Vault synced", cx);
+                    }
+                    Err(_) => this.push_toast(ToastKind::Error, "Git sync failed. Check the remote, credentials, and uncommitted changes in your Git client.", cx),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn schedule_autosave(&mut self, note: NoteId, cx: &mut Context<Self>) {
+        let Some(tab) = self.open_tabs.iter_mut().find_map(|tab| match tab {
+            TabItem::Note(tab) if tab.note == note => Some(tab),
+            _ => None,
+        }) else {
+            return;
+        };
+        tab.last_edit_at = Some(Instant::now());
+        if !self.autosave_pending.insert(note.clone()) {
+            return;
+        }
+        let Some(workspace_root) = self.runtime.as_ref().map(|runtime| runtime.workspace.root().to_path_buf()) else {
+            self.autosave_pending.remove(&note);
+            return;
+        };
+        cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(600)).await;
+                let keep_waiting = weak
+                    .update(cx, |this, cx| {
+                        if this.runtime.as_ref().is_none_or(|runtime| runtime.workspace.root() != workspace_root) {
+                            this.autosave_pending.remove(&note);
+                            return false;
+                        }
+                        let last_edit = this.open_tabs.iter().find_map(|tab| match tab {
+                            TabItem::Note(tab) if tab.note == note => tab.last_edit_at,
+                            _ => None,
+                        });
+                        if last_edit.is_some_and(|at| at.elapsed() < Duration::from_millis(600)) {
+                            return true;
+                        }
+                        this.autosave_pending.remove(&note);
+                        this.save_note(&note, cx);
+                        false
+                    })
+                    .unwrap_or(false);
+                if !keep_waiting {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn save_note(&mut self, note: &NoteId, cx: &mut Context<Self>) -> bool {
+        let Some((editor, expected_mtime, conflict)) = self.open_tabs.iter().find_map(|tab| match tab {
+            TabItem::Note(tab) if &tab.note == note => Some((tab.editor.clone(), tab.disk_mtime, tab.conflict.clone())),
+            _ => None,
+        }) else {
+            return false;
+        };
+        let Some(editor) = editor else { return false; };
+        let text = editor.read(cx).text().to_string();
+        if !editor.read(cx).is_dirty() {
+            return true;
+        }
+        if let Some(conflict) = conflict {
+            self.modal = Some(ModalKind::ExternalConflict {
+                note: note.clone(),
+                disk_text: conflict.disk_text,
+                local_text: text,
+            });
+            cx.notify();
+            return false;
+        }
+        let Some(runtime) = &self.runtime else { return false; };
+        let path = runtime.workspace.note_path(note);
+        let history = runtime.history.clone();
+        let disk_mtime = modified_time(&path);
+        let disk_text = match read_note(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                self.push_toast(ToastKind::Error, format!("Could not read {} before saving: {error}", note), cx);
+                return false;
+            }
+        };
+        if disk_mtime != expected_mtime {
+            if let Some(TabItem::Note(tab)) = self.open_tabs.iter_mut().find(|tab| matches!(tab, TabItem::Note(nt) if &nt.note == note)) {
+                tab.conflict = Some(ConflictState { disk_text: disk_text.clone() });
+            }
+            self.modal = Some(ModalKind::ExternalConflict {
+                note: note.clone(),
+                disk_text,
+                local_text: text,
+            });
+            cx.notify();
+            return false;
+        }
+        if disk_text != text {
+            if let Err(error) = history.capture_before_write(note, &disk_text)
+                .and_then(|_| atomic_write(&path, &text))
+            {
+                self.push_toast(ToastKind::Error, format!("Could not save {}: {error}", note), cx);
+                return false;
+            }
+        }
+        if let Some(runtime) = &mut self.runtime {
+            runtime.index.update(note.clone(), &text);
+        }
+        if let Some(TabItem::Note(tab)) = self.open_tabs.iter_mut().find(|tab| matches!(tab, TabItem::Note(nt) if &nt.note == note)) {
+            tab.disk_mtime = modified_time(&path);
+            tab.conflict = None;
+            tab.last_edit_at = None;
+        }
+        editor.update(cx, |editor, _| editor.mark_saved());
+        cx.notify();
+        true
+    }
+
+    fn resolve_external_conflict(
+        &mut self,
+        note: NoteId,
+        expected_disk_text: String,
+        local_text: String,
+        keep_local: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(runtime) = &self.runtime else { return; };
+        let path = runtime.workspace.note_path(&note);
+        let current_disk = match read_note(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                self.push_toast(ToastKind::Error, format!("Could not read changed note: {error}"), cx);
+                return;
+            }
+        };
+        if current_disk != expected_disk_text {
+            if let Some(TabItem::Note(tab)) = self.open_tabs.iter_mut().find(|tab| matches!(tab, TabItem::Note(open) if open.note == note)) {
+                tab.conflict = Some(ConflictState { disk_text: current_disk.clone() });
+            }
+            self.modal = Some(ModalKind::ExternalConflict {
+                note,
+                disk_text: current_disk,
+                local_text,
+            });
+            self.push_toast(ToastKind::Info, "The file changed again. Review the latest copy before resolving.", cx);
+            cx.notify();
+            return;
+        }
+
+        let resulting_text = if keep_local {
+            if let Some(runtime) = &self.runtime {
+                if let Err(error) = runtime.history.capture_before_write(&note, &current_disk)
+                    .and_then(|_| atomic_write(&path, &local_text))
+                {
+                    self.push_toast(ToastKind::Error, format!("Could not keep the local version: {error}"), cx);
+                    return;
+                }
+            }
+            local_text
+        } else {
+            current_disk
+        };
+
+        if let Some(runtime) = &mut self.runtime {
+            runtime.index.update(note.clone(), &resulting_text);
+        }
+        if let Some(TabItem::Note(tab)) = self.open_tabs.iter_mut().find(|tab| matches!(tab, TabItem::Note(open) if open.note == note)) {
+            if let Some(editor) = &tab.editor {
+                editor.update(cx, |editor, _| {
+                    editor.reload(resulting_text);
+                    editor.mark_saved();
+                });
+            }
+            tab.disk_mtime = modified_time(&path);
+            tab.conflict = None;
+            tab.last_edit_at = None;
+        }
+        self.dismiss_modal(window, cx);
+        self.push_toast(ToastKind::Success, if keep_local { "Kept your version" } else { "Loaded the external version" }, cx);
+        cx.notify();
+    }
 
     pub fn open_workspace_action(
         &mut self,
@@ -1445,6 +1748,162 @@ impl NodusRoot {
         cx.notify();
     }
 
+    pub fn open_quick_capture(&mut self, _: &QuickCapture, window: &mut Window, cx: &mut Context<Self>) {
+        if self.runtime.is_none() {
+            self.push_toast(ToastKind::Info, "Open a workspace before capturing notes", cx);
+            return;
+        }
+        self.open_text_modal(ModalKind::QuickCapture, "Capture a thought or link...", "", false, window, cx);
+    }
+
+    pub fn open_vault_health(&mut self, _: &OpenVaultHealth, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(runtime) = &self.runtime else { return; };
+        let workspace = runtime.workspace.clone();
+        let links = runtime.index.links().clone();
+        let root = workspace.root().to_path_buf();
+        let expected_root = root.clone();
+        self.vault_health_report = None;
+        self.modal = Some(ModalKind::VaultHealth);
+        cx.notify();
+        cx.spawn(async move |weak, cx| {
+            let report = cx.background_executor().spawn(async move {
+                let (notes, _) = workspace.read_all_notes();
+                analyze_vault(&root, &notes, &links)
+            }).await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.runtime.as_ref().is_some_and(|runtime| runtime.workspace.root() == expected_root) {
+                    this.vault_health_report = Some(report);
+                    cx.notify();
+                }
+            });
+        }).detach();
+    }
+
+    pub fn open_project_board(&mut self, _: &OpenProjectBoard, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(runtime) = &self.runtime else { return; };
+        let workspace = runtime.workspace.clone();
+        let root = workspace.root().to_path_buf();
+        let view = self.project_view.clone();
+        self.project_board = None;
+        self.modal = Some(ModalKind::ProjectBoard);
+        cx.notify();
+        cx.spawn(async move |weak, cx| {
+            let board = cx.background_executor().spawn(async move {
+                let (notes, _) = workspace.read_all_notes();
+                build_board(&notes, &view)
+            }).await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.runtime.as_ref().is_some_and(|runtime| runtime.workspace.root() == root) {
+                    this.project_board = Some(board);
+                    cx.notify();
+                }
+            });
+        }).detach();
+    }
+
+    pub fn open_note_history(&mut self, _: &OpenHistory, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(note) = self.active_note().cloned() else { return; };
+        let Some(runtime) = &self.runtime else { return; };
+        match runtime.history.list(&note) {
+            Ok(snapshots) => {
+                self.modal = Some(ModalKind::History { note, snapshots });
+                cx.notify();
+            }
+            Err(error) => self.push_toast(ToastKind::Error, format!("Could not read note history: {error}"), cx),
+        }
+    }
+
+    fn preview_snapshot(&mut self, note: NoteId, snapshot: SnapshotInfo, cx: &mut Context<Self>) {
+        let Some(runtime) = &self.runtime else { return; };
+        let path = runtime.workspace.note_path(&note);
+        let expected_current = match read_note(&path) {
+            Ok(contents) => contents,
+            Err(error) => {
+                self.push_toast(ToastKind::Error, format!("Could not read current note: {error}"), cx);
+                return;
+            }
+        };
+        match runtime.history.read(&snapshot) {
+            Ok(contents) => {
+                self.modal = Some(ModalKind::HistoryPreview {
+                    note,
+                    snapshot,
+                    contents,
+                    expected_current,
+                });
+                cx.notify();
+            }
+            Err(error) => self.push_toast(ToastKind::Error, format!("Could not read snapshot: {error}"), cx),
+        }
+    }
+
+    fn restore_snapshot(
+        &mut self,
+        note: NoteId,
+        snapshot: SnapshotInfo,
+        contents: String,
+        expected_current: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(runtime) = &self.runtime else { return; };
+        let path = runtime.workspace.note_path(&note);
+        let current = match read_note(&path) {
+            Ok(current) => current,
+            Err(error) => {
+                self.push_toast(ToastKind::Error, format!("Could not read current note: {error}"), cx);
+                return;
+            }
+        };
+        if current != expected_current {
+            self.push_toast(ToastKind::Error, "The note changed after this version was opened. Review it again before restoring.", cx);
+            return;
+        }
+        let result = runtime.history.capture_before_write(&note, &current)
+            .and_then(|_| atomic_write(&path, &contents));
+        if let Err(error) = result {
+            self.push_toast(ToastKind::Error, format!("Could not restore version: {error}"), cx);
+            return;
+        }
+        if let Some(runtime) = &mut self.runtime {
+            runtime.index.update(note.clone(), &contents);
+        }
+        if let Some(TabItem::Note(tab)) = self.open_tabs.iter_mut().find(|tab| matches!(tab, TabItem::Note(open) if open.note == note)) {
+            if let Some(editor) = &tab.editor {
+                editor.update(cx, |editor, _| {
+                    editor.reload(contents);
+                    editor.mark_saved();
+                });
+            }
+            tab.disk_mtime = modified_time(&path);
+            tab.conflict = None;
+        }
+        self.dismiss_modal(window, cx);
+        self.push_toast(ToastKind::Success, format!("Restored {} from history", snapshot.note.title()), cx);
+        cx.notify();
+    }
+
+    pub fn open_template_picker(&mut self, _: &OpenTemplatePicker, _window: &mut Window, cx: &mut Context<Self>) {
+        self.modal = Some(ModalKind::TemplatePicker);
+        cx.notify();
+    }
+
+    fn create_from_template(&mut self, template: LoadedTemplate, window: &mut Window, cx: &mut Context<Self>) {
+        let parent = self.selected_parent_folder();
+        let Some(runtime) = &mut self.runtime else { return; };
+        let root = runtime.workspace.root().to_path_buf();
+        match create_note_with_contents(&root, &parent, &template.name, &template.contents) {
+            Ok(note) => {
+                runtime.index.add(note.clone(), &template.contents);
+                if let Ok(workspace) = runtime.workspace.refresh() { runtime.workspace = workspace; }
+                self.dismiss_modal(window, cx);
+                self.open_note(note, true, window, cx);
+                self.push_toast(ToastKind::Success, format!("Created from {}", template.name), cx);
+            }
+            Err(error) => self.push_toast(ToastKind::Error, format!("Could not create note from template: {error}"), cx),
+        }
+    }
+
     pub fn show_shortcuts(&mut self, _: &ShowShortcuts, _window: &mut Window, cx: &mut Context<Self>) {
         self.modal = Some(ModalKind::ShortcutsHelp);
         self.modal_field = None;
@@ -1547,6 +2006,11 @@ impl Render for NodusRoot {
             .on_action(cx.listener(Self::open_new_note_modal))
             .on_action(cx.listener(Self::open_quick_switcher))
             .on_action(cx.listener(Self::open_search_panel))
+            .on_action(cx.listener(Self::open_quick_capture))
+            .on_action(cx.listener(Self::open_vault_health))
+            .on_action(cx.listener(Self::open_project_board))
+            .on_action(cx.listener(Self::open_note_history))
+            .on_action(cx.listener(Self::open_template_picker))
             .on_action(cx.listener(Self::open_daily_note))
             .on_action(cx.listener(Self::show_command_palette))
             .on_action(cx.listener(Self::split_vertical_action))
@@ -1568,6 +2032,7 @@ impl Render for NodusRoot {
             .on_action(cx.listener(Self::set_theme))
             .on_action(cx.listener(Self::toggle_reading))
             .on_action(cx.listener(Self::save_active_note))
+            .on_action(cx.listener(Self::sync_vault))
             .on_action(cx.listener(Self::show_shortcuts))
             .on_action(cx.listener(Self::dismiss_overlay_action))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
@@ -2405,6 +2870,17 @@ impl NodusRoot {
             ModalKind::SearchPanel => render_search_panel(self),
             ModalKind::CommandPalette => self.render_command_palette(cx),
             ModalKind::ShortcutsHelp => self.render_shortcuts_modal(cx),
+            ModalKind::QuickCapture => self.render_prompt_dialog("Quick Capture", "Saved as a Markdown note in Inbox".into(), "Capture", cx),
+            ModalKind::VaultHealth => self.render_vault_health(cx),
+            ModalKind::ProjectBoard => self.render_project_board(cx),
+            ModalKind::History { note, snapshots } => self.render_history(note, snapshots, cx),
+            ModalKind::HistoryPreview { note, snapshot, contents, expected_current } => {
+                self.render_history_preview(note, snapshot, contents, expected_current, cx)
+            }
+            ModalKind::TemplatePicker => self.render_template_picker(cx),
+            ModalKind::ExternalConflict { note, disk_text, local_text } => {
+                self.render_external_conflict(note, disk_text, local_text, cx)
+            }
         };
 
         div()
@@ -2479,12 +2955,156 @@ impl NodusRoot {
             .into_any_element()
     }
 
+    fn render_vault_health(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(report) = &self.vault_health_report else {
+            return self.render_info_panel("Vault Health", "Checking notes and local attachments…", cx);
+        };
+        let count = report.orphans.len() + report.unresolved_links.len() + report.missing_attachments.len();
+        let mut panel = self.panel_shell("Vault Health", format!("{count} findings",), cx);
+        panel = panel.child(div().text_xs().text_color(self.theme.muted).child("Orphan notes have no resolved incoming or outgoing links."));
+        for (index, note) in report.orphans.iter().enumerate() {
+            let target = note.clone();
+            panel = panel.child(secondary_button(gpui::ElementId::named_usize("orphan", index), format!("Orphan · {}", note.title()), self.theme).on_click(cx.listener(move |this, _, window, cx| {
+                this.dismiss_modal(window, cx);
+                this.open_note(target.clone(), true, window, cx);
+            })));
+        }
+        for (index, link) in report.unresolved_links.iter().enumerate() {
+            let target = link.source.clone();
+            panel = panel.child(secondary_button(gpui::ElementId::named_usize("missing-link", index), format!("Missing link · {} → {} · line {}", link.source.title(), link.target, link.line + 1), self.theme).on_click(cx.listener(move |this, _, window, cx| {
+                this.dismiss_modal(window, cx);
+                this.open_note(target.clone(), true, window, cx);
+            })));
+        }
+        for (index, attachment) in report.missing_attachments.iter().enumerate() {
+            let target = attachment.source.clone();
+            panel = panel.child(secondary_button(gpui::ElementId::named_usize("missing-file", index), format!("Missing file · {} → {} · line {}", attachment.source.title(), attachment.target, attachment.line + 1), self.theme).on_click(cx.listener(move |this, _, window, cx| {
+                this.dismiss_modal(window, cx);
+                this.open_note(target.clone(), true, window, cx);
+            })));
+        }
+        if count == 0 {
+            panel = panel.child(div().py(px(18.0)).text_sm().text_color(self.theme.muted).child("Everything is connected. No missing local attachments."));
+        }
+        panel.into_any_element()
+    }
+
+    fn render_project_board(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(board) = &self.project_board else {
+            return self.render_info_panel("Project Board", "Reading note properties…", cx);
+        };
+        let mut panel = self.panel_shell("Project Board", "Grouped by the `status` frontmatter property".into(), cx);
+        let mut row_id = 0;
+        if board.columns.is_empty() {
+            panel = panel.child(div().py(px(18.0)).text_sm().text_color(self.theme.muted).child("No notes match this view."));
+        }
+        for (column, rows) in &board.columns {
+            let mut column_view = div().min_w(px(180.0)).flex().flex_col().gap(px(6.0)).p(px(8.0)).rounded(px(7.0)).bg(self.theme.surface_2)
+                .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).text_color(self.theme.fg).child(format!("{column} · {}", rows.len())));
+            for row in rows {
+                let note = row.note.clone();
+                column_view = column_view.child(secondary_button(gpui::ElementId::named_usize("board-note", row_id), note.title(), self.theme).on_click(cx.listener(move |this, _, window, cx| {
+                    this.dismiss_modal(window, cx);
+                    this.open_note(note.clone(), true, window, cx);
+                })));
+                row_id += 1;
+            }
+            panel = panel.child(column_view);
+        }
+        panel.into_any_element()
+    }
+
+    fn render_history(&self, note: NoteId, snapshots: Vec<SnapshotInfo>, cx: &mut Context<Self>) -> AnyElement {
+        let mut panel = self.panel_shell("Version History", note.title(), cx);
+        if snapshots.is_empty() {
+            panel = panel.child(div().py(px(16.0)).text_sm().text_color(self.theme.muted).child("No saved versions yet. Nodus keeps the previous version when a note is saved."));
+        }
+        for (index, snapshot) in snapshots.into_iter().enumerate() {
+            let note_id = note.clone();
+            let snapshot_info = snapshot.clone();
+            let stamp = snapshot.captured_at.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            panel = panel.child(secondary_button(gpui::ElementId::named_usize("snapshot", index), format!("{stamp} · {} bytes", snapshot.bytes), self.theme).on_click(cx.listener(move |this, _, _, cx| {
+                this.preview_snapshot(note_id.clone(), snapshot_info.clone(), cx);
+            })));
+        }
+        panel.into_any_element()
+    }
+
+    fn render_history_preview(&self, note: NoteId, snapshot: SnapshotInfo, contents: String, expected_current: String, cx: &mut Context<Self>) -> AnyElement {
+        let mut panel = self.panel_shell("Restore Version", format!("Preview of {}", note.title()), cx);
+        panel = panel.child(div().id("history-preview-text").max_h(px(360.0)).overflow_scroll().p(px(10.0)).rounded(px(6.0)).bg(self.theme.bg).text_sm().text_color(self.theme.fg).child(contents.clone()));
+        let back_note = note.clone();
+        panel = panel.child(div().flex().gap(px(8.0))
+            .child(secondary_button("history-back", "Back to versions", self.theme).on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(runtime) = &this.runtime
+                    && let Ok(snapshots) = runtime.history.list(&back_note) {
+                    this.modal = Some(ModalKind::History { note: back_note.clone(), snapshots });
+                    cx.notify();
+                }
+            })))
+            .child(primary_button("history-restore", "Restore this version", self.theme).on_click(cx.listener(move |this, _, window, cx| {
+                this.restore_snapshot(note.clone(), snapshot.clone(), contents.clone(), expected_current.clone(), window, cx);
+            }))));
+        panel.into_any_element()
+    }
+
+    fn render_external_conflict(&self, note: NoteId, disk_text: String, local_text: String, cx: &mut Context<Self>) -> AnyElement {
+        let mut panel = self.panel_shell("External Change", format!("{} has a different version on disk", note.title()), cx);
+        let reload_note = note.clone();
+        let reload_disk_text = disk_text.clone();
+        let reload_local_text = local_text.clone();
+        panel = panel.child(div().max_h(px(320.0)).flex().gap(px(8.0))
+            .child(div().id("conflict-local-preview").flex_1().min_w_0().overflow_y_scroll().p(px(8.0)).rounded(px(5.0)).bg(self.theme.bg).text_xs().text_color(self.theme.fg).child(local_text.clone()))
+            .child(div().id("conflict-disk-preview").flex_1().min_w_0().overflow_y_scroll().p(px(8.0)).rounded(px(5.0)).bg(self.theme.bg).text_xs().text_color(self.theme.fg).child(disk_text.clone())));
+        panel = panel.child(div().flex().gap(px(8.0))
+            .child(secondary_button("conflict-reload", "Use version on disk", self.theme).on_click(cx.listener(move |this, _, window, cx| {
+                this.resolve_external_conflict(reload_note.clone(), reload_disk_text.clone(), reload_local_text.clone(), false, window, cx);
+            })))
+            .child(primary_button("conflict-keep", "Keep my version", self.theme).on_click(cx.listener(move |this, _, window, cx| {
+                this.resolve_external_conflict(note.clone(), disk_text.clone(), local_text.clone(), true, window, cx);
+            }))));
+        panel.into_any_element()
+    }
+
+    fn render_template_picker(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut panel = self.panel_shell("Templates", "Markdown templates from the local extension folder".into(), cx);
+        if self.extensions.templates.is_empty() {
+            panel = panel.child(div().py(px(16.0)).text_sm().text_color(self.theme.muted).child("No templates installed. Add a manifest and .md file under Nodus/extensions."));
+        }
+        for (index, template) in self.extensions.templates.iter().enumerate() {
+            let template = template.clone();
+            panel = panel.child(secondary_button(gpui::ElementId::named_usize("template", index), template.name.clone(), self.theme).on_click(cx.listener(move |this, _, window, cx| {
+                this.create_from_template(template.clone(), window, cx);
+            })));
+        }
+        panel.into_any_element()
+    }
+
+    fn render_info_panel(&self, title: &'static str, message: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        self.panel_shell(title, message.into(), cx).into_any_element()
+    }
+
+    fn panel_shell(&self, title: &'static str, subtitle: String, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        div().id("feature-panel").w(px(620.0)).max_h(px(600.0)).p(px(18.0)).rounded(px(9.0)).bg(self.theme.overlay).border_1().border_color(self.theme.border_strong).flex().flex_col().gap(px(9.0)).overflow_y_scroll()
+            .child(div().flex().items_center().justify_between()
+                .child(div().flex().flex_col().gap(px(3.0)).child(div().text_base().font_weight(gpui::FontWeight::SEMIBOLD).text_color(self.theme.fg).child(title)).child(div().text_xs().text_color(self.theme.muted).child(subtitle)))
+                .child(icon_button("panel-close", "x", false, self.theme).on_click(cx.listener(|this, _, window, cx| this.dismiss_modal(window, cx)))))
+    }
+
+
     fn render_command_palette(&self, cx: &mut Context<Self>) -> AnyElement {
         div().w(px(420.0)).p(px(14.0)).rounded(px(9.0)).bg(self.theme.overlay).border_1().border_color(self.theme.border_strong).flex().flex_col().gap(px(7.0))
             .child(div().px(px(4.0)).py(px(3.0)).text_sm().font_weight(gpui::FontWeight::SEMIBOLD).text_color(self.theme.fg).child("Commands"))
             .child(secondary_button("command-new-note", "Create a new note", self.theme).on_click(cx.listener(|this,_,window,cx| { this.dismiss_modal(window,cx); this.open_new_note_modal(&NewNote,window,cx); })))
             .child(secondary_button("command-daily-note", "Open today's daily note", self.theme).on_click(cx.listener(|this,_,window,cx| { this.modal=None; this.open_daily_note(&DailyNote,window,cx); })))
             .child(secondary_button("command-search", "Search workspace", self.theme).on_click(cx.listener(|this,_,window,cx| { this.modal=None; this.open_search_panel(&FindInWorkspace,window,cx); })))
+            .child(secondary_button("command-health", "Check Vault Health", self.theme).on_click(cx.listener(|this,_,window,cx| { this.open_vault_health(&OpenVaultHealth,window,cx); })))
+            .child(secondary_button("command-project-board", "Open Project Board", self.theme).on_click(cx.listener(|this,_,window,cx| { this.open_project_board(&OpenProjectBoard,window,cx); })))
+            .child(secondary_button("command-capture", "Quick Capture", self.theme).on_click(cx.listener(|this,_,window,cx| { this.open_quick_capture(&QuickCapture,window,cx); })))
+            .child(secondary_button("command-history", "Version History", self.theme).on_click(cx.listener(|this,_,window,cx| { this.open_note_history(&OpenHistory,window,cx); })))
+            .child(secondary_button("command-template", "Create from Template", self.theme).on_click(cx.listener(|this,_,window,cx| { this.open_template_picker(&OpenTemplatePicker,window,cx); })))
+            .child(secondary_button("command-save", "Save Note", self.theme).on_click(cx.listener(|this,_,window,cx| { this.save_active_note(&Save,window,cx); })))
+            .child(secondary_button("command-sync", if self.syncing { "Syncing…" } else { "Sync Git Vault" }, self.theme).on_click(cx.listener(|this,_,window,cx| { this.sync_vault(&SyncVault,window,cx); })))
             .child(secondary_button("command-graph", "Toggle graph view", self.theme).on_click(cx.listener(|this,_,window,cx| { this.modal=None; this.toggle_graph(&ToggleGraph,window,cx); })))
             .child(secondary_button("command-reading", "Toggle reading mode", self.theme).on_click(cx.listener(|this,_,window,cx| { this.modal=None; this.toggle_reading(&ToggleReading,window,cx); })))
             .into_any_element()
@@ -2580,6 +3200,9 @@ impl NodusRoot {
             ("Ctrl/Cmd + P", "Quick Switcher"),
             ("Ctrl/Cmd + Shift + P", "Command Palette"),
             ("Ctrl/Cmd + Shift + F", "Search in Workspace"),
+            ("Ctrl/Cmd + Shift + C", "Quick Capture"),
+            ("Ctrl/Cmd + S", "Save Note"),
+            ("Command Palette", "Vault Health, Project Board, History, Templates"),
             ("Ctrl/Cmd + F / H", "Find / Replace in Note"),
             ("Ctrl/Cmd + E", "Toggle Reading / Source Mode"),
             ("Ctrl/Cmd + B", "Toggle Sidebar"),
@@ -2703,6 +3326,7 @@ fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("secondary-n", NewNote, None),
         KeyBinding::new("secondary-shift-n", NewFolder, None),
         KeyBinding::new("secondary-s", Save, None),
+        KeyBinding::new("secondary-shift-c", QuickCapture, None),
         KeyBinding::new("secondary-e", ToggleReading, None),
         KeyBinding::new("secondary-b", ToggleSidebar, None),
         KeyBinding::new("secondary-shift-b", ToggleBacklinks, None),
@@ -2893,6 +3517,24 @@ fn markdown_image_target(line: &str) -> Option<(String, &str)> {
 
 fn simplify_preview_line(line: &str) -> String {
     line.replace("**", "").replace("__", "").replace("~~", "").replace('`', "")
+}
+
+fn load_extensions() -> TemplateCatalog {
+    let Some(config) = dirs::config_dir() else {
+        return TemplateCatalog::default();
+    };
+    let directory = config.join("Nodus").join("extensions");
+    if let Err(error) = std::fs::create_dir_all(&directory) {
+        eprintln!("could not create extension directory {}: {error}", directory.display());
+        return TemplateCatalog::default();
+    }
+    match crate::extensions::load_from(&directory) {
+        Ok(catalog) => catalog,
+        Err(error) => {
+            eprintln!("could not load extension templates: {error}");
+            TemplateCatalog::default()
+        }
+    }
 }
 
 fn render_backlink_row(bl: &crate::backlinks::Backlink) -> AnyElement {

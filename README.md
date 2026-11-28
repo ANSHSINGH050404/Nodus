@@ -21,9 +21,49 @@ Nodus is under active development. The local-first core includes a Markdown
 workspace, note editor, WikiLinks, full-text search, tags, backlinks, a local
 and global link graph, quick switching, daily notes, image previews for
 Markdown embeds, multiple color themes, split panes, and a command palette.
-Attachments remain ordinary files in the workspace and can be opened from the
-file explorer. Obsidian Canvas, community plugins, and online sync or
-publishing are outside this local-core phase.
+It also includes local recovery history, vault health checks, a frontmatter
+project board, quick capture, Git remote sync, and Markdown template
+extensions. Attachments remain ordinary files in the workspace and can be
+opened from the file explorer. Nodus does not provide a hosted sync service, a
+native mobile app, or an executable plugin runtime. Mobile Git clients can
+commit vault changes for desktop sync.
+
+## Capture, recovery, and project views
+
+- `Ctrl/Cmd+Shift+C` opens Quick Capture and creates a Markdown note in `Inbox`.
+- `Ctrl/Cmd+S` saves the current note. Edited notes also autosave after typing
+  pauses. Nodus preserves the previous version before replacing a file.
+- Choose **Sync Git Vault** from the command palette to run `git pull --rebase`
+  followed by `git push` for the open workspace. It uses the remote and
+  credentials already configured in Git. Commit local changes first; the
+  command does not stage or commit files for you.
+- Open the command palette with `Ctrl/Cmd+Shift+P` to check Vault Health, open
+  the Project Board, view the active note's history, or create from a template.
+- Vault Health lists orphan notes, unresolved WikiLinks, and missing local
+  image or file embeds. Selecting a finding opens its source note.
+- The Project Board groups notes by the `status` frontmatter property. It reads
+  a safe subset of top-level scalar and list properties and does not modify
+  Markdown files.
+
+### Markdown template extensions
+
+Nodus loads data-only Markdown templates from the OS config directory at
+`Nodus/extensions/<extension-id>/`. Each extension folder contains a
+`nodus-extension.json` manifest and the Markdown files it names. Templates do
+not execute code.
+
+```json
+{
+  "id": "starter-notes",
+  "name": "Starter Notes",
+  "templates": [
+    { "name": "Project", "path": "project.md" }
+  ]
+}
+```
+
+The extension loader rejects path traversal, files outside the extension
+folder, non-Markdown templates, invalid names, and duplicate template names.
 
 ## Keyboard shortcuts
 
