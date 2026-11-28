@@ -1,5 +1,5 @@
 import Image from 'next/image'
-import { ArrowDownRight, ArrowRight, ArrowUpRight, FileText, Folder, GitBranch, Link2, Search, Sparkles } from 'lucide-react'
+import { ArrowDownRight, ArrowUpRight, FileText, Folder, GitBranch, Link2, Search, Sparkles } from 'lucide-react'
 import ProductStage from './product-stage'
 
 const capabilities = [
@@ -48,7 +48,7 @@ export default function Home() {
           <a href="#local-first">Local by nature</a>
           <a href="#start">Get started</a>
         </nav>
-        <a className="nav-cta" href="#features">Explore Nodus <ArrowUpRight size={15} /></a>
+        <a className="nav-cta" href="https://github.com/ANSHSINGH050404/Nodus/releases/latest" target="_blank" rel="noreferrer">Download <ArrowUpRight size={15} /></a>
       </header>
 
       <section className="hero wrap" aria-labelledby="hero-title">
@@ -57,7 +57,7 @@ export default function Home() {
           <h1 id="hero-title">Your thoughts.<br /><span className="serif-italic">Connected.</span></h1>
           <p className="hero-subtitle">Write notes in Markdown. Follow the links between them. Keep every thought on your own computer.</p>
           <div className="hero-actions">
-            <a className="button button-primary" href="#features">Explore Nodus <ArrowRight size={16} /></a>
+            <a className="button button-primary" href="https://github.com/ANSHSINGH050404/Nodus/releases/latest" target="_blank" rel="noreferrer">Download for Windows <ArrowDownRight size={16} /></a>
             <a className="text-link" href="#local-first">Made of plain files <ArrowDownRight size={15} /></a>
           </div>
         </div>
@@ -107,7 +107,8 @@ export default function Home() {
           <p className="section-kicker">Early days. Solid foundations.</p>
           <h2>Make room for<br /><span className="serif-italic">the next connection.</span></h2>
           <p className="closing-copy">Nodus is under active development. The local-first core is taking shape, one thoughtful feature at a time.</p>
-          <div className="download-note"><span />Windows installer preparation is underway</div>
+          <a className="button button-light" href="https://github.com/ANSHSINGH050404/Nodus/releases/latest" target="_blank" rel="noreferrer">Download Nodus for Windows <ArrowDownRight size={16} /></a>
+          <p className="download-meta">Free · Windows 10/11 · No account required</p>
           <div className="closing-foot"><span>Built for your thoughts, by Nodus.</span><span>Markdown in · connections out</span></div>
         </div>
       </section>

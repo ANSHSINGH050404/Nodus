@@ -7,6 +7,17 @@ It is built with Rust and [GPUI](https://gpui.rs), the GPU-accelerated UI
 framework that powers Zed. There is no Electron, no web view, and no database
 between you and your notes: a workspace is just a folder of Markdown files.
 
+## Download
+
+Windows 10 and 11 users can download the latest installer from
+[GitHub Releases](https://github.com/ANSHSINGH050404/Nodus/releases/latest).
+The installer runs per-user, does not require administrator rights, and can be
+removed from **Settings → Apps**.
+
+Until code-signing credentials are configured, Windows SmartScreen may ask you
+to confirm the publisher before running the installer. Release builds publish a
+SHA256 checksum next to the installer so you can verify the download.
+
 ## First launch
 
 Choose an existing Workspace or create one. Before opening an existing folder,
