@@ -18,6 +18,12 @@ Until code-signing credentials are configured, Windows SmartScreen may ask you
 to confirm the publisher before running the installer. Release builds publish a
 SHA256 checksum next to the installer so you can verify the download.
 
+## Code signing policy
+
+Windows builds are signed when signing credentials are configured. See
+[docs/code-signing.md](docs/code-signing.md) for the signing policy, required
+secrets, and verification steps.
+
 ## First launch
 
 Choose an existing Workspace or create one. Before opening an existing folder,
