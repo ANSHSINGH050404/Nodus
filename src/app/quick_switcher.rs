@@ -6,9 +6,7 @@
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 
 use crate::app::theme;
-use crate::app::{
-    NodusRoot, TextFieldEvent, assets::icon, components::badge, text_field::TextField,
-};
+use crate::app::{NodusRoot, TextFieldEvent, assets::icon, text_field::TextField};
 use crate::notes::NoteId;
 
 /// Render the Quick Switcher modal content.
@@ -86,7 +84,7 @@ pub fn render_quick_switcher(root: &NodusRoot) -> AnyElement {
 }
 
 /// Render a single row in the quick switcher list.
-fn render_quick_switcher_row(note: &NoteId, index: usize, selected: bool) -> AnyElement {
+fn render_quick_switcher_row(note: &NoteId, _index: usize, selected: bool) -> AnyElement {
     let fg = if selected {
         theme::ACCENT_FG
     } else {

@@ -545,7 +545,7 @@ fn parse_inline(builder: &mut Builder<'_>, line: &str, range: Range<usize>, base
             let marker = &rest[..1];
             if let Some(close) = find_unescaped(line, marker, cursor + 1)
                 && close > cursor + 1
-                && close + 1 <= end
+                && close < end
             {
                 builder.push(cursor..cursor + 1, Style::new(Role::Muted));
                 parse_inline(

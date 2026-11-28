@@ -179,15 +179,22 @@ pub fn move_entry(root: &Path, relative: &Path, destination_parent: &Path) -> Re
             destination_parent.display()
         );
     }
-    let file_name = source
-        .file_name()
-        .context("source has no file name")?;
+    let file_name = source.file_name().context("source has no file name")?;
     let destination = dest_dir.join(file_name);
     if destination.exists() {
-        bail!("{} already exists in {}", file_name.to_string_lossy(), destination_parent.display());
+        bail!(
+            "{} already exists in {}",
+            file_name.to_string_lossy(),
+            destination_parent.display()
+        );
     }
-    fs::rename(&source, &destination)
-        .with_context(|| format!("could not move {} to {}", relative.display(), destination.display()))?;
+    fs::rename(&source, &destination).with_context(|| {
+        format!(
+            "could not move {} to {}",
+            relative.display(),
+            destination.display()
+        )
+    })?;
     destination
         .strip_prefix(root)
         .map(Path::to_path_buf)

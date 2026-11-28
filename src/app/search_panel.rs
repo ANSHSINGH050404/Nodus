@@ -82,7 +82,7 @@ pub fn render_search_panel(root: &NodusRoot) -> AnyElement {
 }
 
 /// Render a single search result row.
-fn render_search_row(hit: &SearchHit, index: usize, selected: bool) -> AnyElement {
+fn render_search_row(hit: &SearchHit, _index: usize, selected: bool) -> AnyElement {
     let fg = if selected {
         theme::ACCENT_FG
     } else {
@@ -161,7 +161,7 @@ impl NodusRoot {
             TextFieldEvent::Changed(value) => {
                 this.search_query = value.clone();
                 if let Some(rt) = &this.runtime {
-                    this.search_results = rt.index.search(&value, 50);
+                    this.search_results = rt.index.search(value, 50);
                 } else {
                     this.search_results.clear();
                 }

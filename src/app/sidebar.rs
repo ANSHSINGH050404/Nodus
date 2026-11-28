@@ -463,6 +463,7 @@ fn render_file_explorer(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> im
         })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_tree_row(
     idx: usize,
     row: &TreeRow,
@@ -528,9 +529,7 @@ fn render_tree_row(
         .items_center()
         .gap(px(6.0))
         .cursor_pointer()
-        .bg(if is_drag_target && can_drop_on {
-            theme.accent_soft
-        } else if is_active {
+        .bg(if (is_drag_target && can_drop_on) || is_active {
             theme.accent_soft
         } else if is_selected {
             theme.surface_2
@@ -544,13 +543,13 @@ fn render_tree_row(
                 s.bg(theme.surface_hover)
             }
         })
-        .on_mouse_down(MouseButton::Left, move |_ev, window, cx| {
+        .on_mouse_down(MouseButton::Left, move |_ev, _window, cx| {
             root_entity_down.update(cx, |this, cx| {
                 this.drag_source = Some(row_path_down.clone());
                 cx.notify();
             });
         })
-        .on_mouse_move(move |_ev, window, cx| {
+        .on_mouse_move(move |_ev, _window, cx| {
             if drag_source.as_ref() != Some(&row_path_move) {
                 root_entity_move.update(cx, |this, cx| {
                     this.drag_target = Some(row_path_move.clone());
@@ -614,7 +613,5 @@ fn render_tree_row(
                 theme.surface_2,
             ))
         })
-        .when(is_drag_source, |el| {
-            el.opacity(0.5)
-        })
+        .when(is_drag_source, |el| el.opacity(0.5))
 }
