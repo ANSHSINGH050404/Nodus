@@ -338,7 +338,10 @@ impl LinkIndex {
 }
 
 fn extract_doc(text: &str) -> SourceDoc {
-    let links = extract_wikilinks(text);
+    let links: Vec<_> = extract_wikilinks(text)
+        .into_iter()
+        .filter(|link| !link.target.starts_with("code:"))
+        .collect();
     let lines: Vec<&str> = text.lines().collect();
     SourceDoc {
         links: links
@@ -538,6 +541,13 @@ mod tests {
     fn self_links_are_kept_in_the_link_index() {
         let index = index(&[("A.md", "[[A]]")]);
         assert_eq!(index.backlinks(&note("A.md")).len(), 1);
+    }
+
+    #[test]
+    fn code_references_are_not_treated_as_missing_note_links() {
+        let index = index(&[("Design.md", "[[code:src/lib.rs#L8-L13]]")]);
+        assert_eq!(index.link_count(), 0);
+        assert_eq!(index.unresolved_count(), 0);
     }
 
     #[test]

@@ -56,6 +56,10 @@ src/
   subset and leaves source files untouched.
 - Data-only Markdown templates load from the OS config directory. Nodus does
   not execute extension code.
+- Developer Workspace is another derived projection. It scans
+  `[[code:path#Lx-Ly]]` references into a typed, repository-relative index and
+  reads a Git status snapshot in the background. Code references are excluded
+  from the WikiLink index, so note health stays about note links.
 
 ## Recovery and external sync
 
@@ -67,7 +71,10 @@ src/
   directory. Their paths must resolve to Markdown files inside the extension
   folder.
 - Quick Capture creates Markdown files under the workspace's `Inbox/` folder.
-  Git Vault Sync runs `git pull --rebase` and `git push` for a Git-backed
+- Code Capture reads a validated, one-based line range inside the detected Git
+  root and writes a new Markdown note under `Code Captures/`. Canonical-path
+  checks reject traversal, `.git`, and symlink escapes before source is read.
+- Git Vault Sync runs `git pull --rebase` and `git push` for a Git-backed
   workspace using the user's existing Git credentials. It requires a clean,
   committed worktree and does not stage or commit user files. External changes
   reload clean editor tabs and prompt before replacing dirty text.
