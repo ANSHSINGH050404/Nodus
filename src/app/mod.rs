@@ -103,6 +103,9 @@ pub struct NodusRoot {
     pub focus_handle: FocusHandle,
     pub drop_active: bool,
     pub drop_paths: Vec<PathBuf>,
+    pub pending_drop_files: Vec<(PathBuf, PathBuf, NoteId)>,
+    pub pending_drop_skip_existing: usize,
+    pub pending_drop_skip_non_md: usize,
 }
 
 impl Focusable for NodusRoot {
@@ -180,6 +183,9 @@ impl NodusRoot {
             focus_handle: cx.focus_handle(),
             drop_active: false,
             drop_paths: Vec::new(),
+            pending_drop_files: Vec::new(),
+            pending_drop_skip_existing: 0,
+            pending_drop_skip_non_md: 0,
         };
 
         window.set_window_title("Nodus");
@@ -1693,7 +1699,7 @@ impl NodusRoot {
         "Dark"
     }
 
-    /// Handle file drop events from the OS (drag and drop files onto the window).
+    /// Handle file drop events from the OS (drag and drop files/folders onto the window).
     pub fn handle_file_drop(
         &mut self,
         event: &FileDropEvent,
@@ -1715,7 +1721,7 @@ impl NodusRoot {
                 self.drop_active = false;
                 cx.notify();
                 if !paths.is_empty() {
-                    self.import_dropped_files(paths, window, cx);
+                    self.plan_drop_import(paths, cx);
                 }
             }
             FileDropEvent::Exited => {
@@ -1726,13 +1732,33 @@ impl NodusRoot {
         }
     }
 
-    /// Import dropped files as notes in the current workspace.
-    fn import_dropped_files(
+    /// Confirm a pre-planned drop import (user clicked Confirm in the dialog).
+    pub fn confirm_drop_import(
         &mut self,
-        paths: Vec<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.execute_drop_import(window, cx);
+        self.modal = None;
+        cx.notify();
+    }
+
+    /// Cancel a pre-planned drop import (user clicked Cancel in the dialog).
+    pub fn cancel_drop_import(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_drop_files.clear();
+        self.pending_drop_skip_existing = 0;
+        self.pending_drop_skip_non_md = 0;
+        self.modal = None;
+        cx.notify();
+        let _ = window;
+    }
+
+    /// Collect markdown files from dropped paths and plan the import.
+    fn plan_drop_import(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let Some(runtime) = &self.runtime else {
             self.push_toast(
                 ToastKind::Info,
@@ -1743,52 +1769,169 @@ impl NodusRoot {
         };
 
         let root = runtime.workspace.root().to_path_buf();
-        let mut imported = 0;
-        let mut failed = 0;
+        let mut files_to_import: Vec<(PathBuf, PathBuf, NoteId)> = Vec::new();
+        let mut skip_existing = 0usize;
+        let mut skip_non_md = 0usize;
 
-        for path in paths {
-            let is_markdown = matches!(
-                path.extension().and_then(|e| e.to_str()),
-                Some("md" | "markdown" | "mdown" | "mkd")
-            );
-            if !is_markdown {
-                failed += 1;
-                continue;
+        for path in &paths {
+            if path.is_dir() {
+                self.collect_markdown_files_recursive(
+                    path,
+                    path,
+                    &root,
+                    &mut files_to_import,
+                    &mut skip_existing,
+                );
+            } else {
+                let is_markdown = matches!(
+                    path.extension().and_then(|e| e.to_str()),
+                    Some("md" | "markdown" | "mdown" | "mkd")
+                );
+                if !is_markdown {
+                    skip_non_md += 1;
+                    continue;
+                }
+                let Ok(relative) = path.strip_prefix(&root) else {
+                    skip_non_md += 1;
+                    continue;
+                };
+                let note_id = match NoteId::parse(relative.to_string_lossy().as_ref()) {
+                    Some(id) => id,
+                    None => {
+                        skip_non_md += 1;
+                        continue;
+                    }
+                };
+                let target_path = root.join(&relative);
+                if target_path.exists() {
+                    skip_existing += 1;
+                    continue;
+                }
+                files_to_import.push((path.clone(), relative.to_path_buf(), note_id));
             }
+        }
 
-            let Ok(relative) = path.strip_prefix(&root) else {
-                failed += 1;
-                continue;
-            };
+        self.pending_drop_files = files_to_import;
+        self.pending_drop_skip_existing = skip_existing;
+        self.pending_drop_skip_non_md = skip_non_md;
 
-            let note_id = match NoteId::parse(relative.to_string_lossy().as_ref()) {
-                Some(id) => id,
-                None => {
+        if self.pending_drop_files.is_empty() {
+            if skip_existing > 0 || skip_non_md > 0 {
+                self.push_toast(
+                    ToastKind::Info,
+                    format!(
+                        "No new notes to import ({skip_existing} already existed, {skip_non_md} non-Markdown skipped)",
+                    ),
+                    cx,
+                );
+            } else {
+                self.push_toast(
+                    ToastKind::Info,
+                    "No Markdown notes found in the dropped items",
+                    cx,
+                );
+            }
+            return;
+        }
+
+        self.modal = Some(ModalKind::ConfirmDropImport {
+            to_import: self.pending_drop_files.len(),
+            skip_existing,
+            skip_non_md,
+        });
+        cx.notify();
+    }
+
+    /// Recursively collect markdown files from a directory.
+    /// Files get target paths relative to the dropped folder root (folder name is not preserved).
+    fn collect_markdown_files_recursive(
+        &self,
+        dir: &Path,
+        folder_root: &Path,
+        workspace_root: &Path,
+        files_to_import: &mut Vec<(PathBuf, PathBuf, NoteId)>,
+        skip_existing: &mut usize,
+    ) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let entry_path = entry.path();
+            if entry_path.is_dir() {
+                self.collect_markdown_files_recursive(
+                    &entry_path,
+                    folder_root,
+                    workspace_root,
+                    files_to_import,
+                    skip_existing,
+                );
+            } else {
+                let is_markdown = matches!(
+                    entry_path.extension().and_then(|e| e.to_str()),
+                    Some("md" | "markdown" | "mdown" | "mkd")
+                );
+                if !is_markdown {
+                    continue;
+                }
+                let Ok(relative) = entry_path.strip_prefix(folder_root).map(|r| r.to_path_buf()) else {
+                    continue;
+                };
+                let note_id = match NoteId::parse(&relative) {
+                    Some(id) => id,
+                    None => continue,
+                };
+                let target_path = workspace_root.join(&relative);
+                if target_path.exists() {
+                    *skip_existing += 1;
+                    continue;
+                }
+                files_to_import.push((entry_path, relative, note_id));
+            }
+        }
+    }
+
+    /// Execute a pre-planned drop import (called after user confirms).
+    fn execute_drop_import(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let files = std::mem::take(&mut self.pending_drop_files);
+        let skip_existing = self.pending_drop_skip_existing;
+        let skip_non_md = self.pending_drop_skip_non_md;
+        self.pending_drop_skip_existing = 0;
+        self.pending_drop_skip_non_md = 0;
+
+        let root = match &self.runtime {
+            Some(runtime) => runtime.workspace.root().to_path_buf(),
+            None => return,
+        };
+        let mut imported = 0usize;
+        let mut failed = 0usize;
+
+        if let Some(runtime) = &mut self.runtime {
+            for (source, target_relative, note_id) in files {
+                let contents = match std::fs::read_to_string(&source) {
+                    Ok(c) => c,
+                    Err(_) => {
+                        failed += 1;
+                        continue;
+                    }
+                };
+
+                if let Err(_) = create_note_with_contents(
+                    &root,
+                    target_relative.parent().unwrap_or(Path::new("")),
+                    target_relative.file_name().unwrap().to_string_lossy().as_ref(),
+                    &contents,
+                ) {
                     failed += 1;
                     continue;
                 }
-            };
 
-            // Read the file contents and create the note.
-            let contents = match std::fs::read_to_string(&path) {
-                Ok(c) => c,
-                Err(_) => {
-                    failed += 1;
-                    continue;
-                }
-            };
-
-            if let Err(_) = create_note_with_contents(
-                &root,
-                relative.parent().unwrap_or(Path::new("")),
-                relative.file_name().unwrap().to_string_lossy().as_ref(),
-                &contents,
-            ) {
-                failed += 1;
-                continue;
+                runtime.index.add(note_id.clone(), &contents);
+                imported += 1;
             }
-
-            imported += 1;
         }
 
         self.refresh_workspace_sync(cx);
@@ -1809,6 +1952,26 @@ impl NodusRoot {
                 format!(
                     "Failed to import {failed} file{}",
                     if failed == 1 { "" } else { "s" }
+                ),
+                cx,
+            );
+        }
+        if skip_existing > 0 {
+            self.push_toast(
+                ToastKind::Info,
+                format!(
+                    "Skipped {skip_existing} note{} already in workspace",
+                    if skip_existing == 1 { "" } else { "s" }
+                ),
+                cx,
+            );
+        }
+        if skip_non_md > 0 {
+            self.push_toast(
+                ToastKind::Info,
+                format!(
+                    "Skipped {skip_non_md} non-Markdown file{}",
+                    if skip_non_md == 1 { "" } else { "s" }
                 ),
                 cx,
             );
@@ -3541,6 +3704,70 @@ impl NodusRoot {
                 "Capture",
                 cx,
             ),
+            ModalKind::ConfirmDropImport {
+                to_import,
+                skip_existing,
+                skip_non_md,
+            } => div()
+                .w(px(400.0))
+                .p(px(18.0))
+                .rounded(px(8.0))
+                .bg(theme::OVERLAY)
+                .border_1()
+                .border_color(theme::BORDER_STRONG)
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(icon("clipboard-copy", 16.0, theme::ACCENT))
+                        .child(
+                            div()
+                                .text_base()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(theme::FG)
+                                .child("Import dropped notes?"),
+                        ),
+                )
+                .child(div().text_sm().text_color(theme::MUTED).child(format!(
+                    "Import {to_import} note{}. {} already existed, {} non-Markdown skipped.",
+                    if to_import == 1 { "" } else { "s" },
+                    skip_existing,
+                    skip_non_md,
+                )))
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(
+                            secondary_button("modal-cancel-drop", "Cancel", self.theme).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.cancel_drop_import(window, cx);
+                                }),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .id("modal-confirm-drop")
+                                .px(px(12.0))
+                                .py(px(6.0))
+                                .rounded(px(6.0))
+                                .bg(theme::ACCENT)
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(theme::ACCENT_FG)
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.confirm_drop_import(window, cx);
+                                }))
+                                .child("Import"),
+                        ),
+                )
+                .into_any_element(),
             ModalKind::ExternalConflict {
                 note,
                 disk_text,

@@ -366,6 +366,11 @@ pub enum ModalKind {
     TemplatePicker,
     DeveloperWorkspace,
     CodeCapture,
+    ConfirmDropImport {
+        to_import: usize,
+        skip_existing: usize,
+        skip_non_md: usize,
+    },
 }
 
 #[cfg(test)]
