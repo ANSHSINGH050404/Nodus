@@ -1,6 +1,12 @@
 import Image from 'next/image'
-import { ArrowDownRight, ArrowUpRight, FileText, Folder, GitBranch, Link2, Search, Sparkles } from 'lucide-react'
+import { ArrowDownRight, FileText, Folder, GitBranch, Link2, Search, Sparkles } from 'lucide-react'
 import ProductStage from './product-stage'
+
+// Bump RELEASE_VERSION to match each published GitHub release tag.
+const RELEASE_VERSION = '0.1.0'
+const INSTALLER_URL = `https://github.com/ANSHSINGH050404/Nodus/releases/latest/download/Nodus-Setup-${RELEASE_VERSION}.exe`
+const CHECKSUM_URL = `${INSTALLER_URL}.sha256`
+const RELEASE_NOTES_URL = `https://github.com/ANSHSINGH050404/Nodus/releases/tag/v${RELEASE_VERSION}`
 
 const capabilities = [
   {
@@ -48,7 +54,7 @@ export default function Home() {
           <a href="#local-first">Local by nature</a>
           <a href="#start">Get started</a>
         </nav>
-        <a className="nav-cta" href="https://github.com/ANSHSINGH050404/Nodus/releases/latest" target="_blank" rel="noreferrer">Download <ArrowUpRight size={15} /></a>
+        <a className="nav-cta" href={INSTALLER_URL}>Download <ArrowDownRight size={15} /></a>
       </header>
 
       <section className="hero wrap" aria-labelledby="hero-title">
@@ -57,7 +63,7 @@ export default function Home() {
           <h1 id="hero-title">Your thoughts.<br /><span className="serif-italic">Connected.</span></h1>
           <p className="hero-subtitle">Write notes in Markdown. Follow the links between them. Keep every thought on your own computer.</p>
           <div className="hero-actions">
-            <a className="button button-primary" href="https://github.com/ANSHSINGH050404/Nodus/releases/latest" target="_blank" rel="noreferrer">Download for Windows <ArrowDownRight size={16} /></a>
+            <a className="button button-primary" href={INSTALLER_URL}>Download for Windows <ArrowDownRight size={16} /></a>
             <a className="text-link" href="#local-first">Made of plain files <ArrowDownRight size={15} /></a>
           </div>
         </div>
@@ -107,8 +113,9 @@ export default function Home() {
           <p className="section-kicker">Early days. Solid foundations.</p>
           <h2>Make room for<br /><span className="serif-italic">the next connection.</span></h2>
           <p className="closing-copy">Nodus is under active development. The local-first core is taking shape, one thoughtful feature at a time.</p>
-          <a className="button button-light" href="https://github.com/ANSHSINGH050404/Nodus/releases/latest" target="_blank" rel="noreferrer">Download Nodus for Windows <ArrowDownRight size={16} /></a>
+          <a className="button button-light" href={INSTALLER_URL}>Download Nodus for Windows <ArrowDownRight size={16} /></a>
           <p className="download-meta">Free · Windows 10/11 · No account required</p>
+          <p className="download-meta"><a href={CHECKSUM_URL}>Verify checksum</a> · <a href={RELEASE_NOTES_URL} target="_blank" rel="noreferrer">Release notes</a></p>
           <div className="closing-foot"><span>Built for your thoughts, by Nodus.</span><span>Markdown in · connections out</span></div>
         </div>
       </section>
