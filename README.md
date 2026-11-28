@@ -136,6 +136,14 @@ Open a note in two panes side-by-side (vertical split) or stacked (horizontal sp
 - `Ctrl/Cmd+Shift+U` — remove split
 - `Ctrl/Cmd+1` / `Ctrl/Cmd+2` — focus primary or secondary pane
 
+## Drag and drop
+
+Drag Markdown files (`.md`, `.markdown`, `.mdown`, `.mkd`) from your file
+explorer onto the Nodus window. Nodus creates a note for each dropped file in
+the open workspace. Non-Markdown files are skipped. After the drop, Nodus shows
+a toast with how many notes were imported and refreshes the workspace index.
+
+
 ## Stack
 
 - Rust 2024 edition
