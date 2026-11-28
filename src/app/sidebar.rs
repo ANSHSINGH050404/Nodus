@@ -10,7 +10,7 @@ use crate::app::{
     assets::icon,
     components::{badge, empty_state, icon_button, secondary_button},
     state::{SidebarMode, TreeRow},
-    theme::{hsla, Theme},
+    theme::{Theme, hsla},
 };
 use crate::workspace::FileKind;
 
@@ -85,7 +85,11 @@ fn render_sidebar_header(
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.set_sidebar_mode(target, window, cx);
             }))
-            .child(icon(icon_name, 13.0, if active { t.accent } else { t.muted }))
+            .child(icon(
+                icon_name,
+                13.0,
+                if active { t.accent } else { t.muted },
+            ))
             .child(label)
     };
 
@@ -128,25 +132,25 @@ fn render_sidebar_header(
                     .items_center()
                     .gap(px(2.0))
                     .child(
-                        icon_button("btn-new-note", "plus", false, root.theme).on_click(cx.listener(
-                            |this, _, window, cx| {
+                        icon_button("btn-new-note", "plus", false, root.theme).on_click(
+                            cx.listener(|this, _, window, cx| {
                                 this.open_new_note_modal(&NewNote, window, cx);
-                            },
-                        )),
+                            }),
+                        ),
                     )
                     .child(
-                        icon_button("btn-new-folder", "folder-plus", false, root.theme).on_click(cx.listener(
-                            |this, _, window, cx| {
+                        icon_button("btn-new-folder", "folder-plus", false, root.theme).on_click(
+                            cx.listener(|this, _, window, cx| {
                                 this.open_new_folder_modal(&NewFolder, window, cx);
-                            },
-                        )),
+                            }),
+                        ),
                     )
                     .child(
-                        icon_button("btn-refresh-ws", "refresh", false, root.theme).on_click(cx.listener(
-                            |this, _, window, cx| {
+                        icon_button("btn-refresh-ws", "refresh", false, root.theme).on_click(
+                            cx.listener(|this, _, window, cx| {
                                 this.refresh_workspace(&RefreshWorkspace, window, cx);
-                            },
-                        )),
+                            }),
+                        ),
                     ),
             )
         })
@@ -239,7 +243,12 @@ fn render_search(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> impl Into
                     this.open_note(note.clone(), true, window, cx)
                 }))
                 .child(div().text_sm().text_color(root.theme.fg).child(hit.title))
-                .child(div().text_xs().text_color(root.theme.dim).child(hit.snippet))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(root.theme.dim)
+                        .child(hit.snippet),
+                )
         }))
 }
 
@@ -328,7 +337,11 @@ fn render_tags(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> impl IntoEl
                         .text_color(root.theme.fg)
                         .child(format!("#{tag}")),
                 )
-                .child(badge(count.to_string(), root.theme.dim, root.theme.surface_2))
+                .child(badge(
+                    count.to_string(),
+                    root.theme.dim,
+                    root.theme.surface_2,
+                ))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.selected_tag = Some(tag.clone());
                     cx.notify();
@@ -383,26 +396,33 @@ fn render_file_explorer(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> im
                             .items_center()
                             .gap(px(2.0))
                             .child(
-                                icon_button("sel-rename", "edit", false, root.theme).on_click(cx.listener(
-                                    |this, _, window, cx| {
+                                icon_button("sel-rename", "edit", false, root.theme).on_click(
+                                    cx.listener(|this, _, window, cx| {
                                         this.open_rename_selected_modal(
                                             &RenameSelected,
                                             window,
                                             cx,
                                         );
-                                    },
-                                )),
+                                    }),
+                                ),
                             )
-                            .child(                            icon_button("sel-reveal", "external-link", false, root.theme).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.reveal_selected(cx);
-                                }),
-                            ))
-                            .child(icon_button("sel-delete", "trash", false, root.theme).on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.open_delete_selected_modal(&DeleteSelected, window, cx);
-                                }),
-                            )),
+                            .child(
+                                icon_button("sel-reveal", "external-link", false, root.theme)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.reveal_selected(cx);
+                                    })),
+                            )
+                            .child(
+                                icon_button("sel-delete", "trash", false, root.theme).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.open_delete_selected_modal(
+                                            &DeleteSelected,
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                            ),
                     ),
             )
         })
@@ -463,11 +483,7 @@ fn render_tree_row(
         ),
         FileKind::Note => (
             "file-text",
-            if is_active {
-                theme.accent
-            } else {
-                theme.muted
-            },
+            if is_active { theme.accent } else { theme.muted },
         ),
         FileKind::Image => ("image", theme.link),
         FileKind::Other => ("file", theme.dim),

@@ -175,7 +175,9 @@ fn normalize_inside(path: PathBuf) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
-    fn note(path: &str) -> NoteId { NoteId::parse(path).unwrap() }
+    fn note(path: &str) -> NoteId {
+        NoteId::parse(path).unwrap()
+    }
 
     #[test]
     fn reports_orphans_missing_local_attachments_and_unresolved_links() {
@@ -200,7 +202,10 @@ mod tests {
     fn rejects_attachment_paths_that_escape_the_vault() {
         let root = tempfile::tempdir().unwrap();
         let outside = tempfile::NamedTempFile::new().unwrap();
-        let target = format!("../{}", outside.path().file_name().unwrap().to_string_lossy());
+        let target = format!(
+            "../{}",
+            outside.path().file_name().unwrap().to_string_lossy()
+        );
         let source = format!("![escape]({target})");
         let notes = vec![(note("A.md"), source)];
         let links = LinkIndex::build(notes.clone());

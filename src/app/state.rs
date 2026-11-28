@@ -6,11 +6,11 @@ use std::time::{Instant, SystemTime};
 
 use gpui::{Context, Entity, Subscription};
 
-use crate::app::{editor::NoteEditor, NodusRoot};
+use crate::app::{NodusRoot, editor::NoteEditor};
 use crate::developer_workspace::DeveloperWorkspace;
+use crate::history::HistoryStore;
 use crate::history::SnapshotInfo;
 use crate::index::NoteIndex;
-use crate::history::HistoryStore;
 use crate::notes::NoteId;
 use crate::search::SearchHit;
 use crate::workspace::{FileKind, FileNode, Workspace};
@@ -186,8 +186,7 @@ impl NavigationHistory {
     }
 
     pub fn can_forward(&self) -> bool {
-        self.cursor
-            .is_some_and(|idx| idx + 1 < self.entries.len())
+        self.cursor.is_some_and(|idx| idx + 1 < self.entries.len())
     }
 
     pub fn back(&mut self) -> Option<NoteId> {
@@ -327,10 +326,20 @@ pub enum ModalKind {
     CreateWorkspaceName {
         parent: PathBuf,
     },
-    NewNote { parent: PathBuf },
-    NewFolder { parent: PathBuf },
-    RenameEntry { relative: PathBuf, current_name: String },
-    DeleteConfirm { relative: PathBuf, is_folder: bool },
+    NewNote {
+        parent: PathBuf,
+    },
+    NewFolder {
+        parent: PathBuf,
+    },
+    RenameEntry {
+        relative: PathBuf,
+        current_name: String,
+    },
+    DeleteConfirm {
+        relative: PathBuf,
+        is_folder: bool,
+    },
     WorkspaceSwitcher,
     QuickSwitcher,
     SearchPanel,
@@ -339,7 +348,10 @@ pub enum ModalKind {
     QuickCapture,
     VaultHealth,
     ProjectBoard,
-    History { note: NoteId, snapshots: Vec<SnapshotInfo> },
+    History {
+        note: NoteId,
+        snapshots: Vec<SnapshotInfo>,
+    },
     HistoryPreview {
         note: NoteId,
         snapshot: SnapshotInfo,

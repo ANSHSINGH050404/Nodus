@@ -242,12 +242,19 @@ mod tests {
             extension.join("nodus-extension.json"),
             r#"{"id":"starter","name":"Starter","templates":[{"name":"Project","path":"project.md"}]}"#,
         ).unwrap();
-        fs::write(extension.join("project.md"), "---\nstatus: active\n---\n# Project\n").unwrap();
+        fs::write(
+            extension.join("project.md"),
+            "---\nstatus: active\n---\n# Project\n",
+        )
+        .unwrap();
 
         let catalog = load_from(root.path()).unwrap();
         assert_eq!(catalog.templates.len(), 1);
         assert_eq!(catalog.templates[0].name, "Project");
-        assert_eq!(catalog.templates[0].contents, "---\nstatus: active\n---\n# Project\n");
+        assert_eq!(
+            catalog.templates[0].contents,
+            "---\nstatus: active\n---\n# Project\n"
+        );
     }
 
     #[test]

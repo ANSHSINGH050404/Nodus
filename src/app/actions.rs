@@ -2,7 +2,7 @@
 
 use gpui::actions;
 
-    actions!(
+actions!(
     nodus,
     [
         NewNote,

@@ -40,8 +40,8 @@ fn generate_ktmw32_import_lib(manifest_dir: &Path, out_dir: &Path) {
     let def = manifest_dir.join("resources").join("ktmw32.def");
     let library = out_dir.join("libktmw32.a");
 
-    let needs_generate = !library.exists()
-        || std::fs::metadata(&library).map(|m| m.len()).unwrap_or(0) == 0;
+    let needs_generate =
+        !library.exists() || std::fs::metadata(&library).map(|m| m.len()).unwrap_or(0) == 0;
     if needs_generate {
         let Some(lld) = find_rust_lld() else {
             println!(
@@ -106,9 +106,15 @@ fn embed_windows_resources(manifest_dir: &Path, out_dir: &Path) {
 }
 
 fn parse_icon_resources(ico: &[u8], manifest: Vec<u8>) -> Vec<(u16, u16, Vec<u8>)> {
-    assert!(ico.len() >= 6 && ico[0..2] == [0, 0] && ico[2..4] == [1, 0], "invalid ICO header");
+    assert!(
+        ico.len() >= 6 && ico[0..2] == [0, 0] && ico[2..4] == [1, 0],
+        "invalid ICO header"
+    );
     let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
-    assert!(count > 0 && ico.len() >= 6 + count * 16, "invalid ICO directory");
+    assert!(
+        count > 0 && ico.len() >= 6 + count * 16,
+        "invalid ICO directory"
+    );
     let mut resources = vec![(24, 1, manifest)];
     let mut group = Vec::with_capacity(6 + count * 14);
     group.extend_from_slice(&[0, 0, 1, 0]);
@@ -118,7 +124,12 @@ fn parse_icon_resources(ico: &[u8], manifest: Vec<u8>) -> Vec<(u16, u16, Vec<u8>
         let entry = &ico[6 + index * 16..6 + (index + 1) * 16];
         let length = u32::from_le_bytes(entry[8..12].try_into().unwrap()) as usize;
         let offset = u32::from_le_bytes(entry[12..16].try_into().unwrap()) as usize;
-        assert!(offset.checked_add(length).is_some_and(|end| end <= ico.len()), "ICO frame outside file");
+        assert!(
+            offset
+                .checked_add(length)
+                .is_some_and(|end| end <= ico.len()),
+            "ICO frame outside file"
+        );
         group.extend_from_slice(&entry[..12]);
         group.extend_from_slice(&((index + 1) as u16).to_le_bytes());
         images.push((3, (index + 1) as u16, ico[offset..offset + length].to_vec()));
@@ -130,7 +141,11 @@ fn parse_icon_resources(ico: &[u8], manifest: Vec<u8>) -> Vec<(u16, u16, Vec<u8>
 }
 
 /// Build a COFF `.rsrc` section for the manifest, group icon, and icon frames.
-fn build_resources_coff(mut resources: Vec<(u16, u16, Vec<u8>)>, machine: u16, reloc_type: u16) -> Vec<u8> {
+fn build_resources_coff(
+    mut resources: Vec<(u16, u16, Vec<u8>)>,
+    machine: u16,
+    reloc_type: u16,
+) -> Vec<u8> {
     const COFF_HEADER_LEN: usize = 20;
     const SECTION_HEADER_LEN: usize = 40;
     const RELOC_LEN: usize = 10;
@@ -145,7 +160,11 @@ fn build_resources_coff(mut resources: Vec<(u16, u16, Vec<u8>)>, machine: u16, r
     for (i, ty) in types.iter().enumerate() {
         put_u32(&mut tree, root_entries + i * 8, *ty as u32);
         let type_dir = tree.len();
-        put_u32(&mut tree, root_entries + i * 8 + 4, 0x8000_0000 | type_dir as u32);
+        put_u32(
+            &mut tree,
+            root_entries + i * 8 + 4,
+            0x8000_0000 | type_dir as u32,
+        );
         let ids: Vec<_> = resources.iter().filter(|r| r.0 == *ty).collect();
         tree.resize(tree.len() + 16 + ids.len() * 8, 0);
         put_u16(&mut tree, type_dir + 14, ids.len() as u16);
@@ -243,13 +262,18 @@ fn find_lang_dir_data_entry(tree: &[u8], ty: u16, id: u16) -> usize {
     let root_count = u16::from_le_bytes([tree[14], tree[15]]) as usize;
     for index in 0..root_count {
         let entry = 16 + index * 8;
-        if u32::from_le_bytes(tree[entry..entry + 4].try_into().unwrap()) as u16 != ty { continue; }
-        let type_dir = (u32::from_le_bytes(tree[entry + 4..entry + 8].try_into().unwrap()) & 0x7fff_ffff) as usize;
+        if u32::from_le_bytes(tree[entry..entry + 4].try_into().unwrap()) as u16 != ty {
+            continue;
+        }
+        let type_dir = (u32::from_le_bytes(tree[entry + 4..entry + 8].try_into().unwrap())
+            & 0x7fff_ffff) as usize;
         let count = u16::from_le_bytes([tree[type_dir + 14], tree[type_dir + 15]]) as usize;
         for child in 0..count {
             let id_entry = type_dir + 16 + child * 8;
             if u32::from_le_bytes(tree[id_entry..id_entry + 4].try_into().unwrap()) as u16 == id {
-                let lang_dir = (u32::from_le_bytes(tree[id_entry + 4..id_entry + 8].try_into().unwrap()) & 0x7fff_ffff) as usize;
+                let lang_dir =
+                    (u32::from_le_bytes(tree[id_entry + 4..id_entry + 8].try_into().unwrap())
+                        & 0x7fff_ffff) as usize;
                 return lang_dir + 16 + 4;
             }
         }

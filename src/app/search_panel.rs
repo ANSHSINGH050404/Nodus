@@ -3,20 +3,20 @@
 //! Uses the workspace's SearchIndex to find notes matching the query,
 //! ranked by title relevance and body frequency.
 
-use gpui::{
-    AnyElement, Context, Window, div, prelude::*, px,
-};
+use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 
-use crate::app::{
-    assets::icon, components::badge, text_field::TextField, NodusRoot, TextFieldEvent,
-};
 use crate::app::theme;
+use crate::app::{
+    NodusRoot, TextFieldEvent, assets::icon, components::badge, text_field::TextField,
+};
 use crate::search::SearchHit;
 
 /// Render the Search Panel modal content.
 pub fn render_search_panel(root: &NodusRoot) -> AnyElement {
     let query = &root.search_query;
-    let selected = root.search_selected.min(root.search_results.len().saturating_sub(1));
+    let selected = root
+        .search_selected
+        .min(root.search_results.len().saturating_sub(1));
 
     let is_empty = root.search_results.is_empty();
 
@@ -46,17 +46,14 @@ pub fn render_search_panel(root: &NodusRoot) -> AnyElement {
                 .flex_col()
                 .gap(px(2.0))
                 .max_h(px(320.0))
-                .when(
-                    !is_empty,
-                    |el| {
-                        el.children(
-                            root.search_results
-                                .iter()
-                                .enumerate()
-                                .map(|(i, hit)| render_search_row(hit, i, i == selected)),
-                        )
-                    },
-                )
+                .when(!is_empty, |el| {
+                    el.children(
+                        root.search_results
+                            .iter()
+                            .enumerate()
+                            .map(|(i, hit)| render_search_row(hit, i, i == selected)),
+                    )
+                })
                 .when(is_empty, |el| {
                     el.child(
                         div()
@@ -72,23 +69,30 @@ pub fn render_search_panel(root: &NodusRoot) -> AnyElement {
                     )
                 }),
         )
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme::MUTED)
-                .child(format!(
-                    "{} result{} · ↑↓ to navigate · ⏎ to open · Esc to close",
-                    root.search_results.len(),
-                    if root.search_results.len() == 1 { "" } else { "s" }
-                )),
-        )
+        .child(div().text_xs().text_color(theme::MUTED).child(format!(
+            "{} result{} · ↑↓ to navigate · ⏎ to open · Esc to close",
+            root.search_results.len(),
+            if root.search_results.len() == 1 {
+                ""
+            } else {
+                "s"
+            }
+        )))
         .into_any_element()
 }
 
 /// Render a single search result row.
 fn render_search_row(hit: &SearchHit, index: usize, selected: bool) -> AnyElement {
-    let fg = if selected { theme::ACCENT_FG } else { theme::FG };
-    let bg = if selected { theme::ACCENT } else { theme::hsla(0.0, 0.0, 0.0, 0.0) };
+    let fg = if selected {
+        theme::ACCENT_FG
+    } else {
+        theme::FG
+    };
+    let bg = if selected {
+        theme::ACCENT
+    } else {
+        theme::hsla(0.0, 0.0, 0.0, 0.0)
+    };
 
     div()
         .px(px(10.0))
@@ -108,13 +112,13 @@ fn render_search_row(hit: &SearchHit, index: usize, selected: bool) -> AnyElemen
                 .items_center()
                 .gap(px(8.0))
                 .child(icon("file-text", 13.0, fg))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(fg)
-                                .child(hit.title.clone()),
-                        ),
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(fg)
+                        .child(hit.title.clone()),
+                ),
         )
         .when(!hit.snippet.is_empty(), |el| {
             el.child(
@@ -139,7 +143,11 @@ impl NodusRoot {
         cx: &mut Context<Self>,
     ) {
         if self.runtime.is_none() {
-            self.push_toast(crate::app::state::ToastKind::Info, "Open a workspace first", cx);
+            self.push_toast(
+                crate::app::state::ToastKind::Info,
+                "Open a workspace first",
+                cx,
+            );
             return;
         }
 
@@ -149,24 +157,22 @@ impl NodusRoot {
 
         let field = cx.new(|cx| TextField::new("Search notes...", cx));
 
-        let sub = cx.subscribe_in(&field, window, |this, _, event, window, cx| {
-            match event {
-                TextFieldEvent::Changed(value) => {
-                    this.search_query = value.clone();
-                    if let Some(rt) = &this.runtime {
-                        this.search_results = rt.index.search(&value, 50);
-                    } else {
-                        this.search_results.clear();
-                    }
-                    this.search_selected = 0;
-                    cx.notify();
+        let sub = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
+            TextFieldEvent::Changed(value) => {
+                this.search_query = value.clone();
+                if let Some(rt) = &this.runtime {
+                    this.search_results = rt.index.search(&value, 50);
+                } else {
+                    this.search_results.clear();
                 }
-                TextFieldEvent::Submit(_) => {
-                    this.open_selected_search_result(window, cx);
-                }
-                TextFieldEvent::Cancel => {
-                    this.dismiss_modal(window, cx);
-                }
+                this.search_selected = 0;
+                cx.notify();
+            }
+            TextFieldEvent::Submit(_) => {
+                this.open_selected_search_result(window, cx);
+            }
+            TextFieldEvent::Cancel => {
+                this.dismiss_modal(window, cx);
             }
         });
 

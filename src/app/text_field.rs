@@ -69,7 +69,11 @@ impl TextField {
         cx.notify();
     }
 
-    pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
         self.placeholder = placeholder.into();
         cx.notify();
     }
@@ -532,7 +536,10 @@ impl Element for FieldTextElement {
                 Some(fill(
                     Bounds::new(
                         point(bounds.left() + cursor_pos, bounds.top() + px(2.0)),
-                        size(px(1.5), (bounds.bottom() - bounds.top() - px(4.0)).max(px(10.0))),
+                        size(
+                            px(1.5),
+                            (bounds.bottom() - bounds.top() - px(4.0)).max(px(10.0)),
+                        ),
                     ),
                     theme::ACCENT,
                 )),

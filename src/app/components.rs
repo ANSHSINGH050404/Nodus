@@ -2,7 +2,10 @@
 
 use gpui::{AnyElement, Div, Hsla, Stateful, div, prelude::*, px};
 
-use crate::app::{assets::icon, theme::{hsla, Theme}};
+use crate::app::{
+    assets::icon,
+    theme::{Theme, hsla},
+};
 
 pub fn icon_button(id: &'static str, icon_name: &str, active: bool, theme: Theme) -> Stateful<Div> {
     let fg = if active { theme.accent } else { theme.muted };
@@ -88,7 +91,11 @@ pub fn empty_state(
         )
 }
 
-pub fn primary_button(id: impl Into<gpui::ElementId>, label: impl Into<String>, theme: Theme) -> Stateful<Div> {
+pub fn primary_button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<String>,
+    theme: Theme,
+) -> Stateful<Div> {
     div()
         .id(id)
         .px(px(12.0))
@@ -103,7 +110,11 @@ pub fn primary_button(id: impl Into<gpui::ElementId>, label: impl Into<String>, 
         .child(label.into())
 }
 
-pub fn secondary_button(id: impl Into<gpui::ElementId>, label: impl Into<String>, theme: Theme) -> Stateful<Div> {
+pub fn secondary_button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<String>,
+    theme: Theme,
+) -> Stateful<Div> {
     div()
         .id(id)
         .px(px(12.0))

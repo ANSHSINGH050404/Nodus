@@ -17,7 +17,8 @@ pub struct RepositoryPath(String);
 impl RepositoryPath {
     pub fn parse(value: &str) -> Option<Self> {
         let value = value.trim().replace('\\', "/");
-        if value.is_empty() || value.len() > 1_024 || value.starts_with('/') || value.contains('\0') {
+        if value.is_empty() || value.len() > 1_024 || value.starts_with('/') || value.contains('\0')
+        {
             return None;
         }
         if Path::new(&value).is_absolute()
@@ -269,7 +270,10 @@ impl RepositoryState {
     }
 }
 
-fn git_output<const N: usize>(root: &Path, arguments: [&str; N]) -> std::io::Result<std::process::Output> {
+fn git_output<const N: usize>(
+    root: &Path,
+    arguments: [&str; N],
+) -> std::io::Result<std::process::Output> {
     Command::new("git")
         .arg("-C")
         .arg(root)
@@ -297,7 +301,10 @@ fn parse_status_records(raw: &[u8]) -> Vec<RepositoryChange> {
         };
         let kind = change_kind(status);
         changes.push(RepositoryChange { path, kind });
-        position += usize::from(matches!(kind, RepositoryChangeKind::Renamed | RepositoryChangeKind::Copied)) + 1;
+        position += usize::from(matches!(
+            kind,
+            RepositoryChangeKind::Renamed | RepositoryChangeKind::Copied
+        )) + 1;
     }
     changes.sort_by(|left, right| left.path.cmp(&right.path));
     changes
@@ -330,12 +337,18 @@ fn change_kind(status: [u8; 2]) -> RepositoryChangeKind {
 
 /// Read the selected source lines after confirming the resolved file is inside
 /// the repository.
-pub fn read_code_location(repository: &RepositorySnapshot, location: &CodeLocation) -> Result<String> {
+pub fn read_code_location(
+    repository: &RepositorySnapshot,
+    location: &CodeLocation,
+) -> Result<String> {
     let root = fs::canonicalize(&repository.root).context("could not resolve repository root")?;
     let candidate = location.path.to_absolute(&root);
     let source = fs::canonicalize(&candidate)
         .with_context(|| format!("could not find {}", location.path))?;
-    ensure!(source.starts_with(&root), "source path escapes the repository");
+    ensure!(
+        source.starts_with(&root),
+        "source path escapes the repository"
+    );
     ensure!(source.is_file(), "source path is not a file");
     let source_text = fs::read_to_string(&source)
         .with_context(|| format!("could not read {} as UTF-8", location.path))?;
@@ -420,20 +433,27 @@ mod tests {
     #[test]
     fn indexes_code_references_without_touching_regular_wikilinks() {
         let notes = vec![
-            (note("Design.md"), "[[Architecture]]\n[[code:src/lib.rs#L8-L13|entry point]]".into()),
+            (
+                note("Design.md"),
+                "[[Architecture]]\n[[code:src/lib.rs#L8-L13|entry point]]".into(),
+            ),
             (note("Bug.md"), "[[code:src/lib.rs#L40]]".into()),
         ];
         let index = CodeReferenceIndex::build(&notes);
         let references = index.references_for(&RepositoryPath::parse("src/lib.rs").unwrap());
         assert_eq!(references.len(), 2);
         assert_eq!(references[0].note, note("Bug.md"));
-        assert_eq!(references[0].location.lines, CodeLineRange { start: 40, end: 40 });
+        assert_eq!(
+            references[0].location.lines,
+            CodeLineRange { start: 40, end: 40 }
+        );
         assert_eq!(references[1].label.as_deref(), Some("entry point"));
     }
 
     #[test]
     fn parses_git_status_records_and_skips_rename_source_record() {
-        let changes = parse_status_records(b" M src/lib.rs\0?? notes/idea.md\0R  src/new.rs\0src/old.rs\0");
+        let changes =
+            parse_status_records(b" M src/lib.rs\0?? notes/idea.md\0R  src/new.rs\0src/old.rs\0");
         assert_eq!(changes.len(), 3);
         assert_eq!(changes[0].path.as_str(), "notes/idea.md");
         assert_eq!(changes[0].kind, RepositoryChangeKind::Untracked);
@@ -451,7 +471,8 @@ mod tests {
             head: None,
             changes: Vec::new(),
         };
-        let text = read_code_location(&repository, &CodeLocation::parse("main.rs#L2-L3").unwrap()).unwrap();
+        let text = read_code_location(&repository, &CodeLocation::parse("main.rs#L2-L3").unwrap())
+            .unwrap();
         assert_eq!(text, "two\nthree");
     }
 }

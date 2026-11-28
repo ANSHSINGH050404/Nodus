@@ -144,12 +144,19 @@ pub fn build_board(notes: &[(NoteId, String)], view: &ProjectView) -> ProjectBoa
     if let Some(sort_by) = view.sort_by.as_deref() {
         for rows in columns.values_mut() {
             rows.sort_by(|left, right| {
-                let title_order = || left.note.title().to_lowercase().cmp(&right.note.title().to_lowercase());
+                let title_order = || {
+                    left.note
+                        .title()
+                        .to_lowercase()
+                        .cmp(&right.note.title().to_lowercase())
+                };
                 if sort_by == "title" {
                     title_order()
                 } else {
                     match (left.properties.get(sort_by), right.properties.get(sort_by)) {
-                        (Some(left), Some(right)) => compare_values(left, right).then_with(title_order),
+                        (Some(left), Some(right)) => {
+                            compare_values(left, right).then_with(title_order)
+                        }
                         (Some(_), None) => Ordering::Less,
                         (None, Some(_)) => Ordering::Greater,
                         (None, None) => title_order(),
@@ -277,7 +284,9 @@ fn compare_values(left: &PropertyValue, right: &PropertyValue) -> Ordering {
     match (left, right) {
         (PropertyValue::Number(left), PropertyValue::Number(right)) => left.total_cmp(right),
         (PropertyValue::Bool(left), PropertyValue::Bool(right)) => left.cmp(right),
-        _ => display_value(left).to_lowercase().cmp(&display_value(right).to_lowercase()),
+        _ => display_value(left)
+            .to_lowercase()
+            .cmp(&display_value(right).to_lowercase()),
     }
 }
 
@@ -285,33 +294,60 @@ fn compare_values(left: &PropertyValue, right: &PropertyValue) -> Ordering {
 mod tests {
     use super::*;
 
-    fn note(path: &str) -> NoteId { NoteId::parse(path).unwrap() }
+    fn note(path: &str) -> NoteId {
+        NoteId::parse(path).unwrap()
+    }
 
     #[test]
     fn parses_frontmatter_scalars_and_lists_without_touching_markdown() {
-        let source = "---\nstatus: active\npriority: 2\nready: true\ntags: [rust, notes]\n---\n# Body\n";
+        let source =
+            "---\nstatus: active\npriority: 2\nready: true\ntags: [rust, notes]\n---\n# Body\n";
         let properties = parse_properties(source);
         assert_eq!(properties["status"], PropertyValue::Text("active".into()));
         assert_eq!(properties["priority"], PropertyValue::Number(2.0));
         assert_eq!(properties["ready"], PropertyValue::Bool(true));
-        assert_eq!(properties["tags"], PropertyValue::List(vec![PropertyValue::Text("rust".into()), PropertyValue::Text("notes".into())]));
+        assert_eq!(
+            properties["tags"],
+            PropertyValue::List(vec![
+                PropertyValue::Text("rust".into()),
+                PropertyValue::Text("notes".into())
+            ])
+        );
         assert!(parse_properties("# no frontmatter").is_empty());
     }
 
     #[test]
     fn groups_filters_and_sorts_by_property() {
         let notes = vec![
-            (note("Zeta.md"), "---\nstatus: active\npriority: 3\n---\n".into()),
-            (note("Alpha.md"), "---\nstatus: active\npriority: 1\n---\n".into()),
-            (note("Later.md"), "---\nstatus: done\npriority: 2\n---\n".into()),
+            (
+                note("Zeta.md"),
+                "---\nstatus: active\npriority: 3\n---\n".into(),
+            ),
+            (
+                note("Alpha.md"),
+                "---\nstatus: active\npriority: 1\n---\n".into(),
+            ),
+            (
+                note("Later.md"),
+                "---\nstatus: done\npriority: 2\n---\n".into(),
+            ),
         ];
-        let board = build_board(&notes, &ProjectView {
-            group_by: "status".into(),
-            filter: Some(("status".into(), PropertyValue::Text("active".into()))),
-            sort_by: Some("priority".into()),
-        });
+        let board = build_board(
+            &notes,
+            &ProjectView {
+                group_by: "status".into(),
+                filter: Some(("status".into(), PropertyValue::Text("active".into()))),
+                sort_by: Some("priority".into()),
+            },
+        );
         let active = &board.columns["active"];
-        assert_eq!(active.iter().map(|row| row.note.title()).collect::<Vec<_>>(), vec!["Alpha", "Zeta"]);
+        assert_eq!(
+            active
+                .iter()
+                .map(|row| row.note.title())
+                .collect::<Vec<_>>(),
+            vec!["Alpha", "Zeta"]
+        );
         assert!(!board.columns.contains_key("done"));
     }
 }

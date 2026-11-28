@@ -204,9 +204,20 @@ mod tests {
         let history = HistoryStore::for_workspace(workspace.path()).unwrap();
         let note = NoteId::parse("Inbox/Idea.md").unwrap();
 
-        let first = history.capture_before_write(&note, "first version").unwrap().unwrap();
-        assert!(history.capture_before_write(&note, "first version").unwrap().is_none());
-        let second = history.capture_before_write(&note, "second version").unwrap().unwrap();
+        let first = history
+            .capture_before_write(&note, "first version")
+            .unwrap()
+            .unwrap();
+        assert!(
+            history
+                .capture_before_write(&note, "first version")
+                .unwrap()
+                .is_none()
+        );
+        let second = history
+            .capture_before_write(&note, "second version")
+            .unwrap()
+            .unwrap();
 
         let versions = history.list(&note).unwrap();
         assert_eq!(versions.len(), 2);
