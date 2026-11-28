@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
-use gpui::{Context, Entity};
+use gpui::{Context, Entity, Subscription};
 
 use crate::app::{editor::NoteEditor, NodusRoot};
 use crate::index::NoteIndex;
@@ -78,6 +78,7 @@ pub struct ConflictState {
 pub struct NoteTab {
     pub note: NoteId,
     pub editor: Option<Entity<NoteEditor>>,
+    pub editor_subscription: Option<Subscription>,
     pub disk_mtime: Option<SystemTime>,
     pub reading: bool,
     pub conflict: Option<ConflictState>,

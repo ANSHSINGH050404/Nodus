@@ -18,15 +18,16 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, MouseButton, MouseMoveEvent,
-    MouseUpEvent, PathPromptOptions, Render, SharedString, Subscription, Window, WindowBounds,
-    PathBuilder, WindowOptions, bounds, canvas, div, img, point, prelude::*, px, size,
+    AnyElement, App, Context, Entity, FileDropEvent, FocusHandle, Focusable, MouseButton,
+    MouseMoveEvent, MouseUpEvent, PathPromptOptions, Render, SharedString, Subscription, Window,
+    WindowBounds, PathBuilder, WindowOptions, bounds, canvas, div, img, point, prelude::*, px,
+    size,
 };
 
 use crate::app::actions::*;
 use crate::app::assets::{NodusAssets, icon};
 use crate::app::components::{empty_state, icon_button, primary_button, secondary_button};
-use crate::app::editor::NoteEditor;
+use crate::app::editor::{EditorEvent, NoteEditor};
 use crate::app::quick_switcher::render_quick_switcher;
 use crate::app::search_panel::render_search_panel;
 use crate::app::sidebar::render_sidebar;
@@ -85,7 +86,10 @@ pub struct NodusRoot {
     pub search_selected: usize,
     pub toasts: Vec<Toast>,
     pub next_toast_id: u64,
+    pub autosave_pending: HashSet<NoteId>,
     pub focus_handle: FocusHandle,
+    pub drop_active: bool,
+    pub drop_paths: Vec<PathBuf>,
 }
 
 impl Focusable for NodusRoot {
@@ -150,7 +154,10 @@ impl NodusRoot {
             search_selected: 0,
             toasts: Vec::new(),
             next_toast_id: 1,
+            autosave_pending: HashSet::new(),
             focus_handle: cx.focus_handle(),
+            drop_active: false,
+            drop_paths: Vec::new(),
         };
 
         window.set_window_title("Nodus");
@@ -567,9 +574,16 @@ impl NodusRoot {
             Ok(text) => {
                 let mtime = modified_time(&abs);
                 let editor = cx.new(|cx| NoteEditor::new(text, cx));
-                let mut note_tab = NoteTab {
+                let edited_note = note.clone();
+                let editor_subscription = cx.subscribe(&editor, move |this, _, event: &EditorEvent, cx| {
+                    if matches!(event, EditorEvent::Edited) {
+                        this.schedule_autosave(edited_note.clone(), cx);
+                    }
+                });
+                let note_tab = NoteTab {
                     note: note.clone(),
                     editor: Some(editor),
+                    editor_subscription: Some(editor_subscription),
                     disk_mtime: mtime,
                     reading: default_reading,
                     conflict: None,
@@ -1216,6 +1230,184 @@ impl NodusRoot {
         "Dark"
     }
 
+    /// Handle file drop events from the OS (drag and drop files onto the window).
+    pub fn handle_file_drop(
+        &mut self,
+        event: &FileDropEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            FileDropEvent::Entered { paths, .. } => {
+                self.drop_active = true;
+                self.drop_paths = paths.paths().to_vec();
+                cx.notify();
+            }
+            FileDropEvent::Pending { .. } => {
+                self.drop_active = true;
+                cx.notify();
+            }
+            FileDropEvent::Submit { .. } => {
+                let paths = std::mem::take(&mut self.drop_paths);
+                self.drop_active = false;
+                cx.notify();
+                if !paths.is_empty() {
+                    self.import_dropped_files(paths, window, cx);
+                }
+            }
+            FileDropEvent::Exited => {
+                self.drop_active = false;
+                self.drop_paths.clear();
+                cx.notify();
+            }
+        }
+    }
+
+    /// Import dropped files as notes in the current workspace.
+    fn import_dropped_files(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(runtime) = &self.runtime else {
+            self.push_toast(
+                ToastKind::Info,
+                "Open a workspace first before dropping files",
+                cx,
+            );
+            return;
+        };
+
+        let root = runtime.workspace.root().to_path_buf();
+        let mut imported = 0;
+        let mut failed = 0;
+
+        for path in paths {
+            let is_markdown = matches!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("md" | "markdown" | "mdown" | "mkd")
+            );
+            if !is_markdown {
+                failed += 1;
+                continue;
+            }
+
+            let Ok(relative) = path.strip_prefix(&root) else {
+                failed += 1;
+                continue;
+            };
+
+            let note_id = match NoteId::parse(relative.to_string_lossy().as_ref()) {
+                Some(id) => id,
+                None => {
+                    failed += 1;
+                    continue;
+                }
+            };
+
+            // Read the file contents and create the note.
+            let contents = match std::fs::read_to_string(&path) {
+                Ok(c) => c,
+                Err(_) => {
+                    failed += 1;
+                    continue;
+                }
+            };
+
+            if let Err(_) = create_note_with_contents(
+                &root,
+                relative.parent().unwrap_or(Path::new("")),
+                relative.file_name().unwrap().to_string_lossy().as_ref(),
+                &contents,
+            ) {
+                failed += 1;
+                continue;
+            }
+
+            imported += 1;
+        }
+
+        self.refresh_workspace_sync(cx);
+
+        if imported > 0 {
+            self.push_toast(
+                ToastKind::Success,
+                format!("Imported {imported} note{}", if imported == 1 { "" } else { "s" }),
+                cx,
+            );
+        }
+        if failed > 0 {
+            self.push_toast(
+                ToastKind::Error,
+                format!("Failed to import {failed} file{}", if failed == 1 { "" } else { "s" }),
+                cx,
+            );
+        }
+
+        let _ = window;
+    }
+
+    /// Render a semi-transparent overlay shown while files are being dragged over the window.
+    fn render_drop_overlay(&self, _cx: &mut Context<Self>) -> impl IntoElement {
+        let hint = if self.drop_paths.is_empty() {
+            "Drop files here".to_string()
+        } else {
+            let md_count = self
+                .drop_paths
+                .iter()
+                .filter(|p| {
+                    matches!(
+                        p.extension().and_then(|e| e.to_str()),
+                        Some("md" | "markdown" | "mdown" | "mkd")
+                    )
+                })
+                .count();
+            format!("Drop {} note{} to import", md_count, if md_count == 1 { "" } else { "s" })
+        };
+
+        div()
+            .size_full()
+            .bg(self.theme.backdrop)
+            .flex()
+            .items_center()
+            .justify_center()
+            .absolute()
+            .inset_0()
+            .child(
+                div()
+                    .bg(self.theme.surface)
+                    .border_1()
+                    .border_color(self.theme.border_strong)
+                    .rounded(px(12.0))
+                    .p(px(24.0))
+                    .text_center()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(self.theme.fg)
+                            .child(hint),
+                    )
+                    .when(!self.drop_paths.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .mt(px(8.0))
+                                .text_sm()
+                                .text_color(self.theme.muted)
+                                .child(
+                                    self.drop_paths
+                                        .iter()
+                                        .map(|p| p.file_name().unwrap_or_default().to_string_lossy().to_string())
+                                        .collect::<Vec<_>>()
+                                        .join(", "),
+                                ),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
     pub fn toggle_reading(&mut self, _: &ToggleReading, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.active_tab_item_mut()
             && let Some(note_tab) = tab.note_mut()
@@ -1375,6 +1567,7 @@ impl Render for NodusRoot {
             .on_action(cx.listener(Self::toggle_graph))
             .on_action(cx.listener(Self::set_theme))
             .on_action(cx.listener(Self::toggle_reading))
+            .on_action(cx.listener(Self::save_active_note))
             .on_action(cx.listener(Self::show_shortcuts))
             .on_action(cx.listener(Self::dismiss_overlay_action))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
@@ -1392,6 +1585,7 @@ impl Render for NodusRoot {
                     }
                 }),
             )
+            .on_drop(cx.listener(Self::handle_file_drop))
             .relative()
             .flex()
             .flex_col()
@@ -1409,6 +1603,7 @@ impl Render for NodusRoot {
                 el.child(self.render_modal(modal, cx))
             })
             .when(!self.toasts.is_empty(), |el| el.child(self.render_toasts()))
+            .when(self.drop_active, |el| el.child(self.render_drop_overlay(cx)))
     }
 }
 
