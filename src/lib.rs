@@ -1,5 +1,6 @@
 pub mod app;
 pub mod backlinks;
+pub mod developer_workspace;
 pub mod extensions;
 pub mod graph;
 pub mod history;

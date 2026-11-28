@@ -7,6 +7,7 @@ use std::time::{Instant, SystemTime};
 use gpui::{Context, Entity, Subscription};
 
 use crate::app::{editor::NoteEditor, NodusRoot};
+use crate::developer_workspace::DeveloperWorkspace;
 use crate::history::SnapshotInfo;
 use crate::index::NoteIndex;
 use crate::history::HistoryStore;
@@ -43,6 +44,7 @@ pub enum WorkspaceSetup {
 pub struct WorkspaceRuntime {
     pub workspace: Workspace,
     pub index: NoteIndex,
+    pub developer: DeveloperWorkspace,
     pub history: HistoryStore,
     pub unreadable: Vec<(NoteId, String)>,
 }
@@ -350,6 +352,8 @@ pub enum ModalKind {
         local_text: String,
     },
     TemplatePicker,
+    DeveloperWorkspace,
+    CodeCapture,
 }
 
 #[cfg(test)]

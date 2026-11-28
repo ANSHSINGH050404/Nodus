@@ -40,6 +40,7 @@ use crate::app::state::{
 use crate::app::text_field::{TextField, TextFieldEvent};
 use crate::app::theme::Theme;
 use crate::extensions::{LoadedTemplate, TemplateCatalog};
+use crate::developer_workspace::{CodeLocation, DeveloperWorkspace, RepositoryState, read_code_location};
 use crate::graph::{Graph, layout as graph_layout};
 use crate::history::SnapshotInfo;
 use crate::index::NoteIndex;
@@ -261,11 +262,13 @@ impl NodusRoot {
                         Workspace::open(&path)?
                     };
                     let (notes, unreadable) = workspace.read_all_notes();
+                    let developer = DeveloperWorkspace::build(workspace.root(), &notes);
                     let index = NoteIndex::build(notes);
                     let history = crate::history::HistoryStore::for_workspace(workspace.root())?;
                     Ok::<WorkspaceRuntime, anyhow::Error>(WorkspaceRuntime {
                         workspace,
                         index,
+                        developer,
                         history,
                         unreadable,
                     })
@@ -370,10 +373,12 @@ impl NodusRoot {
                         })?;
                         let workspace = workspace.refresh()?;
                         let (notes, unreadable) = workspace.read_all_notes();
+                        let developer = DeveloperWorkspace::build(workspace.root(), &notes);
                         let history = crate::history::HistoryStore::for_workspace(workspace.root())?;
                         Ok(Some((
                             WorkspaceRuntime {
                                 index: NoteIndex::build(notes),
+                                developer,
                                 workspace,
                                 history,
                                 unreadable,
@@ -434,9 +439,11 @@ impl NodusRoot {
                     let result = cx.background_executor().spawn(async move {
                         let workspace = Workspace::open(&path)?;
                         let (notes, unreadable) = workspace.read_all_notes();
+                        let developer = DeveloperWorkspace::build(workspace.root(), &notes);
                         let history = crate::history::HistoryStore::for_workspace(workspace.root())?;
                         Ok::<WorkspaceRuntime, anyhow::Error>(WorkspaceRuntime {
                             index: NoteIndex::build(notes),
+                            developer,
                             workspace,
                             history,
                             unreadable,
@@ -860,6 +867,10 @@ impl NodusRoot {
         let Some(modal) = self.modal.clone() else {
             return;
         };
+        if matches!(modal, ModalKind::CodeCapture) {
+            self.capture_code_range(value.trim(), window, cx);
+            return;
+        }
         if matches!(modal, ModalKind::QuickCapture) {
             let body = value.trim();
             if body.is_empty() {
@@ -876,6 +887,7 @@ impl NodusRoot {
             match result {
                 Ok(note) => {
                     runtime.index.add(note.clone(), &contents);
+                    runtime.developer.update_note(note.clone(), &contents);
                     if let Ok(workspace) = runtime.workspace.refresh() { runtime.workspace = workspace; }
                     self.dismiss_modal(window, cx);
                     self.open_note(note, true, window, cx);
@@ -933,6 +945,7 @@ impl NodusRoot {
                             }
                         }
                         runtime.index.add(note_id.clone(), "");
+                        runtime.developer.update_note(note_id.clone(), "");
                         self.dismiss_modal(window, cx);
                         self.open_note(note_id, true, window, cx);
                         self.push_toast(ToastKind::Success, "Note created", cx);
@@ -1043,6 +1056,7 @@ impl NodusRoot {
             Ok(ws) => {
                 let (notes, unreadable) = ws.read_all_notes();
                 let note_text: HashMap<NoteId, String> = notes.iter().cloned().collect();
+                runtime.developer.rebuild_references(&notes);
                 runtime.index = NoteIndex::build(notes);
                 runtime.unreadable = unreadable;
                 runtime.workspace = ws;
@@ -1237,6 +1251,7 @@ impl NodusRoot {
         }
         if let Some(runtime) = &mut self.runtime {
             runtime.index.update(note.clone(), &text);
+            runtime.developer.update_note(note.clone(), &text);
         }
         if let Some(TabItem::Note(tab)) = self.open_tabs.iter_mut().find(|tab| matches!(tab, TabItem::Note(nt) if &nt.note == note)) {
             tab.disk_mtime = modified_time(&path);
@@ -1296,6 +1311,7 @@ impl NodusRoot {
 
         if let Some(runtime) = &mut self.runtime {
             runtime.index.update(note.clone(), &resulting_text);
+            runtime.developer.update_note(note.clone(), &resulting_text);
         }
         if let Some(TabItem::Note(tab)) = self.open_tabs.iter_mut().find(|tab| matches!(tab, TabItem::Note(open) if open.note == note)) {
             if let Some(editor) = &tab.editor {
@@ -1756,6 +1772,105 @@ impl NodusRoot {
         self.open_text_modal(ModalKind::QuickCapture, "Capture a thought or link...", "", false, window, cx);
     }
 
+    pub fn open_developer_workspace(
+        &mut self,
+        _: &OpenDeveloperWorkspace,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.runtime.as_ref().map(|runtime| runtime.workspace.root().to_path_buf()) else {
+            self.push_toast(ToastKind::Info, "Open a workspace first", cx);
+            return;
+        };
+        let expected_root = root.clone();
+        self.modal = Some(ModalKind::DeveloperWorkspace);
+        cx.notify();
+        cx.spawn(async move |weak, cx| {
+            let repository = cx
+                .background_executor()
+                .spawn(async move { RepositoryState::inspect(&root) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Some(runtime) = &mut this.runtime
+                    && runtime.workspace.root() == expected_root
+                {
+                    runtime.developer.repository = repository;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_code_capture(
+        &mut self,
+        _: &CaptureCodeRange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(runtime) = &self.runtime else {
+            self.push_toast(ToastKind::Info, "Open a Git workspace before capturing code", cx);
+            return;
+        };
+        if !matches!(runtime.developer.repository, RepositoryState::Ready(_)) {
+            self.push_toast(ToastKind::Info, "Developer Workspace needs a Git repository", cx);
+            return;
+        }
+        self.open_text_modal(
+            ModalKind::CodeCapture,
+            "src/module.rs#L12-L28",
+            "",
+            false,
+            window,
+            cx,
+        );
+    }
+
+    fn capture_code_range(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(location) = CodeLocation::parse(value) else {
+            self.push_toast(ToastKind::Error, "Use a repository path such as src/main.rs#L12-L28", cx);
+            return;
+        };
+        let Some((root, repository)) = self.runtime.as_ref().and_then(|runtime| match &runtime.developer.repository {
+            RepositoryState::Ready(repository) => Some((runtime.workspace.root().to_path_buf(), repository.clone())),
+            _ => None,
+        }) else {
+            self.push_toast(ToastKind::Error, "Developer Workspace needs a Git repository", cx);
+            return;
+        };
+        let snippet = match read_code_location(&repository, &location) {
+            Ok(snippet) => snippet,
+            Err(error) => {
+                self.push_toast(ToastKind::Error, format!("Could not capture code: {error}"), cx);
+                return;
+            }
+        };
+        let folder = root.join("Code Captures");
+        let language = code_fence_language(location.path.as_str());
+        let contents = format!(
+            "# Code capture\n\n{}\n\n```{language}\n{snippet}\n```\n",
+            location.wikilink(),
+        );
+        let result = std::fs::create_dir_all(&folder)
+            .map_err(anyhow::Error::from)
+            .and_then(|_| create_note_with_contents(&root, Path::new("Code Captures"), "Code Capture", &contents));
+        match result {
+            Ok(note) => {
+                if let Some(runtime) = &mut self.runtime {
+                    runtime.index.add(note.clone(), &contents);
+                    runtime.developer.update_note(note.clone(), &contents);
+                    if let Ok(workspace) = runtime.workspace.refresh() {
+                        runtime.workspace = workspace;
+                    }
+                }
+                self.dismiss_modal(window, cx);
+                self.open_note(note, true, window, cx);
+                self.push_toast(ToastKind::Success, format!("Captured {location}"), cx);
+            }
+            Err(error) => self.push_toast(ToastKind::Error, format!("Could not create code capture: {error}"), cx),
+        }
+    }
+
     pub fn open_vault_health(&mut self, _: &OpenVaultHealth, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(runtime) = &self.runtime else { return; };
         let workspace = runtime.workspace.clone();
@@ -1867,6 +1982,7 @@ impl NodusRoot {
         }
         if let Some(runtime) = &mut self.runtime {
             runtime.index.update(note.clone(), &contents);
+            runtime.developer.update_note(note.clone(), &contents);
         }
         if let Some(TabItem::Note(tab)) = self.open_tabs.iter_mut().find(|tab| matches!(tab, TabItem::Note(open) if open.note == note)) {
             if let Some(editor) = &tab.editor {
@@ -1895,6 +2011,7 @@ impl NodusRoot {
         match create_note_with_contents(&root, &parent, &template.name, &template.contents) {
             Ok(note) => {
                 runtime.index.add(note.clone(), &template.contents);
+                runtime.developer.update_note(note.clone(), &template.contents);
                 if let Ok(workspace) = runtime.workspace.refresh() { runtime.workspace = workspace; }
                 self.dismiss_modal(window, cx);
                 self.open_note(note, true, window, cx);
@@ -2011,6 +2128,8 @@ impl Render for NodusRoot {
             .on_action(cx.listener(Self::open_project_board))
             .on_action(cx.listener(Self::open_note_history))
             .on_action(cx.listener(Self::open_template_picker))
+            .on_action(cx.listener(Self::open_developer_workspace))
+            .on_action(cx.listener(Self::open_code_capture))
             .on_action(cx.listener(Self::open_daily_note))
             .on_action(cx.listener(Self::show_command_palette))
             .on_action(cx.listener(Self::split_vertical_action))
@@ -2878,6 +2997,13 @@ impl NodusRoot {
                 self.render_history_preview(note, snapshot, contents, expected_current, cx)
             }
             ModalKind::TemplatePicker => self.render_template_picker(cx),
+            ModalKind::DeveloperWorkspace => self.render_developer_workspace(cx),
+            ModalKind::CodeCapture => self.render_prompt_dialog(
+                "Capture Code Range",
+                "Read a repository source range into a note under Code Captures.".into(),
+                "Capture",
+                cx,
+            ),
             ModalKind::ExternalConflict { note, disk_text, local_text } => {
                 self.render_external_conflict(note, disk_text, local_text, cx)
             }
@@ -3080,6 +3206,142 @@ impl NodusRoot {
         panel.into_any_element()
     }
 
+    fn render_developer_workspace(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(runtime) = &self.runtime else {
+            return self.render_info_panel("Developer Workspace", "Open a workspace first.", cx);
+        };
+        let RepositoryState::Ready(repository) = &runtime.developer.repository else {
+            let message = match &runtime.developer.repository {
+                RepositoryState::NotRepository => "This workspace is not inside a Git repository.",
+                RepositoryState::Unavailable => "Git is unavailable or the repository could not be read.",
+                RepositoryState::Ready(_) => unreachable!(),
+            };
+            return self.render_info_panel("Developer Workspace", message, cx);
+        };
+        let revision = repository.head.as_deref().unwrap_or("No commits yet");
+        let mut panel = self.panel_shell(
+            "Developer Workspace",
+            format!("{} · {revision}", repository.branch),
+            cx,
+        );
+        panel = panel.child(
+            primary_button("developer-capture", "Capture Code Range", self.theme).on_click(
+                cx.listener(|this, _, window, cx| {
+                    this.open_code_capture(&CaptureCodeRange, window, cx);
+                }),
+            ),
+        );
+        if repository.changes.is_empty() {
+            panel = panel.child(
+                div()
+                    .py(px(6.0))
+                    .text_sm()
+                    .text_color(self.theme.muted)
+                    .child("Working tree is clean."),
+            );
+        } else {
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(self.theme.fg)
+                    .child(format!("Changed files · {}", repository.changes.len())),
+            );
+            for (index, change) in repository.changes.iter().enumerate() {
+                let notes = runtime.developer.referenced_notes_for(&change.path);
+                let mut change_view = div()
+                    .id(gpui::ElementId::named_usize("developer-change", index))
+                    .p(px(8.0))
+                    .rounded(px(6.0))
+                    .bg(self.theme.surface_2)
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(self.theme.fg)
+                            .child(format!("{} · {}", change.kind.label(), change.path)),
+                    );
+                if notes.is_empty() {
+                    change_view = change_view.child(
+                        div()
+                            .text_xs()
+                            .text_color(self.theme.muted)
+                            .child("No notes link to this file."),
+                    );
+                } else {
+                    for (note_index, note) in notes.into_iter().enumerate() {
+                        change_view = change_view.child(
+                            secondary_button(
+                                gpui::ElementId::named_usize(
+                                    format!("developer-change-note-{index}"),
+                                    note_index,
+                                ),
+                                format!("Open {}", note.title()),
+                                self.theme,
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.dismiss_modal(window, cx);
+                                this.open_note(note.clone(), true, window, cx);
+                            })),
+                        );
+                    }
+                }
+                panel = panel.child(change_view);
+            }
+        }
+
+        let referenced_paths: Vec<_> = runtime.developer.referenced_paths().cloned().collect();
+        panel = panel.child(
+            div()
+                .mt(px(6.0))
+                .text_sm()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(self.theme.fg)
+                .child("Linked source files"),
+        );
+        if referenced_paths.is_empty() {
+            panel = panel.child(
+                div()
+                    .text_xs()
+                    .text_color(self.theme.muted)
+                    .child("Add [[code:src/module.rs#L12-L28]] to connect a note to source."),
+            );
+        } else {
+            for (index, path) in referenced_paths.into_iter().enumerate() {
+                let notes = runtime.developer.referenced_notes_for(&path);
+                let mut source_view = div()
+                    .id(gpui::ElementId::named_usize("developer-source", index))
+                    .p(px(8.0))
+                    .rounded(px(6.0))
+                    .bg(self.theme.surface_2)
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .child(div().text_sm().text_color(self.theme.fg).child(path.to_string()));
+                for (note_index, note) in notes.into_iter().enumerate() {
+                    source_view = source_view.child(
+                        secondary_button(
+                            gpui::ElementId::named_usize(
+                                format!("developer-source-note-{index}"),
+                                note_index,
+                            ),
+                            format!("Open {}", note.title()),
+                            self.theme,
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.dismiss_modal(window, cx);
+                            this.open_note(note.clone(), true, window, cx);
+                        })),
+                    );
+                }
+                panel = panel.child(source_view);
+            }
+        }
+        panel.into_any_element()
+    }
+
     fn render_info_panel(&self, title: &'static str, message: &'static str, cx: &mut Context<Self>) -> AnyElement {
         self.panel_shell(title, message.into(), cx).into_any_element()
     }
@@ -3103,6 +3365,8 @@ impl NodusRoot {
             .child(secondary_button("command-capture", "Quick Capture", self.theme).on_click(cx.listener(|this,_,window,cx| { this.open_quick_capture(&QuickCapture,window,cx); })))
             .child(secondary_button("command-history", "Version History", self.theme).on_click(cx.listener(|this,_,window,cx| { this.open_note_history(&OpenHistory,window,cx); })))
             .child(secondary_button("command-template", "Create from Template", self.theme).on_click(cx.listener(|this,_,window,cx| { this.open_template_picker(&OpenTemplatePicker,window,cx); })))
+            .child(secondary_button("command-developer-workspace", "Open Developer Workspace", self.theme).on_click(cx.listener(|this,_,window,cx| { this.open_developer_workspace(&OpenDeveloperWorkspace,window,cx); })))
+            .child(secondary_button("command-capture-code", "Capture Code Range", self.theme).on_click(cx.listener(|this,_,window,cx| { this.open_code_capture(&CaptureCodeRange,window,cx); })))
             .child(secondary_button("command-save", "Save Note", self.theme).on_click(cx.listener(|this,_,window,cx| { this.save_active_note(&Save,window,cx); })))
             .child(secondary_button("command-sync", if self.syncing { "Syncing…" } else { "Sync Git Vault" }, self.theme).on_click(cx.listener(|this,_,window,cx| { this.sync_vault(&SyncVault,window,cx); })))
             .child(secondary_button("command-graph", "Toggle graph view", self.theme).on_click(cx.listener(|this,_,window,cx| { this.modal=None; this.toggle_graph(&ToggleGraph,window,cx); })))
@@ -3448,6 +3712,29 @@ fn local_date_string() -> String {
     let month = mp + if mp < 10 { 3 } else { -9 };
     year += i64::from(month <= 2);
     format!("{year:04}-{month:02}-{day:02}")
+}
+
+fn code_fence_language(path: &str) -> &'static str {
+    match path.rsplit('.').next().unwrap_or_default().to_ascii_lowercase().as_str() {
+        "rs" => "rust",
+        "ts" | "tsx" => "typescript",
+        "js" | "jsx" => "javascript",
+        "py" => "python",
+        "go" => "go",
+        "java" => "java",
+        "kt" | "kts" => "kotlin",
+        "c" | "h" => "c",
+        "cc" | "cpp" | "cxx" | "hpp" => "cpp",
+        "cs" => "csharp",
+        "json" => "json",
+        "toml" => "toml",
+        "yaml" | "yml" => "yaml",
+        "sh" | "bash" | "zsh" => "bash",
+        "html" => "html",
+        "css" => "css",
+        "sql" => "sql",
+        _ => "text",
+    }
 }
 
 fn render_markdown_preview(note: &NoteId, markdown: &str, root: &Path) -> impl IntoElement {

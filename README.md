@@ -34,10 +34,11 @@ and global link graph, quick switching, daily notes, image previews for
 Markdown embeds, multiple color themes, split panes, and a command palette.
 It also includes local recovery history, vault health checks, a frontmatter
 project board, quick capture, Git remote sync, and Markdown template
-extensions. Attachments remain ordinary files in the workspace and can be
-opened from the file explorer. Nodus does not provide a hosted sync service, a
-native mobile app, or an executable plugin runtime. Mobile Git clients can
-commit vault changes for desktop sync.
+extensions. Developer Workspace connects Markdown notes to local Git source
+files. Attachments remain ordinary files in the workspace and can be opened
+from the file explorer. Nodus does not provide a hosted sync service, a native
+mobile app, or an executable plugin runtime. Mobile Git clients can commit
+vault changes for desktop sync.
 
 ## Capture, recovery, and project views
 
@@ -55,6 +56,23 @@ commit vault changes for desktop sync.
 - The Project Board groups notes by the `status` frontmatter property. It reads
   a safe subset of top-level scalar and list properties and does not modify
   Markdown files.
+
+### Developer Workspace
+
+Choose **Open Developer Workspace** in the command palette to see the current
+Git branch, revision, changed files, and the notes that mention each source
+file. Link a note to a repository line range with this syntax:
+
+```markdown
+[[code:src/app/mod.rs#L12-L28]]
+```
+
+Code references are separate from WikiLinks, so they do not appear as missing
+notes in Vault Health. Choose **Capture Code Range**, enter a repository path
+and one-based line range such as `src/app/mod.rs#L12-L28`, and Nodus creates a
+Markdown note under `Code Captures` with the reference and local source text.
+The feature reads Git and source files only. It does not commit, stage, edit,
+or run repository code.
 
 ### Markdown template extensions
 

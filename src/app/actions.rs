@@ -19,6 +19,8 @@ use gpui::actions;
         OpenVaultHealth,
         OpenProjectBoard,
         OpenTemplatePicker,
+        OpenDeveloperWorkspace,
+        CaptureCodeRange,
         ToggleReading,
         ToggleSidebar,
         ToggleBacklinks,

@@ -5,3 +5,6 @@ build/
 coverage/
 *.log
 .env*
+
+.vercel
+.env*
