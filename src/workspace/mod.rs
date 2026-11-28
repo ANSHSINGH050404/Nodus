@@ -178,6 +178,7 @@ impl Workspace {
 
     /// Read every note for indexing. Unreadable notes are reported instead of
     /// aborting the scan.
+    #[allow(clippy::type_complexity)]
     pub fn read_all_notes(&self) -> (Vec<(NoteId, String)>, Vec<(NoteId, String)>) {
         let mut loaded = Vec::with_capacity(self.notes.len());
         let mut failed = Vec::new();
