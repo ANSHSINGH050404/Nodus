@@ -7,7 +7,9 @@ use std::time::{Instant, SystemTime};
 use gpui::{Context, Entity, Subscription};
 
 use crate::app::{editor::NoteEditor, NodusRoot};
+use crate::history::SnapshotInfo;
 use crate::index::NoteIndex;
+use crate::history::HistoryStore;
 use crate::notes::NoteId;
 use crate::search::SearchHit;
 use crate::workspace::{FileKind, FileNode, Workspace};
@@ -41,6 +43,7 @@ pub enum WorkspaceSetup {
 pub struct WorkspaceRuntime {
     pub workspace: Workspace,
     pub index: NoteIndex,
+    pub history: HistoryStore,
     pub unreadable: Vec<(NoteId, String)>,
 }
 
@@ -72,7 +75,6 @@ impl TabKey {
 #[derive(Clone, Debug)]
 pub struct ConflictState {
     pub disk_text: String,
-    pub disk_mtime: Option<SystemTime>,
 }
 
 pub struct NoteTab {
@@ -332,6 +334,22 @@ pub enum ModalKind {
     SearchPanel,
     CommandPalette,
     ShortcutsHelp,
+    QuickCapture,
+    VaultHealth,
+    ProjectBoard,
+    History { note: NoteId, snapshots: Vec<SnapshotInfo> },
+    HistoryPreview {
+        note: NoteId,
+        snapshot: SnapshotInfo,
+        contents: String,
+        expected_current: String,
+    },
+    ExternalConflict {
+        note: NoteId,
+        disk_text: String,
+        local_text: String,
+    },
+    TemplatePicker,
 }
 
 #[cfg(test)]

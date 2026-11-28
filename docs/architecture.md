@@ -48,6 +48,29 @@ src/
   positions up to 220 visible notes, and a GPUI canvas draws the link lines.
 - Search and tags are derived from the same workspace scan as backlinks; note
   saves replace the affected index entries.
+- Edited notes autosave after a short pause through one guarded write path.
+  Before atomically replacing a changed Markdown file, Nodus stores its
+  previous contents in the OS local-data directory and then updates the index.
+- Vault Health and project views are read-only projections over Markdown and
+  the link index. The frontmatter reader accepts a small scalar and list
+  subset and leaves source files untouched.
+- Data-only Markdown templates load from the OS config directory. Nodus does
+  not execute extension code.
+
+## Recovery and external sync
+
+- Recovery snapshots live under `Nodus/history/` in the OS local-data
+  directory, outside the workspace. Restore checks that the note still matches
+  the preview, snapshots the replaced text, and writes the selected version
+  atomically.
+- Template manifests live under `Nodus/extensions/` in the OS config
+  directory. Their paths must resolve to Markdown files inside the extension
+  folder.
+- Quick Capture creates Markdown files under the workspace's `Inbox/` folder.
+  Git Vault Sync runs `git pull --rebase` and `git push` for a Git-backed
+  workspace using the user's existing Git credentials. It requires a clean,
+  committed worktree and does not stage or commit user files. External changes
+  reload clean editor tabs and prompt before replacing dirty text.
 
 ## Platform notes
 
@@ -65,5 +88,6 @@ src/
 
 ## Non-goals for v1
 
-Live-preview/WYSIWYG editing, plugins, sync, mobile, and a persistent database
-index. See `docs/adr/` for the decisions behind those boundaries.
+Live-preview/WYSIWYG editing, executable plugins, hosted sync, a native mobile
+app, and a persistent database index. See `docs/adr/` for the decisions behind
+those boundaries.
