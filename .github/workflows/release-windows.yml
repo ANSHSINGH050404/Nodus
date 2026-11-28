@@ -7,10 +7,21 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   release:
     runs-on: windows-2025
+    env:
+      # SignPath is used when SIGNPATH_API_TOKEN is configured.
+      SIGNPATH_CONFIGURED: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+      # A PFX certificate remains supported as a fallback.
+      PFX_SIGNING_CONFIGURED: ${{ secrets.NODUS_SIGNING_PFX_BASE64 != '' && secrets.NODUS_SIGNING_PFX_PASSWORD != '' }}
+      # Override these repository variables after SignPath onboarding.
+      SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG || 'nodus' }}
+      SIGNPATH_SIGNING_POLICY_SLUG: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+      SIGNPATH_APP_CONFIG_SLUG: ${{ vars.SIGNPATH_APP_CONFIG_SLUG || 'application' }}
+      SIGNPATH_INSTALLER_CONFIG_SLUG: ${{ vars.SIGNPATH_INSTALLER_CONFIG_SLUG || 'installer' }}
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -44,14 +55,46 @@ jobs:
       - name: Build release binary
         run: cargo build --locked --release --target x86_64-pc-windows-msvc
 
-      - name: Sign application binary when certificate is configured
+      - name: Upload unsigned application for SignPath
+        if: env.SIGNPATH_CONFIGURED == 'true'
+        id: upload-unsigned-app
+        uses: actions/upload-artifact@v4
+        with:
+          name: nodus-unsigned-app
+          path: target/x86_64-pc-windows-msvc/release/nodus.exe
+          if-no-files-found: error
+
+      - name: Sign application with SignPath
+        if: env.SIGNPATH_CONFIGURED == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ env.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ env.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ env.SIGNPATH_APP_CONFIG_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned-app.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: signed-app
+
+      - name: Use signed application
+        if: env.SIGNPATH_CONFIGURED == 'true'
+        shell: pwsh
+        run: |
+          $signed = Get-ChildItem signed-app -Filter *.exe -Recurse | Select-Object -First 1
+          if (-not $signed) { throw "SignPath did not return a signed application" }
+          Copy-Item $signed.FullName 'target\x86_64-pc-windows-msvc\release\nodus.exe' -Force
+
+      - name: Sign application binary with PFX when configured
+        if: env.SIGNPATH_CONFIGURED != 'true' && env.PFX_SIGNING_CONFIGURED == 'true'
         env:
           NODUS_SIGNING_PFX_BASE64: ${{ secrets.NODUS_SIGNING_PFX_BASE64 }}
           NODUS_SIGNING_PFX_PASSWORD: ${{ secrets.NODUS_SIGNING_PFX_PASSWORD }}
         shell: pwsh
         run: ./installer/sign.ps1 'target\x86_64-pc-windows-msvc\release\nodus.exe'
 
-      - name: Package installer and checksum
+      - name: Package installer
         shell: pwsh
         run: |
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
@@ -61,7 +104,39 @@ jobs:
           $installer = "dist\Nodus-Setup-$env:NODUS_VERSION.exe"
           if (-not (Test-Path $installer)) { throw "Installer was not created" }
 
-      - name: Sign installer when certificate is configured
+      - name: Upload unsigned installer for SignPath
+        if: env.SIGNPATH_CONFIGURED == 'true'
+        id: upload-unsigned-installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: nodus-unsigned-installer
+          path: dist/Nodus-Setup-${{ env.NODUS_VERSION }}.exe
+          if-no-files-found: error
+
+      - name: Sign installer with SignPath
+        if: env.SIGNPATH_CONFIGURED == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ env.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ env.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ env.SIGNPATH_INSTALLER_CONFIG_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: signed-installer
+
+      - name: Use signed installer
+        if: env.SIGNPATH_CONFIGURED == 'true'
+        shell: pwsh
+        run: |
+          $signed = Get-ChildItem signed-installer -Filter *.exe -Recurse | Select-Object -First 1
+          if (-not $signed) { throw "SignPath did not return a signed installer" }
+          Copy-Item $signed.FullName "dist\Nodus-Setup-$env:NODUS_VERSION.exe" -Force
+
+      - name: Sign installer with PFX when configured
+        if: env.SIGNPATH_CONFIGURED != 'true' && env.PFX_SIGNING_CONFIGURED == 'true'
         env:
           NODUS_SIGNING_PFX_BASE64: ${{ secrets.NODUS_SIGNING_PFX_BASE64 }}
           NODUS_SIGNING_PFX_PASSWORD: ${{ secrets.NODUS_SIGNING_PFX_PASSWORD }}
