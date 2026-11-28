@@ -8,7 +8,7 @@ mod fs;
 
 pub use fs::{
     atomic_write, create_folder, create_note, create_note_with_contents, delete_entry,
-    modified_time, open_external, read_note, rename_entry, safe_join, unique_path,
+    modified_time, move_entry, open_external, read_note, rename_entry, safe_join, unique_path,
 };
 
 use anyhow::{Context, Result, bail};

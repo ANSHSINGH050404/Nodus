@@ -9,7 +9,7 @@ use crate::app::{
     actions::{DeleteSelected, NewFolder, NewNote, RefreshWorkspace, RenameSelected},
     assets::icon,
     components::{badge, empty_state, icon_button, secondary_button},
-    state::{SidebarMode, TreeRow},
+    state::{ModalKind, SidebarMode, TreeRow},
     theme::{Theme, hsla},
 };
 use crate::workspace::FileKind;
@@ -436,6 +436,8 @@ fn render_file_explorer(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> im
                 .into_any_element()
         } else {
             let theme = root.theme;
+            let drag_source = root.drag_source.clone();
+            let drag_target = root.drag_target.clone();
             uniform_list("explorer-tree", count, move |range, _window, _cx| {
                 let mut items = Vec::with_capacity(range.len());
                 for idx in range {
@@ -449,6 +451,8 @@ fn render_file_explorer(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> im
                         is_active,
                         theme,
                         view.clone(),
+                        drag_source.clone(),
+                        drag_target.clone(),
                     ));
                 }
                 items
@@ -466,6 +470,8 @@ fn render_tree_row(
     is_active: bool,
     theme: Theme,
     root_entity: gpui::Entity<NodusRoot>,
+    drag_source: Option<PathBuf>,
+    drag_target: Option<PathBuf>,
 ) -> impl IntoElement + use<> {
     let indent = px(8.0 + (row.depth as f32) * 14.0);
     let (icon_name, icon_color) = match row.kind {
@@ -502,6 +508,16 @@ fn render_tree_row(
 
     let row_path: PathBuf = row.path.clone();
     let kind = row.kind;
+    let is_drag_source = drag_source.as_ref() == Some(&row_path);
+    let is_drag_target = drag_target.as_ref() == Some(&row_path);
+    let can_drop_on = matches!(kind, FileKind::Folder) && drag_source.as_ref() != Some(&row_path);
+
+    let root_entity_down = root_entity.clone();
+    let root_entity_move = root_entity.clone();
+    let root_entity_up = root_entity.clone();
+    let row_path_down = row_path.clone();
+    let row_path_move = row_path.clone();
+    let row_path_up = row_path.clone();
 
     div()
         .id(("tree-row", idx))
@@ -512,7 +528,9 @@ fn render_tree_row(
         .items_center()
         .gap(px(6.0))
         .cursor_pointer()
-        .bg(if is_active {
+        .bg(if is_drag_target && can_drop_on {
+            theme.accent_soft
+        } else if is_active {
             theme.accent_soft
         } else if is_selected {
             theme.surface_2
@@ -526,9 +544,37 @@ fn render_tree_row(
                 s.bg(theme.surface_hover)
             }
         })
-        .on_click(move |_ev, window, cx| {
-            root_entity.update(cx, |this, cx| {
-                this.on_tree_row_clicked(&row_path, kind, window, cx);
+        .on_mouse_down(MouseButton::Left, move |_ev, window, cx| {
+            root_entity_down.update(cx, |this, cx| {
+                this.drag_source = Some(row_path_down.clone());
+                cx.notify();
+            });
+        })
+        .on_mouse_move(move |_ev, window, cx| {
+            if drag_source.as_ref() != Some(&row_path_move) {
+                root_entity_move.update(cx, |this, cx| {
+                    this.drag_target = Some(row_path_move.clone());
+                    cx.notify();
+                });
+            }
+        })
+        .on_mouse_up(MouseButton::Left, move |_ev, window, cx| {
+            root_entity_up.update(cx, |this, cx| {
+                let should_move = this.drag_source.is_some()
+                    && this.drag_source.as_ref() != Some(&row_path_up)
+                    && this.drag_target.as_ref() == Some(&row_path_up);
+                this.drag_source = None;
+                this.drag_target = None;
+                cx.notify();
+                if should_move {
+                    this.pending_drag_source = Some(row_path_up.clone());
+                    this.pending_drag_target = Some(row_path_up.clone());
+                    this.modal = Some(ModalKind::ConfirmDragMove);
+                    cx.notify();
+                } else if this.drag_source.as_ref() == Some(&row_path_up) {
+                    // Plain click (press + release on same row) — open the item.
+                    this.on_tree_row_clicked(&row_path_up, kind, window, cx);
+                }
             });
         })
         .child(if kind == FileKind::Folder {
@@ -567,5 +613,8 @@ fn render_tree_row(
                 theme.dim,
                 theme.surface_2,
             ))
+        })
+        .when(is_drag_source, |el| {
+            el.opacity(0.5)
         })
 }

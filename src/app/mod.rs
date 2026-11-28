@@ -53,7 +53,7 @@ use crate::search::SearchHit;
 use crate::vault_health::{VaultHealthReport, analyze_vault};
 use crate::workspace::{
     FileKind, Workspace, atomic_write, create_folder, create_note, create_note_with_contents,
-    delete_entry, modified_time, open_external, read_note, rename_entry,
+    delete_entry, modified_time, move_entry, open_external, read_note, rename_entry,
 };
 
 pub struct NodusRoot {
@@ -106,6 +106,10 @@ pub struct NodusRoot {
     pub pending_drop_files: Vec<(PathBuf, PathBuf, NoteId)>,
     pub pending_drop_skip_existing: usize,
     pub pending_drop_skip_non_md: usize,
+    pub drag_source: Option<PathBuf>,
+    pub drag_target: Option<PathBuf>,
+    pub pending_drag_source: Option<PathBuf>,
+    pub pending_drag_target: Option<PathBuf>,
 }
 
 impl Focusable for NodusRoot {
@@ -186,6 +190,10 @@ impl NodusRoot {
             pending_drop_files: Vec::new(),
             pending_drop_skip_existing: 0,
             pending_drop_skip_non_md: 0,
+            drag_source: None,
+            drag_target: None,
+            pending_drag_source: None,
+            pending_drag_target: None,
         };
 
         window.set_window_title("Nodus");
@@ -1754,6 +1762,79 @@ impl NodusRoot {
         self.pending_drop_skip_non_md = 0;
         self.modal = None;
         cx.notify();
+        let _ = window;
+    }
+
+    /// Confirm a drag-and-drop move (user clicked Confirm in the dialog).
+    pub fn confirm_drag_move(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.execute_drag_move(window, cx);
+        self.modal = None;
+        cx.notify();
+    }
+
+    /// Cancel a drag-and-drop move (user clicked Cancel in the dialog).
+    pub fn cancel_drag_move(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_drag_source = None;
+        self.pending_drag_target = None;
+        self.modal = None;
+        cx.notify();
+        let _ = window;
+    }
+
+    /// Execute a pre-planned drag move (called after user confirms).
+    fn execute_drag_move(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let source = match self.pending_drag_source.take() {
+            Some(s) => s,
+            None => return,
+        };
+        let target = match self.pending_drag_target.take() {
+            Some(t) => t,
+            None => return,
+        };
+
+        let Some(runtime) = &mut self.runtime else {
+            return;
+        };
+
+        let root = runtime.workspace.root().to_path_buf();
+        let result = move_entry(&root, &source, &target);
+
+        match result {
+            Ok(new_relative) => {
+                // Refresh workspace index after the move.
+                if let Ok(ws) = runtime.workspace.refresh() {
+                    runtime.workspace = ws;
+                }
+                self.refresh_workspace_sync(cx);
+                self.push_toast(
+                    ToastKind::Success,
+                    format!("Moved {} to {}", source.display(), target.display()),
+                    cx,
+                );
+                // Re-select the moved item at its new path.
+                self.selected_entry = Some(new_relative);
+            }
+            Err(error) => {
+                self.push_toast(
+                    ToastKind::Error,
+                    format!("Could not move: {error}"),
+                    cx,
+                );
+            }
+        }
+
         let _ = window;
     }
 
@@ -3765,6 +3846,61 @@ impl NodusRoot {
                                     this.confirm_drop_import(window, cx);
                                 }))
                                 .child("Import"),
+                        ),
+                )
+                .into_any_element(),
+            ModalKind::ConfirmDragMove => div()
+                .w(px(400.0))
+                .p(px(18.0))
+                .rounded(px(8.0))
+                .bg(theme::OVERLAY)
+                .border_1()
+                .border_color(theme::BORDER_STRONG)
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(icon("git-branch", 16.0, theme::ACCENT))
+                        .child(
+                            div()
+                                .text_base()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(theme::FG)
+                                .child("Move item?"),
+                        ),
+                )
+                .child(div().text_sm().text_color(theme::MUTED).child("Confirm moving this item into the new folder?"))
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(
+                            secondary_button("modal-cancel-drag-move", "Cancel", self.theme).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.cancel_drag_move(window, cx);
+                                }),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .id("modal-confirm-drag-move")
+                                .px(px(12.0))
+                                .py(px(6.0))
+                                .rounded(px(6.0))
+                                .bg(theme::ACCENT)
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(theme::ACCENT_FG)
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.confirm_drag_move(window, cx);
+                                }))
+                                .child("Move"),
                         ),
                 )
                 .into_any_element(),

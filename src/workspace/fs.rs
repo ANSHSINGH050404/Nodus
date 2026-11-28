@@ -150,6 +150,50 @@ pub fn rename_entry(root: &Path, relative: &Path, new_name: &str) -> Result<Path
         .context("renamed entry escaped the workspace")
 }
 
+/// Move an entry (note, folder, or attachment) to a different parent directory
+/// inside the workspace. Returns the new relative path of the moved entry.
+pub fn move_entry(root: &Path, relative: &Path, destination_parent: &Path) -> Result<PathBuf> {
+    let source = safe_join(root, relative)?;
+    if !source.exists() {
+        bail!("{} does not exist", relative.display());
+    }
+    if relative.as_os_str().is_empty() {
+        bail!("the workspace root cannot be moved");
+    }
+    let dest_dir = safe_join(root, destination_parent)?;
+    if !dest_dir.is_dir() {
+        bail!("{} is not a directory", destination_parent.display());
+    }
+    // Prevent moving a folder into itself or any of its descendants.
+    let canonical_source = fs::canonicalize(&source)
+        .with_context(|| format!("could not canonicalize {}", relative.display()))?;
+    let canonical_dest = fs::canonicalize(&dest_dir)
+        .with_context(|| format!("could not canonicalize {}", destination_parent.display()))?;
+    if canonical_source == canonical_dest {
+        bail!("cannot move {} into itself", relative.display());
+    }
+    if canonical_source.starts_with(&canonical_dest) {
+        bail!(
+            "cannot move {} into its own descendant {}",
+            relative.display(),
+            destination_parent.display()
+        );
+    }
+    let file_name = source
+        .file_name()
+        .context("source has no file name")?;
+    let destination = dest_dir.join(file_name);
+    if destination.exists() {
+        bail!("{} already exists in {}", file_name.to_string_lossy(), destination_parent.display());
+    }
+    fs::rename(&source, &destination)
+        .with_context(|| format!("could not move {} to {}", relative.display(), destination.display()))?;
+    destination
+        .strip_prefix(root)
+        .map(Path::to_path_buf)
+        .context("moved entry escaped the workspace")
+}
+
 /// Move an entry to the operating system's trash. This function never performs
 /// a permanent delete.
 pub fn delete_entry(root: &Path, relative: &Path) -> Result<()> {

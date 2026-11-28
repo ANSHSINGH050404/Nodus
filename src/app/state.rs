@@ -371,6 +371,7 @@ pub enum ModalKind {
         skip_existing: usize,
         skip_non_md: usize,
     },
+    ConfirmDragMove,
 }
 
 #[cfg(test)]
