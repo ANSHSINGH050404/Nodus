@@ -51,6 +51,7 @@ use crate::persistence::{AppState as PersistedState, SessionState, reconcile_ses
 use crate::project_views::{ProjectBoard, ProjectView, build_board};
 use crate::search::SearchHit;
 use crate::vault_health::{VaultHealthReport, analyze_vault};
+use crate::update;
 use crate::workspace::{
     FileKind, Workspace, atomic_write, create_folder, create_note, create_note_with_contents,
     delete_entry, modified_time, move_entry, open_external, read_note, rename_entry,
@@ -72,6 +73,7 @@ pub struct NodusRoot {
     pub selected_tag: Option<String>,
     pub sidebar_search_query: String,
     pub sidebar_search_field: Entity<TextField>,
+    pub sidebar_search_results: Vec<crate::search::SearchHit>,
     pub sidebar_search_subscription: Option<Subscription>,
     pub sidebar_open: bool,
     pub sidebar_width: f32,
@@ -79,6 +81,10 @@ pub struct NodusRoot {
     pub backlinks_open: bool,
     pub graph_open: bool,
     pub graph_local: bool,
+    pub graph_cache: Option<crate::graph::Graph>,
+    pub graph_cache_revision: u64,
+    pub graph_cache_local: bool,
+    pub graph_cache_active: Option<NoteId>,
     pub theme: Theme,
     pub split_active: bool,
     pub split_vertical: bool,
@@ -91,6 +97,7 @@ pub struct NodusRoot {
     pub quick_switcher_selected: usize,
     pub search_query: String,
     pub search_results: Vec<SearchHit>,
+    pub search_request_id: u64,
     pub search_selected: usize,
     pub toasts: Vec<Toast>,
     pub next_toast_id: u64,
@@ -110,6 +117,8 @@ pub struct NodusRoot {
     pub drag_target: Option<PathBuf>,
     pub pending_drag_source: Option<PathBuf>,
     pub pending_drag_target: Option<PathBuf>,
+    pub update_available: Option<update::UpdateInfo>,
+    pub checking_update: bool,
 }
 
 impl Focusable for NodusRoot {
@@ -132,6 +141,11 @@ impl NodusRoot {
             |this, _, event: &TextFieldEvent, _, cx| {
                 if let TextFieldEvent::Changed(value) = event {
                     this.sidebar_search_query = value.clone();
+                    if let Some(rt) = &mut this.runtime {
+                        this.sidebar_search_results = rt.index.search(&value, 100);
+                    } else {
+                        this.sidebar_search_results.clear();
+                    }
                     cx.notify();
                 }
             },
@@ -152,6 +166,7 @@ impl NodusRoot {
             selected_tag: None,
             sidebar_search_query: String::new(),
             sidebar_search_field,
+            sidebar_search_results: Vec::new(),
             sidebar_search_subscription: Some(sidebar_search_subscription),
             sidebar_open: true,
             sidebar_width: 268.0,
@@ -159,6 +174,10 @@ impl NodusRoot {
             backlinks_open: true,
             graph_open: false,
             graph_local: false,
+            graph_cache: None,
+            graph_cache_revision: 0,
+            graph_cache_local: false,
+            graph_cache_active: None,
             theme: Theme::dark(),
             split_active: false,
             split_vertical: true,
@@ -171,6 +190,7 @@ impl NodusRoot {
             quick_switcher_selected: 0,
             search_query: String::new(),
             search_results: Vec::new(),
+            search_request_id: 0,
             search_selected: 0,
             toasts: Vec::new(),
             next_toast_id: 1,
@@ -194,12 +214,15 @@ impl NodusRoot {
             drag_target: None,
             pending_drag_source: None,
             pending_drag_target: None,
+            update_available: None,
+            checking_update: false,
         };
 
         window.set_window_title("Nodus");
         if let Some(path) = initial_workspace {
             root.load_workspace_async(path, false, window, cx);
         }
+        root.check_for_updates(cx, false);
         root
     }
 
@@ -243,6 +266,54 @@ impl NodusRoot {
         })
         .detach();
         cx.notify();
+    }
+
+    pub fn check_for_updates(&mut self, cx: &mut Context<Self>, notify: bool) {
+        if self.checking_update {
+            return;
+        }
+        self.checking_update = true;
+        cx.notify();
+
+        let http = cx.http_client();
+        cx.spawn(async move |weak, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { update::check(http).await })
+                .await;
+
+            let _ = weak.update(cx, |this, cx| {
+                this.checking_update = false;
+                let had_update = result.is_some();
+                this.update_available = result;
+
+                if notify || had_update {
+                    if let Some(info) = &this.update_available {
+                        this.push_toast(
+                            ToastKind::Info,
+                            format!("Nodus {} is available", info.version),
+                            cx,
+                        );
+                    } else if notify {
+                        this.push_toast(ToastKind::Info, "You're up to date", cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_update(&mut self, cx: &mut Context<Self>) {
+        if let Some(info) = &self.update_available {
+            let url = info
+                .installer_url
+                .clone()
+                .unwrap_or_else(|| info.release_url.clone());
+            let _ = open::that(&url);
+        } else {
+            self.check_for_updates(cx, true);
+        }
     }
 
     pub fn load_workspace_async(
@@ -540,6 +611,7 @@ impl NodusRoot {
         self.selected_entry = None;
         self.selected_tag = None;
         self.sidebar_search_query.clear();
+        self.sidebar_search_results.clear();
         self.sidebar_search_field
             .update(cx, |field, cx| field.set_text("", false, cx));
         self.sidebar_width = session.sidebar_width;
@@ -1226,7 +1298,7 @@ impl NodusRoot {
                 this.refresh_workspace_sync(cx);
                 match result {
                     Ok(()) => {
-                        this.push_toast(ToastKind::Success, "Vault synced", cx);
+                        this.push_toast(ToastKind::Success, "Workspace synced", cx);
                     }
                     Err(_) => this.push_toast(ToastKind::Error, "Git sync failed. Check the remote, credentials, and uncommitted changes in your Git client.", cx),
                 }
@@ -2934,6 +3006,37 @@ impl NodusRoot {
                             }),
                         ),
                     )
+                    .child(
+                        div()
+                            .id("hdr-update")
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .rounded(px(5.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(self.update_available.is_some(), |el| {
+                                el.bg(self.theme.accent_soft)
+                            })
+                            .cursor_pointer()
+                            .hover(|s| s.bg(self.theme.surface_hover))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_update(cx);
+                            }))
+                            .child(icon(
+                                if self.checking_update {
+                                    "refresh"
+                                } else {
+                                    "update"
+                                },
+                                14.0,
+                                if self.update_available.is_some() {
+                                    self.theme.accent
+                                } else {
+                                    self.theme.muted
+                                },
+                            )),
+                    )
                     .child(icon_button("hdr-help", "help", false, self.theme).on_click(
                         cx.listener(|this, _, window, cx| {
                             this.show_shortcuts(&ShowShortcuts, window, cx);
@@ -3029,7 +3132,7 @@ impl NodusRoot {
             }))
     }
 
-    fn render_active_content(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_active_content(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.runtime.is_none() {
             return self.render_welcome_screen(cx).into_any_element();
         }
@@ -3065,7 +3168,10 @@ impl NodusRoot {
                     return div().into_any_element();
                 };
                 let content = if note_tab.reading {
-                    let text = editor.read(cx).text().to_string();
+                    // Borrow the text instead of cloning the whole note on every
+                    // render; render_markdown_preview builds owned elements from it.
+                    let editor = editor.read(cx);
+                    let text = editor.text();
                     let root = self
                         .runtime
                         .as_ref()
@@ -3073,7 +3179,7 @@ impl NodusRoot {
                         .workspace
                         .root()
                         .to_path_buf();
-                    render_markdown_preview(&note_tab.note, &text, &root).into_any_element()
+                    render_markdown_preview(&note_tab.note, text, &root).into_any_element()
                 } else {
                     editor.clone().into_any_element()
                 };
@@ -3117,21 +3223,35 @@ impl NodusRoot {
         }
     }
 
-    fn render_graph_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_graph_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let runtime = self.runtime.as_ref().expect("graph requires a workspace");
-        let mut graph = Graph::build(runtime.index.links());
-        if self.graph_local {
-            if let Some(note) = self.active_note() {
-                graph = graph.local(note, 2);
+        let rev = runtime.index.links_revision();
+        let active = self.active_note();
+        let needs_rebuild = self.graph_cache.is_none()
+            || self.graph_cache_revision != rev
+            || self.graph_cache_local != self.graph_local
+            || self.graph_cache_active != active;
+        if needs_rebuild {
+            let mut graph = Graph::build(runtime.index.links());
+            if self.graph_local {
+                if let Some(note) = &active {
+                    graph = graph.local(note, 2);
+                }
             }
+            if graph.nodes.len() > 220 {
+                graph.nodes.truncate(220);
+                let visible: HashSet<_> =
+                    graph.nodes.iter().map(|node| node.note.clone()).collect();
+                graph
+                    .edges
+                    .retain(|edge| visible.contains(&edge.source) && visible.contains(&edge.target));
+            }
+            self.graph_cache = Some(graph);
+            self.graph_cache_revision = rev;
+            self.graph_cache_local = self.graph_local;
+            self.graph_cache_active = active;
         }
-        if graph.nodes.len() > 220 {
-            graph.nodes.truncate(220);
-            let visible: HashSet<_> = graph.nodes.iter().map(|node| node.note.clone()).collect();
-            graph
-                .edges
-                .retain(|edge| visible.contains(&edge.source) && visible.contains(&edge.target));
-        }
+        let graph = self.graph_cache.as_ref().unwrap();
         if graph.nodes.is_empty() {
             return div()
                 .flex_1()
@@ -3970,14 +4090,14 @@ impl NodusRoot {
     fn render_vault_health(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(report) = &self.vault_health_report else {
             return self.render_info_panel(
-                "Vault Health",
+                "Workspace Health",
                 "Checking notes and local attachments…",
                 cx,
             );
         };
         let count =
             report.orphans.len() + report.unresolved_links.len() + report.missing_attachments.len();
-        let mut panel = self.panel_shell("Vault Health", format!("{count} findings",), cx);
+        let mut panel = self.panel_shell("Workspace Health", format!("{count} findings",), cx);
         panel = panel.child(
             div()
                 .text_xs()
@@ -4549,7 +4669,7 @@ impl NodusRoot {
                 ),
             )
             .child(
-                secondary_button("command-health", "Check Vault Health", self.theme).on_click(
+                secondary_button("command-health", "Check Workspace Health", self.theme).on_click(
                     cx.listener(|this, _, window, cx| {
                         this.open_vault_health(&OpenVaultHealth, window, cx);
                     }),
@@ -4611,7 +4731,7 @@ impl NodusRoot {
                     if self.syncing {
                         "Syncing…"
                     } else {
-                        "Sync Git Vault"
+                        "Sync Git Workspace"
                     },
                     self.theme,
                 )
@@ -4731,7 +4851,7 @@ impl NodusRoot {
             ("Ctrl/Cmd + S", "Save Note"),
             (
                 "Command Palette",
-                "Vault Health, Project Board, History, Templates",
+                "Workspace Health, Project Board, History, Templates",
             ),
             ("Ctrl/Cmd + F / H", "Find / Replace in Note"),
             ("Ctrl/Cmd + E", "Toggle Reading / Source Mode"),

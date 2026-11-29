@@ -11,6 +11,7 @@ pub mod persistence;
 pub mod project_views;
 pub mod search;
 pub mod tags;
+pub mod update;
 pub mod vault_health;
 pub mod workspace;
 

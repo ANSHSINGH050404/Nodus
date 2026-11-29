@@ -96,6 +96,9 @@ fn static_svg_for(name: &str) -> Option<&'static str> {
         "refresh" => {
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8A5 5 0 1 1 11.5 4.5M13 2.5V5.5H10"/></svg>"#
         }
+        "update" => {
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5V10M5 7L8 10L11 7"/><path d="M3 12.5H13"/></svg>"#
+        }
         "external-link" => {
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 3H13V6.5M13 3L7.5 8.5M11 9.5V12.5H3.5V5H6.5"/></svg>"#
         }
