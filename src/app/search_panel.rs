@@ -160,12 +160,29 @@ impl NodusRoot {
         let sub = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
             TextFieldEvent::Changed(value) => {
                 this.search_query = value.clone();
-                if let Some(rt) = &this.runtime {
-                    this.search_results = rt.index.search(value, 50);
-                } else {
-                    this.search_results.clear();
-                }
-                this.search_selected = 0;
+                this.search_request_id += 1;
+                let request_id = this.search_request_id;
+                let query = value.clone();
+                // Debounce: only run the search after a short pause so rapid
+                // typing does not trigger a full scan per keystroke.
+                cx.spawn(async move |weak, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(120))
+                        .await;
+                    let _ = weak.update(cx, |this, cx| {
+                        if this.search_request_id != request_id {
+                            return; // superseded by a newer keystroke
+                        }
+                        if let Some(rt) = &mut this.runtime {
+                            this.search_results = rt.index.search(&query, 50);
+                        } else {
+                            this.search_results.clear();
+                        }
+                        this.search_selected = 0;
+                        cx.notify();
+                    });
+                })
+                .detach();
                 cx.notify();
             }
             TextFieldEvent::Submit(_) => {

@@ -204,11 +204,7 @@ fn render_sidebar_body(
 
 fn render_search(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> impl IntoElement {
     let query = root.sidebar_search_query.clone();
-    let hits = root
-        .runtime
-        .as_ref()
-        .map(|rt| rt.index.search(&query, 100))
-        .unwrap_or_default();
+    let hits = root.sidebar_search_results.clone();
     div()
         .flex_1()
         .min_h_0()

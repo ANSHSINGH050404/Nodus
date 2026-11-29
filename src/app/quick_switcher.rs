@@ -22,10 +22,14 @@ pub fn render_quick_switcher(root: &NodusRoot) -> AnyElement {
         .quick_switcher_selected
         .min(notes.len().saturating_sub(1));
 
+    // Cap the rendered list so opening the switcher on a large vault does not
+    // build thousands of rows. The filter itself still considers every note.
+    const MAX_RESULTS: usize = 50;
     let matching: Vec<&NoteId> = notes
         .iter()
         .copied()
         .filter(|note| fuzzy_match(filter, note.title().as_str()))
+        .take(MAX_RESULTS)
         .collect();
 
     let is_empty = matching.is_empty();

@@ -43,7 +43,7 @@ use crate::developer_workspace::{
     CodeLocation, DeveloperWorkspace, RepositoryState, read_code_location,
 };
 use crate::extensions::{LoadedTemplate, TemplateCatalog};
-use crate::graph::{Graph, layout as graph_layout};
+use crate::graph::Graph;
 use crate::history::SnapshotInfo;
 use crate::index::NoteIndex;
 use crate::notes::NoteId;
@@ -82,6 +82,7 @@ pub struct NodusRoot {
     pub graph_open: bool,
     pub graph_local: bool,
     pub graph_cache: Option<crate::graph::Graph>,
+    pub graph_cache_layout: Option<crate::graph::GraphLayout>,
     pub graph_cache_revision: u64,
     pub graph_cache_local: bool,
     pub graph_cache_active: Option<NoteId>,
@@ -175,6 +176,7 @@ impl NodusRoot {
             graph_open: false,
             graph_local: false,
             graph_cache: None,
+            graph_cache_layout: None,
             graph_cache_revision: 0,
             graph_cache_local: false,
             graph_cache_active: None,
@@ -612,6 +614,10 @@ impl NodusRoot {
         self.selected_tag = None;
         self.sidebar_search_query.clear();
         self.sidebar_search_results.clear();
+        self.graph_cache = None;
+        self.graph_cache_layout = None;
+        self.graph_cache_revision = 0;
+        self.graph_cache_active = None;
         self.sidebar_search_field
             .update(cx, |field, cx| field.set_text("", false, cx));
         self.sidebar_width = session.sidebar_width;
@@ -3045,7 +3051,7 @@ impl NodusRoot {
             )
     }
 
-    fn render_main_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_main_area(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex_1()
             .min_w_0()
@@ -3226,7 +3232,7 @@ impl NodusRoot {
     fn render_graph_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let runtime = self.runtime.as_ref().expect("graph requires a workspace");
         let rev = runtime.index.links_revision();
-        let active = self.active_note();
+        let active = self.active_note().cloned();
         let needs_rebuild = self.graph_cache.is_none()
             || self.graph_cache_revision != rev
             || self.graph_cache_local != self.graph_local
@@ -3246,12 +3252,15 @@ impl NodusRoot {
                     .edges
                     .retain(|edge| visible.contains(&edge.source) && visible.contains(&edge.target));
             }
+            let layout = crate::graph::layout(&graph, 620.0, 100);
             self.graph_cache = Some(graph);
+            self.graph_cache_layout = Some(layout);
             self.graph_cache_revision = rev;
             self.graph_cache_local = self.graph_local;
             self.graph_cache_active = active;
         }
         let graph = self.graph_cache.as_ref().unwrap();
+        let positions = self.graph_cache_layout.as_ref().unwrap().positions.clone();
         if graph.nodes.is_empty() {
             return div()
                 .flex_1()
@@ -3263,7 +3272,6 @@ impl NodusRoot {
                 .child("No linked notes yet. Add [[WikiLinks]] to see them in the graph.");
         }
         const GRAPH_SIZE: f32 = 620.0;
-        let positions = graph_layout(&graph, GRAPH_SIZE, 100).positions;
         let edges = graph
             .edges
             .iter()
@@ -5140,7 +5148,24 @@ fn render_markdown_preview(note: &NoteId, markdown: &str, root: &Path) -> impl I
     let parent = note.as_path().parent().unwrap_or_else(|| Path::new(""));
     let mut blocks = Vec::new();
     let mut code_block: Option<(String, Vec<String>)> = None;
+    // Cap the rendered preview so a very long note cannot build an unbounded
+    // element tree on every frame. The source editor remains the full surface.
+    const MAX_PREVIEW_LINES: usize = 500;
     for (index, line) in markdown.lines().enumerate() {
+        if index >= MAX_PREVIEW_LINES {
+            code_block = None;
+            blocks.push(
+                div()
+                    .py(px(8.0))
+                    .text_xs()
+                    .text_color(theme::MUTED)
+                    .child(format!(
+                        "… showing first {MAX_PREVIEW_LINES} lines; open Source mode to read the rest."
+                    ))
+                    .into_any_element(),
+            );
+            break;
+        }
         let trimmed = line.trim();
         if let Some((_, lines)) = &mut code_block {
             if trimmed.starts_with("```") {
