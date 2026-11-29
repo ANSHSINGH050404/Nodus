@@ -33,10 +33,16 @@ fn bench_index_10k_notes() {
     let mut index = NoteIndex::build(notes.clone());
     println!("Build: {:?}", t0.elapsed());
 
-    // Full-text search for a common term
+    // Full-text search for a common term (first call builds the lazy index)
     let t1 = Instant::now();
     let hits = index.search("knowledge", 50);
-    println!("Search 'knowledge' (limit 50): {:?}, {} results", t1.elapsed(), hits.len());
+    let first_search = t1.elapsed();
+    println!("Search 'knowledge' (limit 50, first, builds index): {:?}, {} results", first_search, hits.len());
+
+    // Second call reuses the built index
+    let t1b = Instant::now();
+    let hits_b = index.search("knowledge", 50);
+    println!("Search 'knowledge' (limit 50, cached): {:?}, {} results", t1b.elapsed(), hits_b.len());
 
     // Search for a rare term
     let t2 = Instant::now();
