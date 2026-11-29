@@ -229,6 +229,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)] // uses Windows `C:/...` absolute paths, which aren't absolute on Linux
     fn recent_workspaces_dedupe_and_cap() {
         let mut state = AppState::default();
         for index in 0..(MAX_RECENTS + 4) {
@@ -248,6 +249,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)] // uses Windows `C:/...` absolute paths, which aren't absolute on Linux
     fn forget_removes_recents_and_session() {
         let mut state = AppState::default();
         state.remember_workspace("C:/one");

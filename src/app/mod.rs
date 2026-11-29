@@ -601,7 +601,7 @@ impl NodusRoot {
         &mut self,
         note: NoteId,
         record_history: bool,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let default_reading = self
@@ -1703,7 +1703,7 @@ impl NodusRoot {
     pub fn handle_file_drop(
         &mut self,
         event: &FileDropEvent,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
@@ -1733,22 +1733,14 @@ impl NodusRoot {
     }
 
     /// Confirm a pre-planned drop import (user clicked Confirm in the dialog).
-    pub fn confirm_drop_import(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn confirm_drop_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.execute_drop_import(window, cx);
         self.modal = None;
         cx.notify();
     }
 
     /// Cancel a pre-planned drop import (user clicked Cancel in the dialog).
-    pub fn cancel_drop_import(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn cancel_drop_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pending_drop_files.clear();
         self.pending_drop_skip_existing = 0;
         self.pending_drop_skip_non_md = 0;
@@ -1802,7 +1794,7 @@ impl NodusRoot {
                         continue;
                     }
                 };
-                let target_path = root.join(&relative);
+                let target_path = root.join(relative);
                 if target_path.exists() {
                     skip_existing += 1;
                     continue;
@@ -1873,7 +1865,10 @@ impl NodusRoot {
                 if !is_markdown {
                     continue;
                 }
-                let Ok(relative) = entry_path.strip_prefix(folder_root).map(|r| r.to_path_buf()) else {
+                let Ok(relative) = entry_path
+                    .strip_prefix(folder_root)
+                    .map(|r| r.to_path_buf())
+                else {
                     continue;
                 };
                 let note_id = match NoteId::parse(&relative) {
@@ -1891,11 +1886,7 @@ impl NodusRoot {
     }
 
     /// Execute a pre-planned drop import (called after user confirms).
-    fn execute_drop_import(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn execute_drop_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let files = std::mem::take(&mut self.pending_drop_files);
         let skip_existing = self.pending_drop_skip_existing;
         let skip_non_md = self.pending_drop_skip_non_md;
@@ -1919,12 +1910,18 @@ impl NodusRoot {
                     }
                 };
 
-                if let Err(_) = create_note_with_contents(
+                if create_note_with_contents(
                     &root,
                     target_relative.parent().unwrap_or(Path::new("")),
-                    target_relative.file_name().unwrap().to_string_lossy().as_ref(),
+                    target_relative
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .as_ref(),
                     &contents,
-                ) {
+                )
+                .is_err()
+                {
                     failed += 1;
                     continue;
                 }
@@ -3247,7 +3244,7 @@ impl NodusRoot {
             )
     }
 
-    fn render_split_content(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_split_content(&self, _cx: &mut Context<Self>) -> AnyElement {
         let primary_editor = self
             .split_primary
             .as_ref()
@@ -3575,205 +3572,204 @@ impl NodusRoot {
     }
 
     fn render_modal(&self, modal: ModalKind, cx: &mut Context<Self>) -> impl IntoElement {
-        let content: AnyElement = match modal {
-            ModalKind::NewNote { parent } => self.render_prompt_dialog(
-                "New Note",
-                format!(
-                    "Create in {}",
-                    if parent.as_os_str().is_empty() {
-                        "workspace root".to_string()
-                    } else {
-                        parent.display().to_string()
-                    }
+        let content: AnyElement =
+            match modal {
+                ModalKind::NewNote { parent } => self.render_prompt_dialog(
+                    "New Note",
+                    format!(
+                        "Create in {}",
+                        if parent.as_os_str().is_empty() {
+                            "workspace root".to_string()
+                        } else {
+                            parent.display().to_string()
+                        }
+                    ),
+                    "Create",
+                    cx,
                 ),
-                "Create",
-                cx,
-            ),
-            ModalKind::NewFolder { parent } => self.render_prompt_dialog(
-                "New Folder",
-                format!(
-                    "Create in {}",
-                    if parent.as_os_str().is_empty() {
-                        "workspace root".to_string()
-                    } else {
-                        parent.display().to_string()
-                    }
+                ModalKind::NewFolder { parent } => self.render_prompt_dialog(
+                    "New Folder",
+                    format!(
+                        "Create in {}",
+                        if parent.as_os_str().is_empty() {
+                            "workspace root".to_string()
+                        } else {
+                            parent.display().to_string()
+                        }
+                    ),
+                    "Create",
+                    cx,
                 ),
-                "Create",
-                cx,
-            ),
-            ModalKind::CreateWorkspaceName { parent } => self.render_prompt_dialog(
-                "Create Workspace",
-                format!("Choose a name inside {}", parent.display()),
-                "Continue",
-                cx,
-            ),
-            ModalKind::RenameEntry { current_name, .. } => self.render_prompt_dialog(
-                "Rename",
-                format!("Renaming '{current_name}'"),
-                "Rename",
-                cx,
-            ),
-            ModalKind::DeleteConfirm {
-                relative,
-                is_folder,
-            } => div()
-                .w(px(400.0))
-                .p(px(18.0))
-                .rounded(px(8.0))
-                .bg(theme::OVERLAY)
-                .border_1()
-                .border_color(theme::BORDER_STRONG)
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(icon("alert-triangle", 16.0, theme::DANGER))
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(theme::FG)
-                                .child("Move to Recycle Bin?"),
-                        ),
-                )
-                .child(div().text_sm().text_color(theme::MUTED).child(format!(
-                    "{} '{}' will be moved to the operating system trash.",
-                    if is_folder { "Folder" } else { "File" },
-                    relative.display()
-                )))
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap(px(8.0))
-                        .child(
-                            secondary_button("modal-cancel-del", "Cancel", self.theme).on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.dismiss_modal(window, cx);
-                                }),
+                ModalKind::CreateWorkspaceName { parent } => self.render_prompt_dialog(
+                    "Create Workspace",
+                    format!("Choose a name inside {}", parent.display()),
+                    "Continue",
+                    cx,
+                ),
+                ModalKind::RenameEntry { current_name, .. } => self.render_prompt_dialog(
+                    "Rename",
+                    format!("Renaming '{current_name}'"),
+                    "Rename",
+                    cx,
+                ),
+                ModalKind::DeleteConfirm {
+                    relative,
+                    is_folder,
+                } => div()
+                    .w(px(400.0))
+                    .p(px(18.0))
+                    .rounded(px(8.0))
+                    .bg(theme::OVERLAY)
+                    .border_1()
+                    .border_color(theme::BORDER_STRONG)
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(icon("alert-triangle", 16.0, theme::DANGER))
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme::FG)
+                                    .child("Move to Recycle Bin?"),
                             ),
-                        )
-                        .child(
-                            div()
-                                .id("modal-confirm-del")
-                                .px(px(12.0))
-                                .py(px(6.0))
-                                .rounded(px(6.0))
-                                .bg(theme::DANGER)
-                                .text_sm()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(theme::BG)
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.confirm_delete_modal(window, cx);
-                                }))
-                                .child("Move to Trash"),
-                        ),
-                )
-                .into_any_element(),
-            ModalKind::WorkspaceSwitcher => self.render_workspace_switcher(cx),
-            ModalKind::QuickSwitcher => render_quick_switcher(self),
-            ModalKind::SearchPanel => render_search_panel(self),
-            ModalKind::CommandPalette => self.render_command_palette(cx),
-            ModalKind::ShortcutsHelp => self.render_shortcuts_modal(cx),
-            ModalKind::QuickCapture => self.render_prompt_dialog(
-                "Quick Capture",
-                "Saved as a Markdown note in Inbox".into(),
-                "Capture",
-                cx,
-            ),
-            ModalKind::VaultHealth => self.render_vault_health(cx),
-            ModalKind::ProjectBoard => self.render_project_board(cx),
-            ModalKind::History { note, snapshots } => self.render_history(note, snapshots, cx),
-            ModalKind::HistoryPreview {
-                note,
-                snapshot,
-                contents,
-                expected_current,
-            } => self.render_history_preview(note, snapshot, contents, expected_current, cx),
-            ModalKind::TemplatePicker => self.render_template_picker(cx),
-            ModalKind::DeveloperWorkspace => self.render_developer_workspace(cx),
-            ModalKind::CodeCapture => self.render_prompt_dialog(
-                "Capture Code Range",
-                "Read a repository source range into a note under Code Captures.".into(),
-                "Capture",
-                cx,
-            ),
-            ModalKind::ConfirmDropImport {
-                to_import,
-                skip_existing,
-                skip_non_md,
-            } => div()
-                .w(px(400.0))
-                .p(px(18.0))
-                .rounded(px(8.0))
-                .bg(theme::OVERLAY)
-                .border_1()
-                .border_color(theme::BORDER_STRONG)
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(icon("clipboard-copy", 16.0, theme::ACCENT))
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(theme::FG)
-                                .child("Import dropped notes?"),
-                        ),
-                )
-                .child(div().text_sm().text_color(theme::MUTED).child(format!(
-                    "Import {to_import} note{}. {} already existed, {} non-Markdown skipped.",
-                    if to_import == 1 { "" } else { "s" },
+                    )
+                    .child(div().text_sm().text_color(theme::MUTED).child(format!(
+                        "{} '{}' will be moved to the operating system trash.",
+                        if is_folder { "Folder" } else { "File" },
+                        relative.display()
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.0))
+                            .child(
+                                secondary_button("modal-cancel-del", "Cancel", self.theme)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.dismiss_modal(window, cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("modal-confirm-del")
+                                    .px(px(12.0))
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .bg(theme::DANGER)
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme::BG)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm_delete_modal(window, cx);
+                                    }))
+                                    .child("Move to Trash"),
+                            ),
+                    )
+                    .into_any_element(),
+                ModalKind::WorkspaceSwitcher => self.render_workspace_switcher(cx),
+                ModalKind::QuickSwitcher => render_quick_switcher(self),
+                ModalKind::SearchPanel => render_search_panel(self),
+                ModalKind::CommandPalette => self.render_command_palette(cx),
+                ModalKind::ShortcutsHelp => self.render_shortcuts_modal(cx),
+                ModalKind::QuickCapture => self.render_prompt_dialog(
+                    "Quick Capture",
+                    "Saved as a Markdown note in Inbox".into(),
+                    "Capture",
+                    cx,
+                ),
+                ModalKind::VaultHealth => self.render_vault_health(cx),
+                ModalKind::ProjectBoard => self.render_project_board(cx),
+                ModalKind::History { note, snapshots } => self.render_history(note, snapshots, cx),
+                ModalKind::HistoryPreview {
+                    note,
+                    snapshot,
+                    contents,
+                    expected_current,
+                } => self.render_history_preview(note, snapshot, contents, expected_current, cx),
+                ModalKind::TemplatePicker => self.render_template_picker(cx),
+                ModalKind::DeveloperWorkspace => self.render_developer_workspace(cx),
+                ModalKind::CodeCapture => self.render_prompt_dialog(
+                    "Capture Code Range",
+                    "Read a repository source range into a note under Code Captures.".into(),
+                    "Capture",
+                    cx,
+                ),
+                ModalKind::ConfirmDropImport {
+                    to_import,
                     skip_existing,
                     skip_non_md,
-                )))
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap(px(8.0))
-                        .child(
-                            secondary_button("modal-cancel-drop", "Cancel", self.theme).on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.cancel_drop_import(window, cx);
-                                }),
+                } => div()
+                    .w(px(400.0))
+                    .p(px(18.0))
+                    .rounded(px(8.0))
+                    .bg(theme::OVERLAY)
+                    .border_1()
+                    .border_color(theme::BORDER_STRONG)
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(icon("clipboard-copy", 16.0, theme::ACCENT))
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme::FG)
+                                    .child("Import dropped notes?"),
                             ),
-                        )
-                        .child(
-                            div()
-                                .id("modal-confirm-drop")
-                                .px(px(12.0))
-                                .py(px(6.0))
-                                .rounded(px(6.0))
-                                .bg(theme::ACCENT)
-                                .text_sm()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(theme::ACCENT_FG)
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.confirm_drop_import(window, cx);
-                                }))
-                                .child("Import"),
-                        ),
-                )
-                .into_any_element(),
-            ModalKind::ExternalConflict {
-                note,
-                disk_text,
-                local_text,
-            } => self.render_external_conflict(note, disk_text, local_text, cx),
-        };
+                    )
+                    .child(div().text_sm().text_color(theme::MUTED).child(format!(
+                        "Import {to_import} note{}. {} already existed, {} non-Markdown skipped.",
+                        if to_import == 1 { "" } else { "s" },
+                        skip_existing,
+                        skip_non_md,
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.0))
+                            .child(
+                                secondary_button("modal-cancel-drop", "Cancel", self.theme)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.cancel_drop_import(window, cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("modal-confirm-drop")
+                                    .px(px(12.0))
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .bg(theme::ACCENT)
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme::ACCENT_FG)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm_drop_import(window, cx);
+                                    }))
+                                    .child("Import"),
+                            ),
+                    )
+                    .into_any_element(),
+                ModalKind::ExternalConflict {
+                    note,
+                    disk_text,
+                    local_text,
+                } => self.render_external_conflict(note, disk_text, local_text, cx),
+            };
 
         div()
             .id("modal-backdrop")
@@ -4819,7 +4815,7 @@ fn render_backlinks_panel(backlinks: &[crate::backlinks::Backlink]) -> AnyElemen
                 .text_color(theme::MUTED)
                 .child("Backlinks"),
         )
-        .children(backlinks.iter().map(|bl| render_backlink_row(bl)))
+        .children(backlinks.iter().map(render_backlink_row))
         .into_any_element()
 }
 
