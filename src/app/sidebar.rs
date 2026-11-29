@@ -347,7 +347,16 @@ fn render_tags(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> impl IntoEl
 }
 
 fn render_file_explorer(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> impl IntoElement {
-    let rows = root.tree_rows.clone();
+    let filter = root.file_filter.to_lowercase();
+    let rows: Vec<TreeRow> = if filter.is_empty() {
+        root.tree_rows.clone()
+    } else {
+        root.tree_rows
+            .iter()
+            .filter(|row| row.name.to_lowercase().contains(&filter))
+            .cloned()
+            .collect()
+    };
     let selected_path = root.selected_entry.clone();
     let active_note_path = root.active_note().map(|n| n.as_path().to_path_buf());
     let has_selection = selected_path.is_some();
@@ -360,6 +369,12 @@ fn render_file_explorer(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> im
         .flex()
         .flex_col()
         .overflow_hidden()
+        .child(
+            div()
+                .px(px(8.0))
+                .py(px(4.0))
+                .child(root.file_filter_field.clone().into_any_element()),
+        )
         .when(has_selection, |el| {
             let sel_label = selected_path
                 .as_ref()

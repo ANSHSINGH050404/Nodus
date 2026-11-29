@@ -68,6 +68,9 @@ pub struct NodusRoot {
     pub history: NavigationHistory,
     pub expanded_folders: HashSet<PathBuf>,
     pub tree_rows: Vec<TreeRow>,
+    pub file_filter: String,
+    pub file_filter_field: Entity<TextField>,
+    pub file_filter_subscription: Option<Subscription>,
     pub selected_entry: Option<PathBuf>,
     pub sidebar_mode: SidebarMode,
     pub selected_tag: Option<String>,
@@ -157,6 +160,18 @@ impl NodusRoot {
                 }
             },
         );
+
+        let file_filter_field = cx.new(|cx| TextField::new("Filter files...", cx));
+        let file_filter_subscription = cx.subscribe_in(
+            &file_filter_field,
+            window,
+            |this, _, event: &TextFieldEvent, _, cx| {
+                if let TextFieldEvent::Changed(value) = event {
+                    this.file_filter = value.clone();
+                    cx.notify();
+                }
+            },
+        );
         let mut root = Self {
             persisted: Mutex::new(persisted),
             runtime: None,
@@ -168,6 +183,9 @@ impl NodusRoot {
             history: NavigationHistory::new(),
             expanded_folders: HashSet::new(),
             tree_rows: Vec::new(),
+            file_filter: String::new(),
+            file_filter_field,
+            file_filter_subscription: Some(file_filter_subscription),
             selected_entry: None,
             sidebar_mode: SidebarMode::Files,
             selected_tag: None,
@@ -626,6 +644,9 @@ impl NodusRoot {
         self.selected_tag = None;
         self.sidebar_search_query.clear();
         self.sidebar_search_results.clear();
+        self.file_filter.clear();
+        self.file_filter_field
+            .update(cx, |field, cx| field.set_text("", false, cx));
         self.graph_cache = None;
         self.graph_cache_layout = None;
         self.graph_cache_revision = 0;
