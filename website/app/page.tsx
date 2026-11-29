@@ -3,7 +3,7 @@ import { ArrowDownRight, FileText, Folder, GitBranch, Link2, Search, Sparkles } 
 import ProductStage from './product-stage'
 
 // Bump RELEASE_VERSION to match each published GitHub release tag.
-const RELEASE_VERSION = '0.1.0'
+const RELEASE_VERSION = '0.1.1'
 const INSTALLER_URL = `https://github.com/ANSHSINGH050404/Nodus/releases/latest/download/Nodus-Setup-${RELEASE_VERSION}.exe`
 const CHECKSUM_URL = `${INSTALLER_URL}.sha256`
 const RELEASE_NOTES_URL = `https://github.com/ANSHSINGH050404/Nodus/releases/tag/v${RELEASE_VERSION}`
