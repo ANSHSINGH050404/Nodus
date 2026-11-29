@@ -51,13 +51,13 @@ vault changes for desktop sync.
 - `Ctrl/Cmd+Shift+C` opens Quick Capture and creates a Markdown note in `Inbox`.
 - `Ctrl/Cmd+S` saves the current note. Edited notes also autosave after typing
   pauses. Nodus preserves the previous version before replacing a file.
-- Choose **Sync Git Vault** from the command palette to run `git pull --rebase`
+- Choose **Sync Git Workspace** from the command palette to run `git pull --rebase`
   followed by `git push` for the open workspace. It uses the remote and
   credentials already configured in Git. Commit local changes first; the
   command does not stage or commit files for you.
-- Open the command palette with `Ctrl/Cmd+Shift+P` to check Vault Health, open
+- Open the command palette with `Ctrl/Cmd+Shift+P` to check Workspace Health, open
   the Project Board, view the active note's history, or create from a template.
-- Vault Health lists orphan notes, unresolved WikiLinks, and missing local
+- Workspace Health lists orphan notes, unresolved WikiLinks, and missing local
   image or file embeds. Selecting a finding opens its source note.
 - The Project Board groups notes by the `status` frontmatter property. It reads
   a safe subset of top-level scalar and list properties and does not modify
@@ -74,7 +74,7 @@ file. Link a note to a repository line range with this syntax:
 ```
 
 Code references are separate from WikiLinks, so they do not appear as missing
-notes in Vault Health. Choose **Capture Code Range**, enter a repository path
+notes in Workspace Health. Choose **Capture Code Range**, enter a repository path
 and one-based line range such as `src/app/mod.rs#L12-L28`, and Nodus creates a
 Markdown note under `Code Captures` with the reference and local source text.
 The feature reads Git and source files only. It does not commit, stage, edit,

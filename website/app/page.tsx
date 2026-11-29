@@ -103,7 +103,7 @@ export default function Home() {
         <div className="local-copy">
           <h2>Your notes are<br /><span className="serif-italic">just files.</span></h2>
           <p>Nodus works directly with a folder of Markdown files. No proprietary database between you and your writing. Open your notes in another editor, back them up your way, and keep control of the place your ideas live.</p>
-          <div className="file-example"><div className="file-example-top"><span><Folder size={14} /> my-vault</span><span>YOUR FILES</span></div><div className="file-row"><FileText size={15} /><span>Ideas.md</span><span className="file-ext">.md</span></div><div className="file-row"><FileText size={15} /><span>Reading notes.md</span><span className="file-ext">.md</span></div><div className="file-row"><FileText size={15} /><span>Daily</span><span className="file-ext">/ folder</span></div></div>
+          <div className="file-example"><div className="file-example-top"><span><Folder size={14} /> my-workspace</span><span>YOUR FILES</span></div><div className="file-row"><FileText size={15} /><span>Ideas.md</span><span className="file-ext">.md</span></div><div className="file-row"><FileText size={15} /><span>Reading notes.md</span><span className="file-ext">.md</span></div><div className="file-row"><FileText size={15} /><span>Daily</span><span className="file-ext">/ folder</span></div></div>
         </div>
       </section>
 
