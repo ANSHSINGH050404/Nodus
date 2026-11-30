@@ -70,6 +70,14 @@ The network of notes connected by resolved WikiLinks. The **local graph** shows
 one note and its neighbors; the **global graph** shows the whole workspace.
 _Avoid_: Map, network view
 
+**Trace**:
+A visual highlight of a note and its immediate neighbors in the graph.
+_Avoid_: Hover, focus
+
+**Graph sound**:
+Synthesized, user-initiated audio feedback for graph interactions (trace, open, toggle).
+_Avoid_: Background music, ambient sound, UI sound
+
 **Session**:
 The set of open tabs, the active tab, and the reading mode for one workspace.
 A session is restored the next time the workspace opens.

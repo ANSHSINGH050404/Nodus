@@ -12,7 +12,6 @@ use crate::history::HistoryStore;
 use crate::history::SnapshotInfo;
 use crate::index::NoteIndex;
 use crate::notes::NoteId;
-use crate::search::SearchHit;
 use crate::workspace::{FileKind, FileNode, Workspace};
 
 #[derive(Clone, Debug, PartialEq, Eq)]

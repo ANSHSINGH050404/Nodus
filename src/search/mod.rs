@@ -108,7 +108,8 @@ impl SearchIndex {
         if terms.is_empty() || limit == 0 {
             return Vec::new();
         }
-        let mut hits = Vec::new();
+        // First pass: cheaply score every matching doc without building snippets.
+        let mut candidates: Vec<(i64, NoteId, String, usize, bool)> = Vec::new();
         for (note, doc) in &self.docs {
             let mut score = 0i64;
             let mut body_matches = 0usize;
@@ -141,10 +142,23 @@ impl SearchIndex {
             if title_match {
                 score += 200;
             }
+            candidates.push((score, note.clone(), doc.title.clone(), body_matches, title_match));
+        }
+        // Sort and keep only the top `limit` before building snippets.
+        candidates.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| a.2.to_lowercase().cmp(&b.2.to_lowercase()))
+                .then_with(|| a.1.cmp(&b.1))
+        });
+        candidates.truncate(limit);
+
+        let mut hits = Vec::with_capacity(candidates.len());
+        for (score, note, title, body_matches, title_match) in candidates {
+            let doc = self.docs.get(&note).unwrap();
             let (snippet, match_range) = doc.snippet(&terms);
             hits.push(SearchHit {
-                note: note.clone(),
-                title: doc.title.clone(),
+                note,
+                title,
                 score,
                 snippet,
                 match_range,
@@ -152,13 +166,6 @@ impl SearchIndex {
                 title_match,
             });
         }
-        hits.sort_by(|a, b| {
-            b.score
-                .cmp(&a.score)
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-                .then_with(|| a.note.cmp(&b.note))
-        });
-        hits.truncate(limit);
         hits
     }
 }

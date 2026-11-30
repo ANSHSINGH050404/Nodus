@@ -7,6 +7,10 @@
 
 use std::ops::Range;
 
+use crate::app::actions::*;
+use crate::app::theme;
+use crate::markdown::{HighlightedLine, Role, highlight_document};
+use crate::notes::{EditKind, NoteBuffer};
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, Entity, EntityInputHandler,
     EventEmitter, FocusHandle, Focusable, Font, GlobalElementId, Hsla, LayoutId, MouseButton,
@@ -14,12 +18,6 @@ use gpui::{
     ShapedLine, Style, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill, font, point,
     prelude::*, px,
 };
-use unicode_segmentation::UnicodeSegmentation;
-
-use crate::app::actions::*;
-use crate::app::theme;
-use crate::markdown::{HighlightedLine, Role, highlight_document};
-use crate::notes::{EditKind, NoteBuffer};
 
 #[derive(Clone, Debug)]
 pub enum EditorEvent {
@@ -38,6 +36,7 @@ pub struct NoteEditor {
     buffer: NoteBuffer,
     highlighted: Vec<HighlightedLine>,
     line_offsets: Vec<usize>,
+    #[allow(dead_code)]
     shaped: Vec<ShapedLine>,
     content_width: f32,
     content_height: f32,
@@ -148,11 +147,9 @@ impl NoteEditor {
     fn analyze(text: &str) -> (Vec<HighlightedLine>, Vec<usize>) {
         let highlighted = highlight_document(text);
         let mut line_offsets = vec![0usize];
-        let mut start = 0usize;
         for (pos, ch) in text.char_indices() {
             if ch == '\n' {
-                start = pos + 1;
-                line_offsets.push(start);
+                line_offsets.push(pos + 1);
             }
         }
         (highlighted, line_offsets)
@@ -740,7 +737,7 @@ impl Element for EditorTextElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        self.editor.update(cx, |editor, cx| {
+        self.editor.update(cx, |editor, _cx| {
             editor.ensure_shaped(window);
             let scroll_y = editor.scroll_y;
             let viewport = bounds;
@@ -764,7 +761,7 @@ impl Element for EditorTextElement {
             let base_style = window.text_style();
             let base_font = base_style.font();
             let base_color = base_style.color;
-            let text = editor.buffer.text();
+            let _text = editor.buffer.text();
 
             let mut slots = Vec::with_capacity(last.saturating_sub(first));
             let mut y = first as f32 * LINE_HEIGHT - scroll_y;
@@ -805,7 +802,7 @@ impl Element for EditorTextElement {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&gpui::InspectorElementId>,
-        bounds: Bounds<Pixels>,
+        _bounds: Bounds<Pixels>,
         _: &mut Self::RequestLayoutState,
         prepaint: &mut Self::PrepaintState,
         window: &mut Window,
@@ -813,7 +810,7 @@ impl Element for EditorTextElement {
     ) {
         let (
             focused,
-            cursor,
+            _cursor,
             cursor_line,
             cursor_in_line,
             selection,
@@ -840,7 +837,7 @@ impl Element for EditorTextElement {
 
         for slot in &prepaint.slots {
             let number = format!("{}", slot.index + 1);
-            let base_style = window.text_style();
+            let _base_style = window.text_style();
             let font = font(theme::MONO_FONT);
             let runs = vec![TextRun {
                 len: number.len(),
@@ -854,7 +851,7 @@ impl Element for EditorTextElement {
                 window
                     .text_system()
                     .shape_line(number.clone().into(), px(FONT_SIZE), &runs, None);
-            number_line.paint(
+            let _ = number_line.paint(
                 point(prepaint.viewport.origin.x + px(6.0), slot.bounds.origin.y),
                 px(LINE_HEIGHT),
                 window,
@@ -921,7 +918,7 @@ impl Element for EditorTextElement {
                 ));
             }
 
-            slot.line.paint(origin, px(LINE_HEIGHT), window, cx);
+            let _ = slot.line.paint(origin, px(LINE_HEIGHT), window, cx);
         }
 
         // Scrollbar thumb.

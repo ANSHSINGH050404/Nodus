@@ -11,9 +11,14 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default)]
 pub struct NoteIndex {
+    /// Stored note texts, kept so the full-text index can be built lazily.
+    note_texts: Vec<(NoteId, String)>,
     links: LinkIndex,
-    search: SearchIndex,
+    /// Full-text index, built on first search to save memory when search is unused.
+    search: Option<SearchIndex>,
     tags: BTreeMap<String, Vec<NoteId>>,
+    /// Monotonic counter bumped whenever the link index changes, for cache invalidation.
+    links_revision: u64,
 }
 
 impl NoteIndex {
@@ -23,19 +28,20 @@ impl NoteIndex {
 
     pub fn build(notes: impl IntoIterator<Item = (NoteId, String)>) -> Self {
         let entries: Vec<(NoteId, String)> = notes.into_iter().collect();
-        let mut search = SearchIndex::new();
         let mut tags: BTreeMap<String, Vec<NoteId>> = BTreeMap::new();
         for (note, text) in &entries {
-            search.insert(note.clone(), &note.title(), text);
             for tag in extract_tags(text) {
                 tags.entry(tag).or_default().push(note.clone());
             }
         }
-        let links = LinkIndex::build(entries);
+        let links = LinkIndex::build(entries.clone());
+        // Full-text search is built lazily on first query to keep idle memory low.
         Self {
+            note_texts: entries,
             links,
-            search,
+            search: None,
             tags,
+            links_revision: 1,
         }
     }
 
@@ -53,30 +59,51 @@ impl NoteIndex {
 
     /// Replace a note's text after a save.
     pub fn update(&mut self, note: NoteId, text: &str) {
+        // Keep the stored text in sync so a lazily-built search index sees it.
+        if let Some(existing) = self.note_texts.iter_mut().find(|(n, _)| n == &note) {
+            existing.1 = text.to_string();
+        } else {
+            self.note_texts.push((note.clone(), text.to_string()));
+        }
         self.remove_tags_for(&note);
         self.insert_tags_for(&note, text);
         self.links.update(note.clone(), text);
-        self.search.insert(note.clone(), &note.title(), text);
+        self.links_revision = self.links_revision.wrapping_add(1);
+        if let Some(search) = &mut self.search {
+            search.insert(note.clone(), &note.title(), text);
+        }
     }
 
     /// Add a note that was just created. This re-resolves links across the
     /// workspace, because the new note may satisfy a previously missing link.
     pub fn add(&mut self, note: NoteId, text: &str) {
+        self.note_texts.push((note.clone(), text.to_string()));
         self.remove_tags_for(&note);
         self.insert_tags_for(&note, text);
-        self.search.insert(note.clone(), &note.title(), text);
+        if let Some(search) = &mut self.search {
+            search.insert(note.clone(), &note.title(), text);
+        }
         self.links.insert(note, text);
+        self.links_revision = self.links_revision.wrapping_add(1);
     }
 
     pub fn remove(&mut self, note: &NoteId) {
+        self.note_texts.retain(|(n, _)| n != note);
         self.remove_tags_for(note);
         self.links.remove(note);
-        self.search.remove(note);
+        self.links_revision = self.links_revision.wrapping_add(1);
+        if let Some(search) = &mut self.search {
+            search.remove(note);
+        }
     }
 
     pub fn clear(&mut self) {
+        self.note_texts.clear();
         self.links.clear();
-        self.search.clear();
+        self.links_revision = self.links_revision.wrapping_add(1);
+        if let Some(search) = &mut self.search {
+            search.clear();
+        }
         self.tags.clear();
     }
 
@@ -96,8 +123,9 @@ impl NoteIndex {
         self.links.unresolved()
     }
 
-    pub fn search(&self, query: &str, limit: usize) -> Vec<SearchHit> {
-        self.search.search(query, limit)
+    pub fn search(&mut self, query: &str, limit: usize) -> Vec<SearchHit> {
+        self.ensure_search();
+        self.search.as_ref().unwrap().search(query, limit)
     }
 
     pub fn tags(&self) -> &BTreeMap<String, Vec<NoteId>> {
@@ -121,8 +149,24 @@ impl NoteIndex {
         &self.links
     }
 
-    pub fn search_index(&self) -> &SearchIndex {
-        &self.search
+    pub fn links_revision(&self) -> u64 {
+        self.links_revision
+    }
+
+    pub fn search_index(&self) -> Option<&SearchIndex> {
+        self.search.as_ref()
+    }
+
+    /// Build the full-text index on first use, so idle memory stays low.
+    fn ensure_search(&mut self) {
+        if self.search.is_some() {
+            return;
+        }
+        let mut search = SearchIndex::new();
+        for (note, text) in &self.note_texts {
+            search.insert(note.clone(), &note.title(), text);
+        }
+        self.search = Some(search);
     }
 }
 
@@ -143,7 +187,7 @@ mod tests {
 
     #[test]
     fn links_and_search_share_one_corpus() {
-        let index = index();
+        let mut index = index();
         assert_eq!(index.note_count(), 2);
         assert_eq!(index.backlinks(&note("B.md")).len(), 1);
         assert_eq!(index.search("local graph", 10).len(), 1);

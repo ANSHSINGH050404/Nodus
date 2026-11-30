@@ -41,12 +41,21 @@ impl Default for SessionState {
     }
 }
 
+fn default_graph_motion() -> bool {
+    true
+}
+
 /// Everything Nodus remembers between launches.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppState {
     pub last_workspace: Option<PathBuf>,
     pub recent_workspaces: Vec<PathBuf>,
+    /// Global graph presentation preferences.
+    #[serde(default)]
+    pub graph_sound: bool,
+    #[serde(default = "default_graph_motion")]
+    pub graph_motion: bool,
     /// Keyed by [`workspace_key`].
     pub sessions: BTreeMap<String, SessionState>,
 }

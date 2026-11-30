@@ -43,7 +43,7 @@ use crate::developer_workspace::{
     CodeLocation, DeveloperWorkspace, RepositoryState, read_code_location,
 };
 use crate::extensions::{LoadedTemplate, TemplateCatalog};
-use crate::graph::{Graph, layout as graph_layout};
+use crate::graph::Graph;
 use crate::history::SnapshotInfo;
 use crate::index::NoteIndex;
 use crate::notes::NoteId;
@@ -51,6 +51,7 @@ use crate::persistence::{AppState as PersistedState, SessionState, reconcile_ses
 use crate::project_views::{ProjectBoard, ProjectView, build_board};
 use crate::search::SearchHit;
 use crate::vault_health::{VaultHealthReport, analyze_vault};
+use crate::update;
 use crate::workspace::{
     FileKind, Workspace, atomic_write, create_folder, create_note, create_note_with_contents,
     delete_entry, modified_time, move_entry, open_external, read_note, rename_entry,
@@ -67,11 +68,15 @@ pub struct NodusRoot {
     pub history: NavigationHistory,
     pub expanded_folders: HashSet<PathBuf>,
     pub tree_rows: Vec<TreeRow>,
+    pub file_filter: String,
+    pub file_filter_field: Entity<TextField>,
+    pub file_filter_subscription: Option<Subscription>,
     pub selected_entry: Option<PathBuf>,
     pub sidebar_mode: SidebarMode,
     pub selected_tag: Option<String>,
     pub sidebar_search_query: String,
     pub sidebar_search_field: Entity<TextField>,
+    pub sidebar_search_results: Vec<crate::search::SearchHit>,
     pub sidebar_search_subscription: Option<Subscription>,
     pub sidebar_open: bool,
     pub sidebar_width: f32,
@@ -79,6 +84,17 @@ pub struct NodusRoot {
     pub backlinks_open: bool,
     pub graph_open: bool,
     pub graph_local: bool,
+    pub graph_cache: Option<crate::graph::Graph>,
+    pub graph_cache_layout: Option<crate::graph::GraphLayout>,
+    pub graph_cache_revision: u64,
+    pub graph_cache_local: bool,
+    pub graph_cache_active: Option<NoteId>,
+    pub graph_pan: (f32, f32),
+    pub graph_zoom: f32,
+    pub graph_dragging: bool,
+    pub graph_drag_last: Option<(f32, f32)>,
+    pub graph_hovered: Option<NoteId>,
+    pub graph_depth: usize,
     pub theme: Theme,
     pub split_active: bool,
     pub split_vertical: bool,
@@ -91,6 +107,7 @@ pub struct NodusRoot {
     pub quick_switcher_selected: usize,
     pub search_query: String,
     pub search_results: Vec<SearchHit>,
+    pub search_request_id: u64,
     pub search_selected: usize,
     pub toasts: Vec<Toast>,
     pub next_toast_id: u64,
@@ -110,6 +127,8 @@ pub struct NodusRoot {
     pub drag_target: Option<PathBuf>,
     pub pending_drag_source: Option<PathBuf>,
     pub pending_drag_target: Option<PathBuf>,
+    pub update_available: Option<update::UpdateInfo>,
+    pub checking_update: bool,
 }
 
 impl Focusable for NodusRoot {
@@ -132,6 +151,23 @@ impl NodusRoot {
             |this, _, event: &TextFieldEvent, _, cx| {
                 if let TextFieldEvent::Changed(value) = event {
                     this.sidebar_search_query = value.clone();
+                    if let Some(rt) = &mut this.runtime {
+                        this.sidebar_search_results = rt.index.search(&value, 100);
+                    } else {
+                        this.sidebar_search_results.clear();
+                    }
+                    cx.notify();
+                }
+            },
+        );
+
+        let file_filter_field = cx.new(|cx| TextField::new("Filter files...", cx));
+        let file_filter_subscription = cx.subscribe_in(
+            &file_filter_field,
+            window,
+            |this, _, event: &TextFieldEvent, _, cx| {
+                if let TextFieldEvent::Changed(value) = event {
+                    this.file_filter = value.clone();
                     cx.notify();
                 }
             },
@@ -147,11 +183,15 @@ impl NodusRoot {
             history: NavigationHistory::new(),
             expanded_folders: HashSet::new(),
             tree_rows: Vec::new(),
+            file_filter: String::new(),
+            file_filter_field,
+            file_filter_subscription: Some(file_filter_subscription),
             selected_entry: None,
             sidebar_mode: SidebarMode::Files,
             selected_tag: None,
             sidebar_search_query: String::new(),
             sidebar_search_field,
+            sidebar_search_results: Vec::new(),
             sidebar_search_subscription: Some(sidebar_search_subscription),
             sidebar_open: true,
             sidebar_width: 268.0,
@@ -159,6 +199,17 @@ impl NodusRoot {
             backlinks_open: true,
             graph_open: false,
             graph_local: false,
+            graph_cache: None,
+            graph_cache_layout: None,
+            graph_cache_revision: 0,
+            graph_cache_local: false,
+            graph_cache_active: None,
+            graph_pan: (0.0, 0.0),
+            graph_zoom: 1.0,
+            graph_dragging: false,
+            graph_drag_last: None,
+            graph_hovered: None,
+            graph_depth: 2,
             theme: Theme::dark(),
             split_active: false,
             split_vertical: true,
@@ -171,6 +222,7 @@ impl NodusRoot {
             quick_switcher_selected: 0,
             search_query: String::new(),
             search_results: Vec::new(),
+            search_request_id: 0,
             search_selected: 0,
             toasts: Vec::new(),
             next_toast_id: 1,
@@ -194,12 +246,15 @@ impl NodusRoot {
             drag_target: None,
             pending_drag_source: None,
             pending_drag_target: None,
+            update_available: None,
+            checking_update: false,
         };
 
         window.set_window_title("Nodus");
         if let Some(path) = initial_workspace {
             root.load_workspace_async(path, false, window, cx);
         }
+        root.check_for_updates(cx, false);
         root
     }
 
@@ -243,6 +298,54 @@ impl NodusRoot {
         })
         .detach();
         cx.notify();
+    }
+
+    pub fn check_for_updates(&mut self, cx: &mut Context<Self>, notify: bool) {
+        if self.checking_update {
+            return;
+        }
+        self.checking_update = true;
+        cx.notify();
+
+        let http = cx.http_client();
+        cx.spawn(async move |weak, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { update::check(http).await })
+                .await;
+
+            let _ = weak.update(cx, |this, cx| {
+                this.checking_update = false;
+                let had_update = result.is_some();
+                this.update_available = result;
+
+                if notify || had_update {
+                    if let Some(info) = &this.update_available {
+                        this.push_toast(
+                            ToastKind::Info,
+                            format!("Nodus {} is available", info.version),
+                            cx,
+                        );
+                    } else if notify {
+                        this.push_toast(ToastKind::Info, "You're up to date", cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_update(&mut self, cx: &mut Context<Self>) {
+        if let Some(info) = &self.update_available {
+            let url = info
+                .installer_url
+                .clone()
+                .unwrap_or_else(|| info.release_url.clone());
+            let _ = open::that(&url);
+        } else {
+            self.check_for_updates(cx, true);
+        }
     }
 
     pub fn load_workspace_async(
@@ -540,6 +643,20 @@ impl NodusRoot {
         self.selected_entry = None;
         self.selected_tag = None;
         self.sidebar_search_query.clear();
+        self.sidebar_search_results.clear();
+        self.file_filter.clear();
+        self.file_filter_field
+            .update(cx, |field, cx| field.set_text("", false, cx));
+        self.graph_cache = None;
+        self.graph_cache_layout = None;
+        self.graph_cache_revision = 0;
+        self.graph_cache_active = None;
+        self.graph_pan = (0.0, 0.0);
+        self.graph_zoom = 1.0;
+        self.graph_dragging = false;
+        self.graph_drag_last = None;
+        self.graph_hovered = None;
+        self.graph_depth = 2;
         self.sidebar_search_field
             .update(cx, |field, cx| field.set_text("", false, cx));
         self.sidebar_width = session.sidebar_width;
@@ -609,7 +726,7 @@ impl NodusRoot {
         &mut self,
         note: NoteId,
         record_history: bool,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let default_reading = self
@@ -1226,7 +1343,7 @@ impl NodusRoot {
                 this.refresh_workspace_sync(cx);
                 match result {
                     Ok(()) => {
-                        this.push_toast(ToastKind::Success, "Vault synced", cx);
+                        this.push_toast(ToastKind::Success, "Workspace synced", cx);
                     }
                     Err(_) => this.push_toast(ToastKind::Error, "Git sync failed. Check the remote, credentials, and uncommitted changes in your Git client.", cx),
                 }
@@ -1711,7 +1828,7 @@ impl NodusRoot {
     pub fn handle_file_drop(
         &mut self,
         event: &FileDropEvent,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
@@ -1741,22 +1858,14 @@ impl NodusRoot {
     }
 
     /// Confirm a pre-planned drop import (user clicked Confirm in the dialog).
-    pub fn confirm_drop_import(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn confirm_drop_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.execute_drop_import(window, cx);
         self.modal = None;
         cx.notify();
     }
 
     /// Cancel a pre-planned drop import (user clicked Cancel in the dialog).
-    pub fn cancel_drop_import(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn cancel_drop_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pending_drop_files.clear();
         self.pending_drop_skip_existing = 0;
         self.pending_drop_skip_non_md = 0;
@@ -1766,22 +1875,14 @@ impl NodusRoot {
     }
 
     /// Confirm a drag-and-drop move (user clicked Confirm in the dialog).
-    pub fn confirm_drag_move(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn confirm_drag_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.execute_drag_move(window, cx);
         self.modal = None;
         cx.notify();
     }
 
     /// Cancel a drag-and-drop move (user clicked Cancel in the dialog).
-    pub fn cancel_drag_move(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn cancel_drag_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pending_drag_source = None;
         self.pending_drag_target = None;
         self.modal = None;
@@ -1790,11 +1891,7 @@ impl NodusRoot {
     }
 
     /// Execute a pre-planned drag move (called after user confirms).
-    fn execute_drag_move(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn execute_drag_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let source = match self.pending_drag_source.take() {
             Some(s) => s,
             None => return,
@@ -1827,11 +1924,7 @@ impl NodusRoot {
                 self.selected_entry = Some(new_relative);
             }
             Err(error) => {
-                self.push_toast(
-                    ToastKind::Error,
-                    format!("Could not move: {error}"),
-                    cx,
-                );
+                self.push_toast(ToastKind::Error, format!("Could not move: {error}"), cx);
             }
         }
 
@@ -1883,7 +1976,7 @@ impl NodusRoot {
                         continue;
                     }
                 };
-                let target_path = root.join(&relative);
+                let target_path = root.join(relative);
                 if target_path.exists() {
                     skip_existing += 1;
                     continue;
@@ -1954,7 +2047,10 @@ impl NodusRoot {
                 if !is_markdown {
                     continue;
                 }
-                let Ok(relative) = entry_path.strip_prefix(folder_root).map(|r| r.to_path_buf()) else {
+                let Ok(relative) = entry_path
+                    .strip_prefix(folder_root)
+                    .map(|r| r.to_path_buf())
+                else {
                     continue;
                 };
                 let note_id = match NoteId::parse(&relative) {
@@ -1972,11 +2068,7 @@ impl NodusRoot {
     }
 
     /// Execute a pre-planned drop import (called after user confirms).
-    fn execute_drop_import(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn execute_drop_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let files = std::mem::take(&mut self.pending_drop_files);
         let skip_existing = self.pending_drop_skip_existing;
         let skip_non_md = self.pending_drop_skip_non_md;
@@ -2000,12 +2092,18 @@ impl NodusRoot {
                     }
                 };
 
-                if let Err(_) = create_note_with_contents(
+                if create_note_with_contents(
                     &root,
                     target_relative.parent().unwrap_or(Path::new("")),
-                    target_relative.file_name().unwrap().to_string_lossy().as_ref(),
+                    target_relative
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .as_ref(),
                     &contents,
-                ) {
+                )
+                .is_err()
+                {
                     failed += 1;
                     continue;
                 }
@@ -2953,6 +3051,37 @@ impl NodusRoot {
                             }),
                         ),
                     )
+                    .child(
+                        div()
+                            .id("hdr-update")
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .rounded(px(5.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(self.update_available.is_some(), |el| {
+                                el.bg(self.theme.accent_soft)
+                            })
+                            .cursor_pointer()
+                            .hover(|s| s.bg(self.theme.surface_hover))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_update(cx);
+                            }))
+                            .child(icon(
+                                if self.checking_update {
+                                    "refresh"
+                                } else {
+                                    "update"
+                                },
+                                14.0,
+                                if self.update_available.is_some() {
+                                    self.theme.accent
+                                } else {
+                                    self.theme.muted
+                                },
+                            )),
+                    )
                     .child(icon_button("hdr-help", "help", false, self.theme).on_click(
                         cx.listener(|this, _, window, cx| {
                             this.show_shortcuts(&ShowShortcuts, window, cx);
@@ -2961,7 +3090,7 @@ impl NodusRoot {
             )
     }
 
-    fn render_main_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_main_area(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex_1()
             .min_w_0()
@@ -3048,7 +3177,7 @@ impl NodusRoot {
             }))
     }
 
-    fn render_active_content(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_active_content(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.runtime.is_none() {
             return self.render_welcome_screen(cx).into_any_element();
         }
@@ -3084,7 +3213,10 @@ impl NodusRoot {
                     return div().into_any_element();
                 };
                 let content = if note_tab.reading {
-                    let text = editor.read(cx).text().to_string();
+                    // Borrow the text instead of cloning the whole note on every
+                    // render; render_markdown_preview builds owned elements from it.
+                    let editor = editor.read(cx);
+                    let text = editor.text();
                     let root = self
                         .runtime
                         .as_ref()
@@ -3092,7 +3224,7 @@ impl NodusRoot {
                         .workspace
                         .root()
                         .to_path_buf();
-                    render_markdown_preview(&note_tab.note, &text, &root).into_any_element()
+                    render_markdown_preview(&note_tab.note, text, &root).into_any_element()
                 } else {
                     editor.clone().into_any_element()
                 };
@@ -3136,21 +3268,38 @@ impl NodusRoot {
         }
     }
 
-    fn render_graph_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_graph_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let runtime = self.runtime.as_ref().expect("graph requires a workspace");
-        let mut graph = Graph::build(runtime.index.links());
-        if self.graph_local {
-            if let Some(note) = self.active_note() {
-                graph = graph.local(note, 2);
+        let rev = runtime.index.links_revision();
+        let active = self.active_note().cloned();
+        let needs_rebuild = self.graph_cache.is_none()
+            || self.graph_cache_revision != rev
+            || self.graph_cache_local != self.graph_local
+            || self.graph_cache_active != active;
+        if needs_rebuild {
+            let mut graph = Graph::build(runtime.index.links());
+            if self.graph_local {
+                if let Some(note) = &active {
+                    graph = graph.local(note, self.graph_depth.clamp(1, 3));
+                }
             }
+            if graph.nodes.len() > 500 {
+                graph.nodes.truncate(500);
+                let visible: HashSet<_> =
+                    graph.nodes.iter().map(|node| node.note.clone()).collect();
+                graph
+                    .edges
+                    .retain(|edge| visible.contains(&edge.source) && visible.contains(&edge.target));
+            }
+            let layout = crate::graph::layout(&graph, 620.0, 100);
+            self.graph_cache = Some(graph);
+            self.graph_cache_layout = Some(layout);
+            self.graph_cache_revision = rev;
+            self.graph_cache_local = self.graph_local;
+            self.graph_cache_active = active;
         }
-        if graph.nodes.len() > 220 {
-            graph.nodes.truncate(220);
-            let visible: HashSet<_> = graph.nodes.iter().map(|node| node.note.clone()).collect();
-            graph
-                .edges
-                .retain(|edge| visible.contains(&edge.source) && visible.contains(&edge.target));
-        }
+        let graph = self.graph_cache.as_ref().unwrap();
+        let positions = self.graph_cache_layout.as_ref().unwrap().positions.clone();
         if graph.nodes.is_empty() {
             return div()
                 .flex_1()
@@ -3161,174 +3310,268 @@ impl NodusRoot {
                 .text_color(theme::MUTED)
                 .child("No linked notes yet. Add [[WikiLinks]] to see them in the graph.");
         }
+
         const GRAPH_SIZE: f32 = 620.0;
-        let positions = graph_layout(&graph, GRAPH_SIZE, 100).positions;
-        let edges = graph
+        let scale = self.graph_zoom.clamp(0.3, 4.0);
+        let (pan_x, pan_y) = self.graph_pan;
+        let hovered = self.graph_hovered.clone();
+        let neighbor_set: HashSet<NoteId> = hovered
+            .as_ref()
+            .map(|h| graph.neighbors(h).into_iter().cloned().collect())
+            .unwrap_or_default();
+
+        let edges: Vec<(f32, f32, f32, f32, bool)> = graph
             .edges
             .iter()
-            .filter_map(|edge| Some((positions.get(&edge.source)?, positions.get(&edge.target)?)))
-            .map(|(a, b)| (a.x, a.y, b.x, b.y))
-            .collect::<Vec<_>>();
-        let nodes = graph
-            .nodes
-            .iter()
-            .map(|node| {
-                (
-                    node.note.clone(),
-                    node.title.clone(),
-                    node.degree,
-                    positions.get(&node.note).copied(),
-                )
+            .filter_map(|edge| {
+                let a = positions.get(&edge.source)?;
+                let b = positions.get(&edge.target)?;
+                let hot = hovered
+                    .as_ref()
+                    .map(|h| h == &edge.source || h == &edge.target)
+                    .unwrap_or(false);
+                Some((a.x, a.y, b.x, b.y, hot))
             })
-            .collect::<Vec<_>>();
+            .collect();
+
+        let mut node_elements: Vec<AnyElement> = Vec::new();
+        for (idx, node) in graph.nodes.iter().enumerate() {
+            let Some(pos) = positions.get(&node.note) else {
+                continue;
+            };
+            let sx = pos.x * scale + pan_x;
+            let sy = pos.y * scale + pan_y;
+            let is_active = self.active_note() == Some(&node.note);
+            let is_hovered = hovered.as_ref() == Some(&node.note);
+            let is_neighbor = neighbor_set.contains(&node.note);
+            let dimmed = hovered.is_some() && !is_hovered && !is_neighbor && !is_active;
+            let radius = (4.0 + (node.degree as f32).sqrt() * 1.6).clamp(4.0, 14.0) * scale.max(0.6);
+            let color = if is_active || is_hovered || is_neighbor {
+                theme::ACCENT
+            } else {
+                theme::MUTED
+            };
+            let note = node.note.clone();
+            let note_for_click = note.clone();
+            let title = node.title.clone();
+            let degree = node.degree;
+            let node_el = div()
+                .id(("graph-node", idx))
+                .absolute()
+                .left(px(sx - radius))
+                .top(px(sy - radius))
+                .w(px(radius * 2.0))
+                .h(px(radius * 2.0))
+                .rounded_full()
+                .bg(color)
+                .when(is_active, |el| el.border_2().border_color(theme::ACCENT))
+                .when(dimmed, |el| el.opacity(0.2))
+                .cursor_pointer()
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        this.graph_hovered = Some(note.clone());
+                    } else if this.graph_hovered.as_ref() == Some(&note) {
+                        this.graph_hovered = None;
+                    }
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_note(note_for_click.clone(), true, window, cx)
+                }))
+                .into_any_element();
+            node_elements.push(node_el);
+            if is_hovered {
+                let label_el = div()
+                    .absolute()
+                    .left(px(sx + radius + 4.0))
+                    .top(px(sy - 8.0))
+                    .px(px(6.0))
+                    .py(px(3.0))
+                    .rounded(px(4.0))
+                    .bg(theme::SURFACE_2)
+                    .border_1()
+                    .border_color(theme::BORDER)
+                    .text_xs()
+                    .text_color(theme::FG)
+                    .child(format!("{} · {} links", title, degree))
+                    .into_any_element();
+                node_elements.push(label_el);
+            }
+        }
+
         let local = self.graph_local;
+        let header = div()
+            .h(px(42.0))
+            .px(px(14.0))
+            .border_b_1()
+            .border_color(theme::BORDER)
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(icon("network", 15.0, theme::ACCENT))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme::FG)
+                            .child(if local { "Local graph" } else { "Graph view" }),
+                    )
+                    .child(div().text_xs().text_color(theme::DIM).child(format!(
+                        "{} notes · {} links · {:.0}%",
+                        graph.nodes.len(),
+                        graph.edges.len(),
+                        self.graph_zoom * 100.0
+                    ))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(6.0))
+                    .child(secondary_button("graph-depth-1", "1", self.theme).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.graph_depth = 1;
+                            this.graph_cache = None;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(secondary_button("graph-depth-2", "2", self.theme).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.graph_depth = 2;
+                            this.graph_cache = None;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(secondary_button("graph-depth-3", "3", self.theme).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.graph_depth = 3;
+                            this.graph_cache = None;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(secondary_button("graph-local", "Local", self.theme).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.graph_local = true;
+                            this.graph_cache = None;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(secondary_button("graph-global", "Global", self.theme).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.graph_local = false;
+                            this.graph_cache = None;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(secondary_button("graph-reset", "Reset", self.theme).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.graph_pan = (0.0, 0.0);
+                            this.graph_zoom = 1.0;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(icon_button("graph-close", "x", false, self.theme).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.toggle_graph(&ToggleGraph, window, cx)
+                        }),
+                    )),
+            );
+
+        let container = div()
+            .id("graph-canvas")
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .overflow_hidden()
+            .bg(theme::BG)
+            .cursor(if self.graph_dragging {
+                gpui::CursorStyle::ClosedHand
+            } else {
+                gpui::CursorStyle::OpenHand
+            })
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                    this.graph_dragging = true;
+                    this.graph_drag_last = Some((f32::from(ev.position.x), f32::from(ev.position.y)));
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+                if this.graph_dragging {
+                    if let Some((lx, ly)) = this.graph_drag_last {
+                        let dx = f32::from(ev.position.x) - lx;
+                        let dy = f32::from(ev.position.y) - ly;
+                        this.graph_pan.0 += dx;
+                        this.graph_pan.1 += dy;
+                        this.graph_drag_last = Some((f32::from(ev.position.x), f32::from(ev.position.y)));
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| {
+                    this.graph_dragging = false;
+                    this.graph_drag_last = None;
+                    cx.notify();
+                }),
+            )
+            .on_scroll_wheel(cx.listener(|this, ev: &gpui::ScrollWheelEvent, _, cx| {
+                let delta_y = match ev.delta {
+                    gpui::ScrollDelta::Lines(p) => p.y * 24.0,
+                    gpui::ScrollDelta::Pixels(p) => f32::from(p.y),
+                };
+                let factor = if delta_y < 0.0 { 1.12 } else { 0.89 };
+                let old = this.graph_zoom;
+                let new = (old * factor).clamp(0.3, 4.0);
+                if (new - old).abs() > f32::EPSILON {
+                    let c = GRAPH_SIZE * 0.5;
+                    this.graph_pan.0 = c - (c - this.graph_pan.0) * (new / old);
+                    this.graph_pan.1 = c - (c - this.graph_pan.1) * (new / old);
+                    this.graph_zoom = new;
+                    cx.notify();
+                }
+            }))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        for (x1, y1, x2, y2, hot) in &edges {
+                            let x1 = bounds.origin.x + px(*x1 * scale + pan_x);
+                            let y1 = bounds.origin.y + px(*y1 * scale + pan_y);
+                            let x2 = bounds.origin.x + px(*x2 * scale + pan_x);
+                            let y2 = bounds.origin.y + px(*y2 * scale + pan_y);
+                            let mut path = PathBuilder::stroke(px(1.0));
+                            path.move_to(point(x1, y1));
+                            path.line_to(point(x2, y2));
+                            let color = if *hot { theme::ACCENT } else { theme::BORDER };
+                            if let Ok(path) = path.build() {
+                                window.paint_path(path, color);
+                            }
+                        }
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .children(node_elements);
+
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
             .overflow_hidden()
-            .child(
-                div()
-                    .h(px(42.0))
-                    .px(px(14.0))
-                    .border_b_1()
-                    .border_color(theme::BORDER)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(icon("network", 15.0, theme::ACCENT))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(theme::FG)
-                                    .child(if local { "Local graph" } else { "Graph view" }),
-                            )
-                            .child(div().text_xs().text_color(theme::DIM).child(format!(
-                                "{} notes · {} links",
-                                graph.nodes.len(),
-                                graph.edges.len()
-                            ))),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(6.0))
-                            .child(
-                                secondary_button("graph-local", "Local", self.theme).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.graph_local = true;
-                                        cx.notify();
-                                    }),
-                                ),
-                            )
-                            .child(
-                                secondary_button("graph-global", "Global", self.theme).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.graph_local = false;
-                                        cx.notify();
-                                    }),
-                                ),
-                            )
-                            .child(icon_button("graph-close", "x", false, self.theme).on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.toggle_graph(&ToggleGraph, window, cx)
-                                }),
-                            )),
-                    ),
-            )
-            .child(
-                div()
-                    .id("graph-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_scroll()
-                    .p(px(20.0))
-                    .child(
-                        div()
-                            .relative()
-                            .w(px(GRAPH_SIZE))
-                            .h(px(GRAPH_SIZE))
-                            .mx_auto()
-                            .rounded(px(10.0))
-                            .bg(theme::BG)
-                            .child(
-                                canvas(
-                                    |_, _, _| (),
-                                    move |bounds, _, window, _| {
-                                        for (x1, y1, x2, y2) in &edges {
-                                            let mut path = PathBuilder::stroke(px(1.2));
-                                            path.move_to(point(
-                                                bounds.origin.x + px(*x1),
-                                                bounds.origin.y + px(*y1),
-                                            ));
-                                            path.line_to(point(
-                                                bounds.origin.x + px(*x2),
-                                                bounds.origin.y + px(*y2),
-                                            ));
-                                            if let Ok(path) = path.build() {
-                                                window.paint_path(path, theme::BORDER_STRONG);
-                                            }
-                                        }
-                                    },
-                                )
-                                .size_full(),
-                            )
-                            .children(nodes.into_iter().enumerate().filter_map(
-                                |(idx, (note, title, degree, pos))| {
-                                    let pos = pos?;
-                                    let left = (pos.x - 54.0).clamp(0.0, GRAPH_SIZE - 112.0);
-                                    let top = (pos.y - 15.0).clamp(0.0, GRAPH_SIZE - 34.0);
-                                    Some(
-                                        div()
-                                            .id(("graph-node", idx))
-                                            .absolute()
-                                            .left(px(left))
-                                            .top(px(top))
-                                            .max_w(px(140.0))
-                                            .px(px(8.0))
-                                            .py(px(5.0))
-                                            .rounded(px(6.0))
-                                            .bg(theme::SURFACE_2)
-                                            .border_1()
-                                            .border_color(if self.active_note() == Some(&note) {
-                                                theme::ACCENT
-                                            } else {
-                                                theme::BORDER
-                                            })
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(theme::SURFACE_HOVER))
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.open_note(note.clone(), true, window, cx)
-                                            }))
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(theme::FG)
-                                                    .overflow_hidden()
-                                                    .whitespace_nowrap()
-                                                    .child(title),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(theme::DIM)
-                                                    .child(format!("{degree} links")),
-                                            ),
-                                    )
-                                },
-                            )),
-                    ),
-            )
+            .child(header)
+            .child(container)
     }
 
-    fn render_split_content(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_split_content(&self, _cx: &mut Context<Self>) -> AnyElement {
         let primary_editor = self
             .split_primary
             .as_ref()
@@ -3656,260 +3899,263 @@ impl NodusRoot {
     }
 
     fn render_modal(&self, modal: ModalKind, cx: &mut Context<Self>) -> impl IntoElement {
-        let content: AnyElement = match modal {
-            ModalKind::NewNote { parent } => self.render_prompt_dialog(
-                "New Note",
-                format!(
-                    "Create in {}",
-                    if parent.as_os_str().is_empty() {
-                        "workspace root".to_string()
-                    } else {
-                        parent.display().to_string()
-                    }
+        let content: AnyElement =
+            match modal {
+                ModalKind::NewNote { parent } => self.render_prompt_dialog(
+                    "New Note",
+                    format!(
+                        "Create in {}",
+                        if parent.as_os_str().is_empty() {
+                            "workspace root".to_string()
+                        } else {
+                            parent.display().to_string()
+                        }
+                    ),
+                    "Create",
+                    cx,
                 ),
-                "Create",
-                cx,
-            ),
-            ModalKind::NewFolder { parent } => self.render_prompt_dialog(
-                "New Folder",
-                format!(
-                    "Create in {}",
-                    if parent.as_os_str().is_empty() {
-                        "workspace root".to_string()
-                    } else {
-                        parent.display().to_string()
-                    }
+                ModalKind::NewFolder { parent } => self.render_prompt_dialog(
+                    "New Folder",
+                    format!(
+                        "Create in {}",
+                        if parent.as_os_str().is_empty() {
+                            "workspace root".to_string()
+                        } else {
+                            parent.display().to_string()
+                        }
+                    ),
+                    "Create",
+                    cx,
                 ),
-                "Create",
-                cx,
-            ),
-            ModalKind::CreateWorkspaceName { parent } => self.render_prompt_dialog(
-                "Create Workspace",
-                format!("Choose a name inside {}", parent.display()),
-                "Continue",
-                cx,
-            ),
-            ModalKind::RenameEntry { current_name, .. } => self.render_prompt_dialog(
-                "Rename",
-                format!("Renaming '{current_name}'"),
-                "Rename",
-                cx,
-            ),
-            ModalKind::DeleteConfirm {
-                relative,
-                is_folder,
-            } => div()
-                .w(px(400.0))
-                .p(px(18.0))
-                .rounded(px(8.0))
-                .bg(theme::OVERLAY)
-                .border_1()
-                .border_color(theme::BORDER_STRONG)
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(icon("alert-triangle", 16.0, theme::DANGER))
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(theme::FG)
-                                .child("Move to Recycle Bin?"),
-                        ),
-                )
-                .child(div().text_sm().text_color(theme::MUTED).child(format!(
-                    "{} '{}' will be moved to the operating system trash.",
-                    if is_folder { "Folder" } else { "File" },
-                    relative.display()
-                )))
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap(px(8.0))
-                        .child(
-                            secondary_button("modal-cancel-del", "Cancel", self.theme).on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.dismiss_modal(window, cx);
-                                }),
+                ModalKind::CreateWorkspaceName { parent } => self.render_prompt_dialog(
+                    "Create Workspace",
+                    format!("Choose a name inside {}", parent.display()),
+                    "Continue",
+                    cx,
+                ),
+                ModalKind::RenameEntry { current_name, .. } => self.render_prompt_dialog(
+                    "Rename",
+                    format!("Renaming '{current_name}'"),
+                    "Rename",
+                    cx,
+                ),
+                ModalKind::DeleteConfirm {
+                    relative,
+                    is_folder,
+                } => div()
+                    .w(px(400.0))
+                    .p(px(18.0))
+                    .rounded(px(8.0))
+                    .bg(theme::OVERLAY)
+                    .border_1()
+                    .border_color(theme::BORDER_STRONG)
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(icon("alert-triangle", 16.0, theme::DANGER))
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme::FG)
+                                    .child("Move to Recycle Bin?"),
                             ),
-                        )
-                        .child(
-                            div()
-                                .id("modal-confirm-del")
-                                .px(px(12.0))
-                                .py(px(6.0))
-                                .rounded(px(6.0))
-                                .bg(theme::DANGER)
-                                .text_sm()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(theme::BG)
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.confirm_delete_modal(window, cx);
-                                }))
-                                .child("Move to Trash"),
-                        ),
-                )
-                .into_any_element(),
-            ModalKind::WorkspaceSwitcher => self.render_workspace_switcher(cx),
-            ModalKind::QuickSwitcher => render_quick_switcher(self),
-            ModalKind::SearchPanel => render_search_panel(self),
-            ModalKind::CommandPalette => self.render_command_palette(cx),
-            ModalKind::ShortcutsHelp => self.render_shortcuts_modal(cx),
-            ModalKind::QuickCapture => self.render_prompt_dialog(
-                "Quick Capture",
-                "Saved as a Markdown note in Inbox".into(),
-                "Capture",
-                cx,
-            ),
-            ModalKind::VaultHealth => self.render_vault_health(cx),
-            ModalKind::ProjectBoard => self.render_project_board(cx),
-            ModalKind::History { note, snapshots } => self.render_history(note, snapshots, cx),
-            ModalKind::HistoryPreview {
-                note,
-                snapshot,
-                contents,
-                expected_current,
-            } => self.render_history_preview(note, snapshot, contents, expected_current, cx),
-            ModalKind::TemplatePicker => self.render_template_picker(cx),
-            ModalKind::DeveloperWorkspace => self.render_developer_workspace(cx),
-            ModalKind::CodeCapture => self.render_prompt_dialog(
-                "Capture Code Range",
-                "Read a repository source range into a note under Code Captures.".into(),
-                "Capture",
-                cx,
-            ),
-            ModalKind::ConfirmDropImport {
-                to_import,
-                skip_existing,
-                skip_non_md,
-            } => div()
-                .w(px(400.0))
-                .p(px(18.0))
-                .rounded(px(8.0))
-                .bg(theme::OVERLAY)
-                .border_1()
-                .border_color(theme::BORDER_STRONG)
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(icon("clipboard-copy", 16.0, theme::ACCENT))
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(theme::FG)
-                                .child("Import dropped notes?"),
-                        ),
-                )
-                .child(div().text_sm().text_color(theme::MUTED).child(format!(
-                    "Import {to_import} note{}. {} already existed, {} non-Markdown skipped.",
-                    if to_import == 1 { "" } else { "s" },
+                    )
+                    .child(div().text_sm().text_color(theme::MUTED).child(format!(
+                        "{} '{}' will be moved to the operating system trash.",
+                        if is_folder { "Folder" } else { "File" },
+                        relative.display()
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.0))
+                            .child(
+                                secondary_button("modal-cancel-del", "Cancel", self.theme)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.dismiss_modal(window, cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("modal-confirm-del")
+                                    .px(px(12.0))
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .bg(theme::DANGER)
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme::BG)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm_delete_modal(window, cx);
+                                    }))
+                                    .child("Move to Trash"),
+                            ),
+                    )
+                    .into_any_element(),
+                ModalKind::WorkspaceSwitcher => self.render_workspace_switcher(cx),
+                ModalKind::QuickSwitcher => render_quick_switcher(self),
+                ModalKind::SearchPanel => render_search_panel(self),
+                ModalKind::CommandPalette => self.render_command_palette(cx),
+                ModalKind::ShortcutsHelp => self.render_shortcuts_modal(cx),
+                ModalKind::QuickCapture => self.render_prompt_dialog(
+                    "Quick Capture",
+                    "Saved as a Markdown note in Inbox".into(),
+                    "Capture",
+                    cx,
+                ),
+                ModalKind::VaultHealth => self.render_vault_health(cx),
+                ModalKind::ProjectBoard => self.render_project_board(cx),
+                ModalKind::History { note, snapshots } => self.render_history(note, snapshots, cx),
+                ModalKind::HistoryPreview {
+                    note,
+                    snapshot,
+                    contents,
+                    expected_current,
+                } => self.render_history_preview(note, snapshot, contents, expected_current, cx),
+                ModalKind::TemplatePicker => self.render_template_picker(cx),
+                ModalKind::DeveloperWorkspace => self.render_developer_workspace(cx),
+                ModalKind::CodeCapture => self.render_prompt_dialog(
+                    "Capture Code Range",
+                    "Read a repository source range into a note under Code Captures.".into(),
+                    "Capture",
+                    cx,
+                ),
+                ModalKind::ConfirmDropImport {
+                    to_import,
                     skip_existing,
                     skip_non_md,
-                )))
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap(px(8.0))
-                        .child(
-                            secondary_button("modal-cancel-drop", "Cancel", self.theme).on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.cancel_drop_import(window, cx);
-                                }),
+                } => div()
+                    .w(px(400.0))
+                    .p(px(18.0))
+                    .rounded(px(8.0))
+                    .bg(theme::OVERLAY)
+                    .border_1()
+                    .border_color(theme::BORDER_STRONG)
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(icon("clipboard-copy", 16.0, theme::ACCENT))
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme::FG)
+                                    .child("Import dropped notes?"),
                             ),
-                        )
-                        .child(
-                            div()
-                                .id("modal-confirm-drop")
-                                .px(px(12.0))
-                                .py(px(6.0))
-                                .rounded(px(6.0))
-                                .bg(theme::ACCENT)
-                                .text_sm()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(theme::ACCENT_FG)
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.confirm_drop_import(window, cx);
-                                }))
-                                .child("Import"),
-                        ),
-                )
-                .into_any_element(),
-            ModalKind::ConfirmDragMove => div()
-                .w(px(400.0))
-                .p(px(18.0))
-                .rounded(px(8.0))
-                .bg(theme::OVERLAY)
-                .border_1()
-                .border_color(theme::BORDER_STRONG)
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(icon("git-branch", 16.0, theme::ACCENT))
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(theme::FG)
-                                .child("Move item?"),
-                        ),
-                )
-                .child(div().text_sm().text_color(theme::MUTED).child("Confirm moving this item into the new folder?"))
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap(px(8.0))
-                        .child(
-                            secondary_button("modal-cancel-drag-move", "Cancel", self.theme).on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.cancel_drag_move(window, cx);
-                                }),
+                    )
+                    .child(div().text_sm().text_color(theme::MUTED).child(format!(
+                        "Import {to_import} note{}. {} already existed, {} non-Markdown skipped.",
+                        if to_import == 1 { "" } else { "s" },
+                        skip_existing,
+                        skip_non_md,
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.0))
+                            .child(
+                                secondary_button("modal-cancel-drop", "Cancel", self.theme)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.cancel_drop_import(window, cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("modal-confirm-drop")
+                                    .px(px(12.0))
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .bg(theme::ACCENT)
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme::ACCENT_FG)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm_drop_import(window, cx);
+                                    }))
+                                    .child("Import"),
                             ),
-                        )
-                        .child(
-                            div()
-                                .id("modal-confirm-drag-move")
-                                .px(px(12.0))
-                                .py(px(6.0))
-                                .rounded(px(6.0))
-                                .bg(theme::ACCENT)
-                                .text_sm()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(theme::ACCENT_FG)
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.confirm_drag_move(window, cx);
-                                }))
-                                .child("Move"),
-                        ),
-                )
-                .into_any_element(),
-            ModalKind::ExternalConflict {
-                note,
-                disk_text,
-                local_text,
-            } => self.render_external_conflict(note, disk_text, local_text, cx),
-        };
+                    )
+                    .into_any_element(),
+                ModalKind::ConfirmDragMove => div()
+                    .w(px(400.0))
+                    .p(px(18.0))
+                    .rounded(px(8.0))
+                    .bg(theme::OVERLAY)
+                    .border_1()
+                    .border_color(theme::BORDER_STRONG)
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(icon("git-branch", 16.0, theme::ACCENT))
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme::FG)
+                                    .child("Move item?"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme::MUTED)
+                            .child("Confirm moving this item into the new folder?"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.0))
+                            .child(
+                                secondary_button("modal-cancel-drag-move", "Cancel", self.theme)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.cancel_drag_move(window, cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("modal-confirm-drag-move")
+                                    .px(px(12.0))
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .bg(theme::ACCENT)
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme::ACCENT_FG)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm_drag_move(window, cx);
+                                    }))
+                                    .child("Move"),
+                            ),
+                    )
+                    .into_any_element(),
+                ModalKind::ExternalConflict {
+                    note,
+                    disk_text,
+                    local_text,
+                } => self.render_external_conflict(note, disk_text, local_text, cx),
+            };
 
         div()
             .id("modal-backdrop")
@@ -3986,14 +4232,14 @@ impl NodusRoot {
     fn render_vault_health(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(report) = &self.vault_health_report else {
             return self.render_info_panel(
-                "Vault Health",
+                "Workspace Health",
                 "Checking notes and local attachments…",
                 cx,
             );
         };
         let count =
             report.orphans.len() + report.unresolved_links.len() + report.missing_attachments.len();
-        let mut panel = self.panel_shell("Vault Health", format!("{count} findings",), cx);
+        let mut panel = self.panel_shell("Workspace Health", format!("{count} findings",), cx);
         panel = panel.child(
             div()
                 .text_xs()
@@ -4565,7 +4811,7 @@ impl NodusRoot {
                 ),
             )
             .child(
-                secondary_button("command-health", "Check Vault Health", self.theme).on_click(
+                secondary_button("command-health", "Check Workspace Health", self.theme).on_click(
                     cx.listener(|this, _, window, cx| {
                         this.open_vault_health(&OpenVaultHealth, window, cx);
                     }),
@@ -4627,7 +4873,7 @@ impl NodusRoot {
                     if self.syncing {
                         "Syncing…"
                     } else {
-                        "Sync Git Vault"
+                        "Sync Git Workspace"
                     },
                     self.theme,
                 )
@@ -4747,7 +4993,7 @@ impl NodusRoot {
             ("Ctrl/Cmd + S", "Save Note"),
             (
                 "Command Palette",
-                "Vault Health, Project Board, History, Templates",
+                "Workspace Health, Project Board, History, Templates",
             ),
             ("Ctrl/Cmd + F / H", "Find / Replace in Note"),
             ("Ctrl/Cmd + E", "Toggle Reading / Source Mode"),
@@ -4955,7 +5201,7 @@ fn render_backlinks_panel(backlinks: &[crate::backlinks::Backlink]) -> AnyElemen
                 .text_color(theme::MUTED)
                 .child("Backlinks"),
         )
-        .children(backlinks.iter().map(|bl| render_backlink_row(bl)))
+        .children(backlinks.iter().map(render_backlink_row))
         .into_any_element()
 }
 
@@ -5036,7 +5282,24 @@ fn render_markdown_preview(note: &NoteId, markdown: &str, root: &Path) -> impl I
     let parent = note.as_path().parent().unwrap_or_else(|| Path::new(""));
     let mut blocks = Vec::new();
     let mut code_block: Option<(String, Vec<String>)> = None;
+    // Cap the rendered preview so a very long note cannot build an unbounded
+    // element tree on every frame. The source editor remains the full surface.
+    const MAX_PREVIEW_LINES: usize = 500;
     for (index, line) in markdown.lines().enumerate() {
+        if index >= MAX_PREVIEW_LINES {
+            code_block = None;
+            blocks.push(
+                div()
+                    .py(px(8.0))
+                    .text_xs()
+                    .text_color(theme::MUTED)
+                    .child(format!(
+                        "… showing first {MAX_PREVIEW_LINES} lines; open Source mode to read the rest."
+                    ))
+                    .into_any_element(),
+            );
+            break;
+        }
         let trimmed = line.trim();
         if let Some((_, lines)) = &mut code_block {
             if trimmed.starts_with("```") {

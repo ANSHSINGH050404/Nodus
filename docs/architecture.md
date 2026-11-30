@@ -51,7 +51,7 @@ src/
 - Edited notes autosave after a short pause through one guarded write path.
   Before atomically replacing a changed Markdown file, Nodus stores its
   previous contents in the OS local-data directory and then updates the index.
-- Vault Health and project views are read-only projections over Markdown and
+- Workspace Health and project views are read-only projections over Markdown and
   the link index. The frontmatter reader accepts a small scalar and list
   subset and leaves source files untouched.
 - Data-only Markdown templates load from the OS config directory. Nodus does
@@ -74,7 +74,7 @@ src/
 - Code Capture reads a validated, one-based line range inside the detected Git
   root and writes a new Markdown note under `Code Captures/`. Canonical-path
   checks reject traversal, `.git`, and symlink escapes before source is read.
-- Git Vault Sync runs `git pull --rebase` and `git push` for a Git-backed
+- Git Workspace Sync runs `git pull --rebase` and `git push` for a Git-backed
   workspace using the user's existing Git credentials. It requires a clean,
   committed worktree and does not stage or commit user files. External changes
   reload clean editor tabs and prompt before replacing dirty text.

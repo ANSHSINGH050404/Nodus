@@ -5,5 +5,6 @@ import nextTs from 'eslint-config-next/typescript'
 export default defineConfig([
   ...nextVitals,
   ...nextTs,
-  globalIgnores(['.next/**', 'out/**', 'build/**', 'next-env.d.ts']),
+  // stageshow/ is a vendored MIT-licensed demo kit, kept as shipped upstream.
+  globalIgnores(['.next/**', 'out/**', 'build/**', 'next-env.d.ts', 'stageshow/**']),
 ])
