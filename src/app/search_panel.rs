@@ -160,6 +160,7 @@ impl NodusRoot {
         let sub = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
             TextFieldEvent::Changed(value) => {
                 this.search_query = value.clone();
+
                 this.search_request_id += 1;
                 let request_id = this.search_request_id;
                 let query = value.clone();
@@ -183,6 +184,7 @@ impl NodusRoot {
                     });
                 })
                 .detach();
+
                 cx.notify();
             }
             TextFieldEvent::Submit(_) => {

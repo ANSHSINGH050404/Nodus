@@ -318,6 +318,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)] // asserts rejection of Windows-absolute `C:/...` escapes; `C:` isn't absolute on Linux
     fn safe_join_rejects_escape() {
         let root = Path::new("C:/vault");
         assert!(safe_join(root, Path::new("../secret")).is_err());

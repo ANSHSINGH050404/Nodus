@@ -4091,6 +4091,7 @@ impl NodusRoot {
                             ),
                     )
                     .into_any_element(),
+
                 ModalKind::ConfirmDragMove => div()
                     .w(px(400.0))
                     .p(px(18.0))
@@ -4150,6 +4151,7 @@ impl NodusRoot {
                             ),
                     )
                     .into_any_element(),
+
                 ModalKind::ExternalConflict {
                     note,
                     disk_text,
