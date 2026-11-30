@@ -1,4 +1,5 @@
 pub mod app;
+pub mod audio;
 pub mod backlinks;
 pub mod developer_workspace;
 pub mod extensions;
