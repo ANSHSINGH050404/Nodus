@@ -1,44 +1,50 @@
 import Image from 'next/image'
-import { ArrowDownRight, FileText, Folder, GitBranch, Link2, Search, Sparkles } from 'lucide-react'
+import {
+  ArrowDownRight,
+  ArrowUpRight,
+  FileText,
+  Folder,
+  FolderOpen,
+  LockKeyhole,
+  WifiOff,
+} from 'lucide-react'
+import GraphCard from './graph-card'
+import GraphField from './graph-field'
+import LinkCard from './link-card'
 import ProductStage from './product-stage'
+import QuickSwitcher from './quick-switcher'
+import SiteHeader from './site-header'
+import SoundInvite from './sound-invite'
+import {
+  CHECKSUM_URL,
+  GITHUB_URL,
+  INSTALLER_URL,
+  RELEASE_NOTES_URL,
+  RELEASE_VERSION,
+} from './release'
 
-// Bump RELEASE_VERSION to match each published GitHub release tag.
-const RELEASE_VERSION = '0.1.1'
-const INSTALLER_URL = `https://github.com/ANSHSINGH050404/Nodus/releases/latest/download/Nodus-Setup-${RELEASE_VERSION}.exe`
-const CHECKSUM_URL = `${INSTALLER_URL}.sha256`
-const RELEASE_NOTES_URL = `https://github.com/ANSHSINGH050404/Nodus/releases/tag/v${RELEASE_VERSION}`
-
-const capabilities = [
+const promises = [
   {
-    number: '01',
-    icon: Link2,
-    title: 'Write in your own language.',
-    copy: 'Connect thoughts with simple WikiLinks. Follow a thread as it grows, without changing how you write.',
-    detail: '[[Ideas stay connected]]',
-    className: 'feature-linking',
+    icon: FolderOpen,
+    title: 'Plain Markdown',
+    copy: 'Every note is a file you can read, move, or back up with anything.',
   },
   {
-    number: '02',
-    icon: Search,
-    title: 'Find the thought you need.',
-    copy: 'Search across your workspace, jump to a note in seconds, and see the backlinks that brought you here.',
-    detail: 'Ctrl  P   Quick switcher',
-    className: 'feature-search',
+    icon: WifiOff,
+    title: 'Works offline',
+    copy: 'No account, no sync service, no connection required to think.',
   },
   {
-    number: '03',
-    icon: GitBranch,
-    title: 'See the shape of an idea.',
-    copy: 'A local graph turns your links into a map. Zoom out for the whole workspace, or stay close to one note.',
-    detail: 'A map made from your notes',
-    className: 'feature-graph',
+    icon: LockKeyhole,
+    title: 'Yours to keep',
+    copy: 'Point Nodus at any folder. Leave whenever you like. Nothing is held hostage.',
   },
 ]
 
-function Logo({ footer = false }: { footer?: boolean }) {
+function FooterMark() {
   return (
-    <a className={`brand${footer ? ' brand-footer' : ''}`} href="#top" aria-label="Nodus home">
-      <Image src="/nodus-mark.svg" alt="" width={30} height={30} priority />
+    <a className="footer-brand" href="#top" aria-label="Nodus home">
+      <Image src="/nodus-mark.svg" alt="" width={26} height={26} />
       <span>nodus</span>
     </a>
   )
@@ -47,80 +53,471 @@ function Logo({ footer = false }: { footer?: boolean }) {
 export default function Home() {
   return (
     <main id="top">
-      <header className="site-header wrap">
-        <Logo />
-        <nav className="main-nav" aria-label="Main navigation">
-          <a href="#features">The workspace</a>
-          <a href="#local-first">Local by nature</a>
-          <a href="#start">Get started</a>
-        </nav>
-        <a className="nav-cta" href={INSTALLER_URL}>Download <ArrowDownRight size={15} /></a>
-      </header>
+      <SiteHeader />
 
-      <section className="hero wrap" aria-labelledby="hero-title">
+      <section className="hero" aria-labelledby="hero-title">
         <div className="hero-copy">
-          <div className="eyebrow"><span className="eyebrow-dot" /> A local-first space for thought</div>
-          <h1 id="hero-title">Your thoughts.<br /><span className="serif-italic">Connected.</span></h1>
-          <p className="hero-subtitle">Write notes in Markdown. Follow the links between them. Keep every thought on your own computer.</p>
+          <div className="hero-eyebrow">
+            <span className="status">
+              <span className="status-dot" aria-hidden="true" />
+              V{RELEASE_VERSION} — AVAILABLE NOW
+            </span>
+            <span className="eyebrow-rule" aria-hidden="true" />
+            <span>WINDOWS 10 / 11</span>
+          </div>
+
+          <h1 id="hero-title">
+            <span className="hero-line">Write it down.</span>
+            <span className="hero-line hero-line-second">
+              Watch it <em>connect.</em>
+            </span>
+          </h1>
+
+          <p className="hero-lede">
+            Nodus is a local-first notebook for thoughts that refuse to stay in one
+            place. Plain Markdown, honest links, and a map you build just by writing.
+          </p>
+
           <div className="hero-actions">
-            <a className="button button-primary" href={INSTALLER_URL}>Download for Windows <ArrowDownRight size={16} /></a>
-            <a className="text-link" href="#local-first">Made of plain files <ArrowDownRight size={15} /></a>
+            <a className="button button-primary" href={INSTALLER_URL}>
+              <span>Download for Windows</span>
+              <ArrowDownRight size={16} aria-hidden="true" />
+            </a>
+            <a className="button button-quiet" href="#workspace">
+              <span>Explore the workspace</span>
+              <ArrowDownRight size={15} aria-hidden="true" />
+            </a>
+          </div>
+
+          <div className="hero-under">
+            <span className="hero-meta">FREE · NO ACCOUNT · 4.9 MB</span>
+            <SoundInvite />
           </div>
         </div>
-        <div className="hero-visual" aria-label="Preview of the Nodus notes workspace">
-          <div className="visual-caption"><span>FIELD NOTES / IDEAS</span><span>LOCAL WORKSPACE</span></div>
-          <ProductStage />
-          <div className="visual-foot"><span>One note leads to another.</span><span className="visual-foot-mark">NODUS 01</span></div>
+
+        <div className="hero-visual">
+          <GraphField />
         </div>
-        <a className="scroll-cue" href="#features" aria-label="Scroll to features"><span /> Scroll to explore</a>
+
+        <div className="hero-foot">
+          <a className="scroll-cue" href="#workspace">
+            <span className="scroll-track" aria-hidden="true">
+              <i />
+            </span>
+            <span>Scroll to explore</span>
+          </a>
+          <span className="hero-coord">SAMPLE VAULT / FIELD NOTES</span>
+          <span className="hero-coord">NODUS · EST. 2026</span>
+        </div>
       </section>
 
-      <section className="intro-band" id="features">
-        <div className="wrap intro-inner">
-          <p className="section-kicker">A workspace that thinks like you do</p>
-          <div className="intro-heading-row">
-          <h2>Less filing.<br /><span className="serif-italic">More finding.</span></h2>
-            <p className="intro-description">Ideas rarely stay in one place. Nodus helps your notes reflect that: connected, searchable, and always yours.</p>
+      <div className="ticker" aria-hidden="true">
+        <div className="ticker-track">
+          {[0, 1].map((set) => (
+            <div className="ticker-set" key={set}>
+              <span>PLAIN MARKDOWN</span>
+              <i>✦</i>
+              <span>WIKILINKS</span>
+              <i>✦</i>
+              <span>BACKLINKS</span>
+              <i>✦</i>
+              <span>QUICK SWITCHER</span>
+              <i>✦</i>
+              <span>LOCAL GRAPH</span>
+              <i>✦</i>
+              <span>WORKS OFFLINE</span>
+              <i>✦</i>
+              <span>NO ACCOUNT</span>
+              <i>✦</i>
+              <span>YOUR FILES</span>
+              <i>✦</i>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <section className="workspace-section" id="workspace">
+        <div className="section-wrap">
+          <div className="section-label">
+            <span className="label-index">01</span>
+            <span>THE WORKSPACE</span>
           </div>
-          <div className="feature-list">
-            {capabilities.map(({ number, icon: Icon, title, copy, detail, className }) => (
-              <article className={`feature-row ${className}`} key={number}>
-                <span className="feature-number">{number}</span>
-                <div className="feature-symbol"><Icon size={19} strokeWidth={1.6} /></div>
-                <div className="feature-copy"><h3>{title}</h3><p>{copy}</p></div>
-                <div className="feature-detail"><span className="detail-line" />{detail}</div>
-              </article>
-            ))}
+
+          <div className="section-head-row">
+            <h2>
+              A desk for thoughts
+              <br />
+              that <em>refuse to sit still.</em>
+            </h2>
+            <div className="section-aside">
+              <p>
+                Open a note. Follow a link. Watch the backlinks gather. Nodus keeps
+                the writing in front and the structure underneath.
+              </p>
+              <span className="aside-note">A NOTE IN MOTION / IDEAS.MD</span>
+            </div>
+          </div>
+
+          <div className="stage-shell">
+            <div className="stage-caption">
+              <span className="stage-live">
+                <i aria-hidden="true" />
+                LIVE WORKSPACE
+              </span>
+              <div className="stage-legend" aria-hidden="true">
+                <span>WRITE</span>
+                <span>LINK</span>
+                <span>FIND</span>
+                <span>MAP</span>
+              </div>
+            </div>
+            <ProductStage />
+            <div className="stage-foot">
+              <span>FIELD NOTES / IDEAS.MD</span>
+              <span>SAVED LOCALLY · JUST NOW</span>
+            </div>
           </div>
         </div>
       </section>
 
-      <section className="local-section wrap" id="local-first">
-        <div className="local-aside">
-          <span className="section-kicker">A simple promise</span>
-          <div className="local-stamp"><Folder size={20} strokeWidth={1.4} /><span>ON YOUR<br />MACHINE</span></div>
+      <section className="instruments-section" id="instruments">
+        <div className="section-wrap">
+          <div className="section-label">
+            <span className="label-index">02</span>
+            <span>INSTRUMENTS</span>
+          </div>
+
+          <div className="section-head-row">
+            <h2>
+              Small tools.
+              <br />
+              <em>A longer train of thought.</em>
+            </h2>
+            <div className="section-aside">
+              <p>
+                Nothing here needs a manual. The quick switcher is a keystroke, the
+                graph is a glance, and links are just words with somewhere to go.
+              </p>
+            </div>
+          </div>
+
+          <div className="bento">
+            <article className="bento-card card-switcher">
+              <div className="card-top">
+                <span className="card-index">01</span>
+                <span className="card-kicker">FIND</span>
+              </div>
+              <div className="card-copy">
+                <h3>The quick switcher.</h3>
+                <p>
+                  Find a note by the half-remembered phrase. Two letters and a hunch
+                  are enough. Try it — the palette is live.
+                </p>
+              </div>
+              <QuickSwitcher />
+            </article>
+
+            <article className="bento-card card-links">
+              <div className="card-top">
+                <span className="card-index">02</span>
+                <span className="card-kicker">LINK</span>
+              </div>
+              <div className="card-copy">
+                <h3>Links that read like writing.</h3>
+                <p>
+                  Write <code>[[The art of noticing]]</code> and Nodus turns it into
+                  a thread. Hover the link.
+                </p>
+              </div>
+              <LinkCard />
+            </article>
+
+            <article className="bento-card card-backlinks">
+              <div className="card-top">
+                <span className="card-index">03</span>
+                <span className="card-kicker">RETURN</span>
+              </div>
+              <div className="card-copy">
+                <h3>Nothing gets lost in the margins.</h3>
+                <p>
+                  Every mention leaves a trail back. Backlinks show you where an idea
+                  has already been thinking.
+                </p>
+              </div>
+
+              <div className="backlinks-demo">
+                <div className="backlink-note">
+                  <span className="backlink-note-label">IDEAS WORTH FOLLOWING</span>
+                  <p>
+                    They connect to what we’ve read, questions we’re carrying, and{' '}
+                    <mark>conversations that stay with us.</mark>
+                  </p>
+                </div>
+                <div className="mention-list">
+                  <div className="mention-head">
+                    <span>LINKED MENTIONS</span>
+                    <span>03 NOTES</span>
+                  </div>
+                  {[
+                    ['The art of noticing', 'Small details, kept close, become material.'],
+                    ['Reading notes', 'Lines underlined, and the thoughts they left behind.'],
+                    ['On writing', 'Thinking with the door closed, then open.'],
+                  ].map(([title, quote], index) => (
+                    <div className="mention-row" key={title}>
+                      <span className="mention-number">0{index + 1}</span>
+                      <div>
+                        <strong>{title}</strong>
+                        <span>“{quote}”</span>
+                      </div>
+                      <span className="mention-count">{index + 2}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </article>
+
+            <article className="bento-card card-graph">
+              <div className="card-top">
+                <span className="card-index">04</span>
+                <span className="card-kicker">SEE</span>
+              </div>
+              <div className="card-copy">
+                <h3>See the shape of your thinking.</h3>
+                <p>
+                  The graph is not a dashboard. It’s the map your notes drew while
+                  you were busy writing.
+                </p>
+              </div>
+              <GraphCard />
+              <div className="graph-card-foot">
+                <span>24 NOTES</span>
+                <span>48 LINKS</span>
+                <span>ONE WORKSPACE</span>
+              </div>
+            </article>
+          </div>
         </div>
-        <div className="local-copy">
-          <h2>Your notes are<br /><span className="serif-italic">just files.</span></h2>
-          <p>Nodus works directly with a folder of Markdown files. No proprietary database between you and your writing. Open your notes in another editor, back them up your way, and keep control of the place your ideas live.</p>
-          <div className="file-example"><div className="file-example-top"><span><Folder size={14} /> my-workspace</span><span>YOUR FILES</span></div><div className="file-row"><FileText size={15} /><span>Ideas.md</span><span className="file-ext">.md</span></div><div className="file-row"><FileText size={15} /><span>Reading notes.md</span><span className="file-ext">.md</span></div><div className="file-row"><FileText size={15} /><span>Daily</span><span className="file-ext">/ folder</span></div></div>
+      </section>
+
+      <section className="local-section" id="local-first">
+        <div className="section-wrap">
+          <div className="section-label">
+            <span className="label-index">03</span>
+            <span>LOCAL BY NATURE</span>
+          </div>
+
+          <div className="local-grid">
+            <div className="local-copy">
+              <h2>
+                No cloud.
+                <br />
+                No lock-in.
+                <br />
+                <em>Just files.</em>
+              </h2>
+              <p>
+                Nodus works directly with a folder of Markdown files. No proprietary
+                database between you and your writing. Open your notes in another
+                editor, back them up your way, and keep control of the place your
+                ideas live.
+              </p>
+
+              <ul className="promise-list">
+                {promises.map(({ icon: Icon, title, copy }) => (
+                  <li key={title}>
+                    <span className="promise-icon">
+                      <Icon size={17} strokeWidth={1.5} aria-hidden="true" />
+                    </span>
+                    <div>
+                      <strong>{title}</strong>
+                      <span>{copy}</span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="vault-demo">
+              <div className="vault-bar">
+                <span className="traffic" aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+                <span className="vault-name">field-notes</span>
+                <span className="vault-badge">LOCAL</span>
+              </div>
+
+              <div className="vault-columns">
+                <div className="vault-files">
+                  <span className="vault-files-label">VAULT</span>
+                  <div className="tree-row tree-root">
+                    <Folder size={14} aria-hidden="true" />
+                    <span>field-notes</span>
+                    <span>24</span>
+                  </div>
+                  <div className="tree-row is-active">
+                    <FileText size={14} aria-hidden="true" />
+                    <span>Ideas.md</span>
+                    <span>2.4 KB</span>
+                  </div>
+                  <div className="tree-row">
+                    <FileText size={14} aria-hidden="true" />
+                    <span>Reading notes.md</span>
+                    <span>1.8 KB</span>
+                  </div>
+                  <div className="tree-row">
+                    <FileText size={14} aria-hidden="true" />
+                    <span>The art of noticing.md</span>
+                    <span>3.1 KB</span>
+                  </div>
+                  <div className="tree-row">
+                    <Folder size={14} aria-hidden="true" />
+                    <span>Daily</span>
+                    <span>07</span>
+                  </div>
+                  <div className="tree-row">
+                    <FileText size={14} aria-hidden="true" />
+                    <span>Graph view.md</span>
+                    <span>0.9 KB</span>
+                  </div>
+                  <div className="vault-files-note">Everything above is a plain file.</div>
+                </div>
+
+                <div className="vault-file-view">
+                  <div className="file-view-bar">
+                    <span>Ideas.md</span>
+                    <span>MARKDOWN</span>
+                  </div>
+                  <pre>
+                    <span className="code-line">
+                      <i>01</i>---
+                    </span>
+                    <span className="code-line">
+                      <i>02</i>title: Ideas worth following
+                    </span>
+                    <span className="code-line">
+                      <i>03</i>tags: [ideas, notes]
+                    </span>
+                    <span className="code-line">
+                      <i>04</i>---
+                    </span>
+                    <span className="code-line">
+                      <i>05</i>
+                    </span>
+                    <span className="code-line">
+                      <i>06</i>The best ideas rarely arrive alone.
+                    </span>
+                    <span className="code-line">
+                      <i>07</i>
+                    </span>
+                    <span className="code-line">
+                      <i>08</i>They connect to what we’ve read, the
+                    </span>
+                    <span className="code-line">
+                      <i>09</i>questions we carry, and the conversations
+                    </span>
+                    <span className="code-line">
+                      <i>10</i>that stay with us.
+                    </span>
+                    <span className="code-line">
+                      <i>11</i>
+                    </span>
+                    <span className="code-line">
+                      <i>12</i>[<span className="tok-link">[The art of noticing</span>]]
+                    </span>
+                    <span className="code-line">
+                      <i>13</i>[<span className="tok-link">[Small systems, big change</span>]]
+                    </span>
+                  </pre>
+                </div>
+              </div>
+
+              <div className="vault-foot">
+                <span>
+                  <i className="status-dot" aria-hidden="true" /> All changes saved
+                </span>
+                <span>NO DATABASE · NO ACCOUNT</span>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
       <section className="closing" id="start">
-        <div className="wrap closing-inner">
-          <div className="closing-mark"><Image src="/nodus-mark.svg" alt="" width={44} height={44} /></div>
-          <p className="section-kicker">Early days. Solid foundations.</p>
-          <h2>Make room for<br /><span className="serif-italic">the next connection.</span></h2>
-          <p className="closing-copy">Nodus is under active development. The local-first core is taking shape, one thoughtful feature at a time.</p>
-          <a className="button button-light" href={INSTALLER_URL}>Download Nodus for Windows <ArrowDownRight size={16} /></a>
-          <p className="download-meta">Free · Windows 10/11 · No account required</p>
-          <p className="download-meta"><a href={CHECKSUM_URL}>Verify checksum</a> · <a href={RELEASE_NOTES_URL} target="_blank" rel="noreferrer">Release notes</a></p>
-          <div className="closing-foot"><span>Built for your thoughts, by Nodus.</span><span>Markdown in · connections out</span></div>
+        <div className="closing-orbits" aria-hidden="true">
+          <span className="orbit orbit-one" />
+          <span className="orbit orbit-two" />
+          <span className="orbit orbit-three" />
+          <i className="orbit-node node-one" />
+          <i className="orbit-node node-two" />
+          <i className="orbit-node node-three" />
+        </div>
+
+        <div className="section-wrap closing-inner">
+          <div className="section-label is-centered">
+            <span className="label-index">04</span>
+            <span>BEGIN</span>
+          </div>
+          <h2>
+            Make room for{' '}
+            <br />
+            <em>the next connection.</em>
+          </h2>
+          <p className="closing-copy">
+            Nodus is under active development. The local-first core is taking shape,
+            one thoughtful feature at a time.
+          </p>
+          <a className="button button-primary button-large" href={INSTALLER_URL}>
+            <span>Download Nodus for Windows</span>
+            <ArrowDownRight size={17} aria-hidden="true" />
+          </a>
+          <div className="closing-meta">
+            <span>
+              V{RELEASE_VERSION} · FREE · WINDOWS 10/11 · NO ACCOUNT
+            </span>
+            <span>
+              <a href={CHECKSUM_URL}>Verify checksum</a>
+              <i>·</i>
+              <a href={RELEASE_NOTES_URL} target="_blank" rel="noreferrer">
+                Release notes <ArrowUpRight size={11} aria-hidden="true" />
+              </a>
+            </span>
+          </div>
+          <div className="closing-signoff" aria-hidden="true">
+            <span>MARKDOWN IN</span>
+            <span className="signoff-rule" />
+            <span>CONNECTIONS OUT</span>
+          </div>
         </div>
       </section>
 
-      <footer className="site-footer wrap"><Logo footer /><span>© 2026 Nodus</span><a href="#top">Back to top ↑</a><span className="footer-note"><Sparkles size={13} /> Your knowledge, interconnected.</span></footer>
+      <footer className="site-footer">
+        <div className="section-wrap footer-inner">
+          <div className="footer-intro">
+            <FooterMark />
+            <p>Your knowledge, interconnected.</p>
+          </div>
+          <nav className="footer-nav" aria-label="Footer">
+            <a href="#workspace">Workspace</a>
+            <a href="#instruments">Instruments</a>
+            <a href="#local-first">Local-first</a>
+            <a href={GITHUB_URL} target="_blank" rel="noreferrer">
+              GitHub <ArrowUpRight size={11} aria-hidden="true" />
+            </a>
+            <a href={RELEASE_NOTES_URL} target="_blank" rel="noreferrer">
+              Release notes <ArrowUpRight size={11} aria-hidden="true" />
+            </a>
+          </nav>
+          <div className="footer-legal">
+            <span>© 2026 Nodus</span>
+            <span>Built for focus. Runs on your machine.</span>
+          </div>
+        </div>
+        <div className="footer-word" aria-hidden="true">
+          nodus
+        </div>
+      </footer>
     </main>
   )
 }

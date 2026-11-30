@@ -1,11 +1,11 @@
 'use client'
 
-import { FileText } from 'lucide-react'
+import { FileText, Network } from 'lucide-react'
 import { Collapse, Stage, Window, type Act } from '../stageshow'
 import './product-stage.css'
 
 function WorkspaceSidebar() {
-  return <aside className="vault-sidebar"><div className="vault-name"><span className="vault-mark">N</span><span>Field Notes</span></div><div className="vault-nav-label">WORKSPACE</div><div className="vault-nav-item"><FileText size={13} /> All notes <span>24</span></div><div className="vault-nav-item"><span className="mini-graph">⌘</span> Graph view</div><div className="vault-nav-label vault-nav-label-spaced">RECENT</div><div className="vault-recent active"><i />Ideas</div><div className="vault-recent"><i />Reading notes</div><div className="vault-recent"><i />Daily notes</div><div className="vault-sidebar-bottom"><span className="vault-status-dot" />All changes saved</div></aside>
+  return <aside className="vault-sidebar"><div className="vault-name"><span className="vault-mark">N</span><span>Field Notes</span></div><div className="vault-nav-label">WORKSPACE</div><div className="vault-nav-item"><FileText size={13} /> All notes <span>24</span></div><div className="vault-nav-item"><Network className="mini-graph" size={13} /> Graph view</div><div className="vault-nav-label vault-nav-label-spaced">RECENT</div><div className="vault-recent active"><i />Ideas</div><div className="vault-recent"><i />Reading notes</div><div className="vault-recent"><i />Daily notes</div><div className="vault-sidebar-bottom"><span className="vault-status-dot" />All changes saved</div></aside>
 }
 
 type NoteMotion = { links: number; backlink: boolean }
@@ -36,7 +36,7 @@ function NoteCanvas({ motion }: { motion: NoteMotion }) {
 }
 
 export default function ProductStage() {
-  return <Stage<NoteMotion> width={880} height={540} compact={{ below: 740, width: 358, height: 460 }} theme="dark" fidelity="realistic" initial={initial} poster={{ links: 2, backlink: true }} script={tellNoteStory} className="nodus-stage">
-    {(motion, _rect, layout) => <Window title="Ideas" sidebarWidth={layout === 'compact' ? 100 : 190} sidebar={layout === 'compact' ? undefined : <WorkspaceSidebar />} className="nodus-window"><div className="workspace-content"><NoteCanvas motion={motion} /></div></Window>}
+  return <Stage<NoteMotion> width={1280} height={560} compact={{ below: 740, width: 358, height: 460 }} theme="dark" fidelity="realistic" initial={initial} poster={{ links: 2, backlink: true }} script={tellNoteStory} className="nodus-stage">
+    {(motion, _rect, layout) => <Window title="Ideas" sidebarWidth={layout === 'compact' ? 100 : 220} sidebar={layout === 'compact' ? undefined : <WorkspaceSidebar />} className="nodus-window"><div className="workspace-content"><NoteCanvas motion={motion} /></div></Window>}
   </Stage>
 }
