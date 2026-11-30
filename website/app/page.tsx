@@ -8,6 +8,7 @@ import {
   LockKeyhole,
   WifiOff,
 } from 'lucide-react'
+import FooterWord from './footer-word'
 import GraphCard from './graph-card'
 import GraphField from './graph-field'
 import LinkCard from './link-card'
@@ -514,9 +515,7 @@ export default function Home() {
             <span>Built for focus. Runs on your machine.</span>
           </div>
         </div>
-        <div className="footer-word" aria-hidden="true">
-          nodus
-        </div>
+        <FooterWord />
       </footer>
     </main>
   )
