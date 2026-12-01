@@ -4,7 +4,7 @@ import Image from 'next/image'
 import { useEffect, useState } from 'react'
 import { ArrowDownRight, Github, Volume2, VolumeX } from 'lucide-react'
 import { useSound } from './sound'
-import { GITHUB_URL, INSTALLER_URL } from './release'
+import { GITHUB_URL } from './release'
 
 export function SoundToggle({ withLabel = false }: { withLabel?: boolean }) {
   const { enabled, toggle } = useSound()
@@ -75,7 +75,7 @@ export default function SiteHeader() {
             <Github size={15} aria-hidden="true" />
             <span>GitHub</span>
           </a>
-          <a className="header-download" href={INSTALLER_URL}>
+          <a className="header-download" href="#start">
             <span>Download</span>
             <ArrowDownRight size={14} aria-hidden="true" />
           </a>

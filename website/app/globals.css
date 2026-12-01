@@ -3147,3 +3147,22 @@ kbd {
     animation: none;
   }
 }
+
+.download-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  width: min(100%, 760px);
+  gap: 16px;
+  margin-bottom: 22px;
+}
+.platform-download {
+  display: grid;
+  align-content: start;
+  justify-items: center;
+  gap: 12px;
+  padding: 22px 12px;
+  border-top: 1px solid var(--muted);
+}
+.platform-download h3, .platform-download p { margin: 0; }
+.platform-download p, .platform-download a:last-child { font-size: 13px; color: var(--muted); }
+.platform-download a:last-child { text-decoration: underline; }

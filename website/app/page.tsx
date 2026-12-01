@@ -17,9 +17,8 @@ import QuickSwitcher from './quick-switcher'
 import SiteHeader from './site-header'
 import SoundInvite from './sound-invite'
 import {
-  CHECKSUM_URL,
+  downloads,
   GITHUB_URL,
-  INSTALLER_URL,
   RELEASE_NOTES_URL,
   RELEASE_VERSION,
 } from './release'
@@ -64,7 +63,7 @@ export default function Home() {
               V{RELEASE_VERSION} — AVAILABLE NOW
             </span>
             <span className="eyebrow-rule" aria-hidden="true" />
-            <span>WINDOWS 10 / 11</span>
+            <span>LINUX / MAC / WINDOWS</span>
           </div>
 
           <h1 id="hero-title">
@@ -80,8 +79,8 @@ export default function Home() {
           </p>
 
           <div className="hero-actions">
-            <a className="button button-primary" href={INSTALLER_URL}>
-              <span>Download for Windows</span>
+            <a className="button button-primary" href="#start">
+              <span>Download Nodus</span>
               <ArrowDownRight size={16} aria-hidden="true" />
             </a>
             <a className="button button-quiet" href="#workspace">
@@ -91,7 +90,7 @@ export default function Home() {
           </div>
 
           <div className="hero-under">
-            <span className="hero-meta">FREE · NO ACCOUNT · 4.9 MB</span>
+            <span className="hero-meta">FREE · NO ACCOUNT</span>
             <SoundInvite />
           </div>
         </div>
@@ -460,31 +459,20 @@ export default function Home() {
             <span className="label-index">04</span>
             <span>BEGIN</span>
           </div>
-          <h2>
-            Make room for{' '}
-            <br />
-            <em>the next connection.</em>
-          </h2>
-          <p className="closing-copy">
-            Nodus is under active development. The local-first core is taking shape,
-            one thoughtful feature at a time.
-          </p>
-          <a className="button button-primary button-large" href={INSTALLER_URL}>
-            <span>Download Nodus for Windows</span>
-            <ArrowDownRight size={17} aria-hidden="true" />
-          </a>
-          <div className="closing-meta">
-            <span>
-              V{RELEASE_VERSION} · FREE · WINDOWS 10/11 · NO ACCOUNT
-            </span>
-            <span>
-              <a href={CHECKSUM_URL}>Verify checksum</a>
-              <i>·</i>
-              <a href={RELEASE_NOTES_URL} target="_blank" rel="noreferrer">
-                Release notes <ArrowUpRight size={11} aria-hidden="true" />
-              </a>
-            </span>
+          <h2>Download <em>Nodus.</em></h2>
+          <p className="closing-copy">Version {RELEASE_VERSION} · Choose your platform</p>
+          <div className="download-options">
+            {downloads.map(({ platform, detail, action, url }) => (
+              <section key={platform} className="platform-download">
+                <h3>{platform}</h3>
+                <p>{detail}</p>
+                <a className="button button-primary" href={url} aria-label={`${action} for ${platform}`}>{action}</a>
+                <a href={`${url}.sha256`} aria-label={`SHA-256 checksum for ${platform}`}>SHA-256 checksum</a>
+              </section>
+            ))}
           </div>
+          <p className="closing-copy">On Linux, extract the archive and run <code>./nodus</code> inside the Nodus folder.</p>
+          <a href={RELEASE_NOTES_URL}>Release notes and other formats ↗</a>
           <div className="closing-signoff" aria-hidden="true">
             <span>MARKDOWN IN</span>
             <span className="signoff-rule" />
