@@ -75,7 +75,7 @@ export default function SiteHeader() {
             <Github size={15} aria-hidden="true" />
             <span>GitHub</span>
           </a>
-          <a className="header-download" href="#start">
+          <a className="header-download" href="/download">
             <span>Download</span>
             <ArrowDownRight size={14} aria-hidden="true" />
           </a>

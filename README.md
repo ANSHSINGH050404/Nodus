@@ -9,7 +9,7 @@ between you and your notes: a workspace is just a folder of Markdown files.
 
 ## Download
 
-[Download Nodus for Windows, macOS, or Linux](https://nodus-pi-sand.vercel.app/#start). The Linux archive requires x86-64 and glibc 2.44 or newer. Extract it and run `./nodus` inside the Nodus folder.
+[Download Nodus for Windows, macOS, or Linux](https://nodus-pi-sand.vercel.app/download). The Linux archive requires x86-64 and glibc 2.44 or newer. Extract it and run `./nodus` inside the Nodus folder.
 
 Windows 10 and 11 users can download the latest installer from
 [GitHub Releases](https://github.com/ANSHSINGH050404/Nodus/releases/latest).

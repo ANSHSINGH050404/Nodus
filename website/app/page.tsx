@@ -15,9 +15,10 @@ import LinkCard from './link-card'
 import ProductStage from './product-stage'
 import QuickSwitcher from './quick-switcher'
 import SiteHeader from './site-header'
+import DownloadButton from './download-button'
 import SoundInvite from './sound-invite'
 import {
-  downloads,
+
   GITHUB_URL,
   RELEASE_NOTES_URL,
   RELEASE_VERSION,
@@ -79,10 +80,7 @@ export default function Home() {
           </p>
 
           <div className="hero-actions">
-            <a className="button button-primary" href="#start">
-              <span>Download Nodus</span>
-              <ArrowDownRight size={16} aria-hidden="true" />
-            </a>
+            <DownloadButton />
             <a className="button button-quiet" href="#workspace">
               <span>Explore the workspace</span>
               <ArrowDownRight size={15} aria-hidden="true" />
@@ -460,19 +458,7 @@ export default function Home() {
             <span>BEGIN</span>
           </div>
           <h2>Download <em>Nodus.</em></h2>
-          <p className="closing-copy">Version {RELEASE_VERSION} · Choose your platform</p>
-          <div className="download-options">
-            {downloads.map(({ platform, detail, action, url }) => (
-              <section key={platform} className="platform-download">
-                <h3>{platform}</h3>
-                <p>{detail}</p>
-                <a className="button button-primary" href={url} aria-label={`${action} for ${platform}`}>{action}</a>
-                <a href={`${url}.sha256`} aria-label={`SHA-256 checksum for ${platform}`}>SHA-256 checksum</a>
-              </section>
-            ))}
-          </div>
-          <p className="closing-copy">On Linux, extract the archive and run <code>./nodus</code> inside the Nodus folder.</p>
-          <a href={RELEASE_NOTES_URL}>Release notes and other formats ↗</a>
+          <DownloadButton />
           <div className="closing-signoff" aria-hidden="true">
             <span>MARKDOWN IN</span>
             <span className="signoff-rule" />
