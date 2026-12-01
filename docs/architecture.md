@@ -90,8 +90,13 @@ src/
   shaders (Windows SDK); this is documented rather than silently assumed.
 - **Linux**: GPUI needs its `font-kit`, `x11`, and `wayland` features; they are
   enabled in `Cargo.toml` for Linux targets.
-- **macOS**: GPUI uses Metal and its build script requires Xcode command line
-  tools.
+- **macOS**: GPUI uses Metal and its build script invokes `xcrun metal`, so
+  Xcode or the Xcode Command Line Tools are required. `installer/macos/` builds
+  a `Nodus.app` bundle with an `Info.plist` and `.icns` icon, then creates DMG
+  and ZIP archives. The release workflow builds a universal `arm64`/`x86_64`
+  binary, signs it with a Developer ID Application certificate, and notarizes
+  it when credentials are configured. The macOS 11+ bundle identifier is
+  `app.nodus.Nodus`; see `docs/macos.md`.
 
 ## Non-goals for v1
 

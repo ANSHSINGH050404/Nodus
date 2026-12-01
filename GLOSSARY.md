@@ -29,8 +29,13 @@ The editor mode that shows and edits the Markdown source with syntax
 highlighting.
 _Avoid_: Edit mode, raw mode
 
+**Live Preview**:
+The writing mode that renders Markdown formatting in place while keeping the
+underlying note as editable Markdown.
+_Avoid_: WYSIWYG, preview mode
+
 **Reading mode**:
-The editor mode that renders the note for reading, with clickable links and
+The read-only mode that renders the note for reading, with clickable links and
 checkboxes.
 _Avoid_: Preview, render mode
 
@@ -79,8 +84,8 @@ Synthesized, user-initiated audio feedback for graph interactions (trace, open, 
 _Avoid_: Background music, ambient sound, UI sound
 
 **Session**:
-The set of open tabs, the active tab, and the reading mode for one workspace.
-A session is restored the next time the workspace opens.
+The set of open tabs, the active tab, and each note's view mode for one
+workspace. A session is restored the next time the workspace opens.
 _Avoid_: Layout, state
 
 **Autosave**:

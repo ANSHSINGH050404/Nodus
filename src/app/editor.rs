@@ -8,20 +8,24 @@
 use std::ops::Range;
 
 use crate::app::actions::*;
+use crate::app::live_preview::{PresentedLine, present_line};
 use crate::app::theme;
 use crate::markdown::{HighlightedLine, Role, highlight_document};
 use crate::notes::{EditKind, NoteBuffer};
+use crate::persistence::EditorMode;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, Entity, EntityInputHandler,
-    EventEmitter, FocusHandle, Focusable, Font, GlobalElementId, Hsla, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollWheelEvent,
-    ShapedLine, Style, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill, font, point,
-    prelude::*, px,
+    App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, GlobalElementId, Hsla,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    ScrollDelta, ScrollWheelEvent, ShapedLine, StrikethroughStyle, Style, TextRun, UTF16Selection,
+    UnderlineStyle, Window, div, fill, font, point, prelude::*, px,
 };
 
 #[derive(Clone, Debug)]
 pub enum EditorEvent {
     Edited,
+    PositionChanged { cursor: usize, scroll_y: f32 },
+    OpenWikiLink(String),
 }
 
 impl EventEmitter<EditorEvent> for NoteEditor {}
@@ -44,6 +48,8 @@ pub struct NoteEditor {
     scroll_y: f32,
     drag_selecting: bool,
     drag_start: Option<usize>,
+    editor_mode: EditorMode,
+    view_origin: (f32, f32),
 }
 
 impl Focusable for NoteEditor {
@@ -69,11 +75,39 @@ impl NoteEditor {
             scroll_y: 0.0,
             drag_selecting: false,
             drag_start: None,
+            editor_mode: EditorMode::LivePreview,
+            view_origin: (0.0, 0.0),
         }
     }
 
     pub fn text(&self) -> &str {
         self.buffer.text()
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+
+    pub fn editor_mode(&self) -> EditorMode {
+        self.editor_mode
+    }
+
+    pub fn set_editor_mode(&mut self, mode: EditorMode) {
+        if self.editor_mode != mode {
+            self.editor_mode = mode;
+            self.shapes_dirty = true;
+        }
+    }
+
+    pub fn restore_position(&mut self, cursor: usize, scroll_y: f32) {
+        self.buffer.set_cursor(cursor.min(self.buffer.len()));
+        self.scroll_y = if scroll_y.is_finite() {
+            scroll_y.max(0.0)
+        } else {
+            0.0
+        };
+        self.clamp_scroll();
+        self.shapes_dirty = true;
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -177,6 +211,18 @@ impl NoteEditor {
         }
     }
 
+    fn presented_line(&self, index: usize) -> PresentedLine {
+        let source = self.line_text(index);
+        let highlighted = self.highlighted.get(index).cloned().unwrap_or_default();
+        let active_line = self.line_index_for_offset(self.buffer.cursor()) == index;
+        present_line(
+            source,
+            &highlighted,
+            self.editor_mode == EditorMode::LivePreview,
+            active_line,
+        )
+    }
+
     fn line_index_for_offset(&self, offset: usize) -> usize {
         let mut line = 0;
         for &next in self.line_offsets.iter().skip(1) {
@@ -195,24 +241,32 @@ impl NoteEditor {
     /// Map a window point to a utf-8 byte offset into the buffer.
     fn byte_for_point(&self, window: &mut Window, position: Point<Pixels>) -> usize {
         let line = if LINE_HEIGHT > 0.0 {
-            ((position.y.to_f64() as f32 + self.scroll_y) / LINE_HEIGHT).floor() as usize
+            ((position.y.to_f64() as f32 - self.view_origin.1 + self.scroll_y) / LINE_HEIGHT)
+                .floor() as usize
         } else {
             0
         }
         .min(self.buffer.line_count().saturating_sub(1));
-        let line_text: String = self.line_text(line).to_string();
+        let presented = self.presented_line(line);
         let base_style = window.text_style();
         let base_font = base_style.font();
         let base_color = base_style.color;
-        let hl = self.highlighted.get(line).cloned().unwrap_or_default();
-        let runs = Self::build_runs(&line_text, &hl, base_font, base_color, window);
-        let shaped =
-            window
-                .text_system()
-                .shape_line(line_text.clone().into(), px(FONT_SIZE), &runs, None);
-        let x = px(position.x.to_f64() as f32 - TEXT_X).max(px(0.0));
-        let byte = shaped.index_for_x(x).unwrap_or(0).min(line_text.len());
-        *self.line_offsets.get(line).unwrap_or(&0) + byte
+        let runs = Self::build_runs(
+            &presented.text,
+            &presented.highlighted,
+            base_font,
+            base_color,
+            window,
+        );
+        let shaped = window.text_system().shape_line(
+            presented.text.clone().into(),
+            px(FONT_SIZE),
+            &runs,
+            None,
+        );
+        let x = px(position.x.to_f64() as f32 - self.view_origin.0 - TEXT_X).max(px(0.0));
+        let byte = shaped.index_for_x(x).unwrap_or(0).min(presented.text.len());
+        *self.line_offsets.get(line).unwrap_or(&0) + presented.source_offset(byte)
     }
 
     fn ensure_shaped(&mut self, window: &mut Window) {
@@ -223,13 +277,19 @@ impl NoteEditor {
         let base_font = base_style.font();
         let base_color = base_style.color;
         let mut width = GUTTER_WIDTH;
-        for (index, hl) in self.highlighted.iter().enumerate() {
-            let line_text: String = self.line_text(index).to_string();
-            let runs = Self::build_runs(&line_text, hl, base_font.clone(), base_color, window);
+        for index in 0..self.highlighted.len() {
+            let presented = self.presented_line(index);
+            let runs = Self::build_runs(
+                &presented.text,
+                &presented.highlighted,
+                base_font.clone(),
+                base_color,
+                window,
+            );
             let line =
                 window
                     .text_system()
-                    .shape_line(line_text.into(), px(FONT_SIZE), &runs, None);
+                    .shape_line(presented.text.into(), px(FONT_SIZE), &runs, None);
             width = width.max(line.width.to_f64() as f32 + TEXT_X);
         }
         self.content_width = width;
@@ -283,7 +343,10 @@ impl NoteEditor {
                         None
                     },
                     underline,
-                    strikethrough: None,
+                    strikethrough: span.style.strike.then_some(StrikethroughStyle {
+                        color: Some(color),
+                        thickness: px(1.0),
+                    }),
                 });
                 cursor = span.range.end;
             }
@@ -311,6 +374,14 @@ impl NoteEditor {
         self.shapes_dirty = true;
         cx.notify();
         cx.emit(EditorEvent::Edited);
+        self.emit_position_changed(cx);
+    }
+
+    fn emit_position_changed(&self, cx: &mut Context<Self>) {
+        cx.emit(EditorEvent::PositionChanged {
+            cursor: self.buffer.cursor(),
+            scroll_y: self.scroll_y,
+        });
     }
 
     // --- Editing actions ---
@@ -369,12 +440,16 @@ impl NoteEditor {
 
     fn move_left(&mut self, _: &EditorMoveLeft, _window: &mut Window, cx: &mut Context<Self>) {
         self.buffer.move_left();
+        self.shapes_dirty = true;
         cx.notify();
+        self.emit_position_changed(cx);
     }
 
     fn move_right(&mut self, _: &EditorMoveRight, _window: &mut Window, cx: &mut Context<Self>) {
         self.buffer.move_right();
+        self.shapes_dirty = true;
         cx.notify();
+        self.emit_position_changed(cx);
     }
 
     fn move_up(&mut self, _: &EditorMoveUp, _window: &mut Window, cx: &mut Context<Self>) {
@@ -383,7 +458,9 @@ impl NoteEditor {
         let target = line.saturating_sub(1);
         let offset = self.buffer.offset_for_line_col(target, col);
         self.buffer.set_cursor(offset);
+        self.shapes_dirty = true;
         cx.notify();
+        self.emit_position_changed(cx);
     }
 
     fn move_down(&mut self, _: &EditorMoveDown, _window: &mut Window, cx: &mut Context<Self>) {
@@ -392,7 +469,9 @@ impl NoteEditor {
         let target = (line + 1).min(self.buffer.line_count().saturating_sub(1));
         let offset = self.buffer.offset_for_line_col(target, col);
         self.buffer.set_cursor(offset);
+        self.shapes_dirty = true;
         cx.notify();
+        self.emit_position_changed(cx);
     }
 
     fn move_word_left(
@@ -402,7 +481,9 @@ impl NoteEditor {
         cx: &mut Context<Self>,
     ) {
         self.buffer.move_word_left();
+        self.shapes_dirty = true;
         cx.notify();
+        self.emit_position_changed(cx);
     }
 
     fn move_word_right(
@@ -412,22 +493,30 @@ impl NoteEditor {
         cx: &mut Context<Self>,
     ) {
         self.buffer.move_word_right();
+        self.shapes_dirty = true;
         cx.notify();
+        self.emit_position_changed(cx);
     }
 
     fn move_home(&mut self, _: &EditorMoveHome, _window: &mut Window, cx: &mut Context<Self>) {
         self.buffer.move_home();
+        self.shapes_dirty = true;
         cx.notify();
+        self.emit_position_changed(cx);
     }
 
     fn move_end(&mut self, _: &EditorMoveEnd, _window: &mut Window, cx: &mut Context<Self>) {
         self.buffer.move_end();
+        self.shapes_dirty = true;
         cx.notify();
+        self.emit_position_changed(cx);
     }
 
     fn select_all(&mut self, _: &EditorSelectAll, _window: &mut Window, cx: &mut Context<Self>) {
         self.buffer.select_all();
+        self.shapes_dirty = true;
         cx.notify();
+        self.emit_position_changed(cx);
     }
 
     fn backspace(&mut self, _: &EditorBackspace, _window: &mut Window, cx: &mut Context<Self>) {
@@ -510,7 +599,64 @@ impl NoteEditor {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle);
-        let byte = self.byte_for_point(window, event.position);
+        let line = if LINE_HEIGHT > 0.0 {
+            ((event.position.y.to_f64() as f32 - self.view_origin.1 + self.scroll_y) / LINE_HEIGHT)
+                .floor() as usize
+        } else {
+            0
+        }
+        .min(self.buffer.line_count().saturating_sub(1));
+        let presented = self.presented_line(line);
+        let base_style = window.text_style();
+        let runs = Self::build_runs(
+            &presented.text,
+            &presented.highlighted,
+            base_style.font(),
+            base_style.color,
+            window,
+        );
+        let shaped = window.text_system().shape_line(
+            presented.text.clone().into(),
+            px(FONT_SIZE),
+            &runs,
+            None,
+        );
+        let x = px(event.position.x.to_f64() as f32 - self.view_origin.0 - TEXT_X).max(px(0.0));
+        let display_byte = shaped.index_for_x(x).unwrap_or(0).min(presented.text.len());
+
+        if self.editor_mode == EditorMode::LivePreview
+            && let Some(task) = &presented.task
+            && task.display.contains(&display_byte)
+        {
+            let replacement = if task.checked { "[ ]" } else { "[x]" };
+            let line_start = *self.line_offsets.get(line).unwrap_or(&0);
+            self.buffer.replace_range(
+                (line_start + task.source.start)..(line_start + task.source.end),
+                replacement,
+                EditKind::Replace,
+            );
+            self.note_edited(cx);
+            return;
+        }
+
+        let link_modifier = if cfg!(target_os = "macos") {
+            event.modifiers.platform
+        } else {
+            event.modifiers.control
+        };
+        if self.editor_mode == EditorMode::LivePreview
+            && link_modifier
+            && let Some(link) = presented
+                .wiki_links
+                .iter()
+                .find(|link| link.display.contains(&display_byte))
+        {
+            cx.emit(EditorEvent::OpenWikiLink(link.target.clone()));
+            return;
+        }
+
+        let byte =
+            *self.line_offsets.get(line).unwrap_or(&0) + presented.source_offset(display_byte);
         if event.modifiers.shift {
             let anchor = self.drag_start.unwrap_or(self.buffer.cursor());
             self.buffer.select(anchor, byte);
@@ -519,7 +665,9 @@ impl NoteEditor {
             self.buffer.set_cursor(byte);
         }
         self.drag_selecting = true;
+        self.shapes_dirty = true;
         cx.notify();
+        self.emit_position_changed(cx);
     }
 
     fn on_mouse_move(
@@ -533,7 +681,9 @@ impl NoteEditor {
             if let Some(anchor) = self.drag_start {
                 self.buffer.select(anchor, byte);
             }
+            self.shapes_dirty = true;
             cx.notify();
+            self.emit_position_changed(cx);
         }
     }
 
@@ -642,19 +792,24 @@ impl EntityInputHandler for NoteEditor {
             return None;
         }
         let line = self.line_index_for_offset(range.start);
-        let line_text: String = self.line_text(line).to_string();
+        let presentation = self.presented_line(line);
         let base_style = window.text_style();
-        let base_font = base_style.font();
-        let base_color = base_style.color;
-        let hl = self.highlighted.get(line).cloned().unwrap_or_default();
-        let runs = Self::build_runs(&line_text, &hl, base_font, base_color, window);
-        let shaped =
-            window
-                .text_system()
-                .shape_line(line_text.clone().into(), px(FONT_SIZE), &runs, None);
+        let runs = Self::build_runs(
+            &presentation.text,
+            &presentation.highlighted,
+            base_style.font(),
+            base_style.color,
+            window,
+        );
+        let shaped = window.text_system().shape_line(
+            presentation.text.clone().into(),
+            px(FONT_SIZE),
+            &runs,
+            None,
+        );
         let line_start = *self.line_offsets.get(line).unwrap_or(&0);
-        let start_in = range.start.saturating_sub(line_start);
-        let end_in = range.end.saturating_sub(line_start);
+        let start_in = presentation.display_offset(range.start.saturating_sub(line_start));
+        let end_in = presentation.display_offset(range.end.saturating_sub(line_start));
         let x1 = shaped.x_for_index(start_in.min(shaped.len()));
         let x2 = shaped.x_for_index(end_in.min(shaped.len()));
         let top = bounds.origin.y.to_f64() as f32 + (line as f32 * LINE_HEIGHT) - self.scroll_y;
@@ -690,6 +845,7 @@ struct EditorSlot {
     index: usize,
     bounds: Bounds<Pixels>,
     line: ShapedLine,
+    presentation: PresentedLine,
 }
 
 impl IntoElement for EditorTextElement {
@@ -741,6 +897,10 @@ impl Element for EditorTextElement {
             editor.ensure_shaped(window);
             let scroll_y = editor.scroll_y;
             let viewport = bounds;
+            editor.view_origin = (
+                viewport.origin.x.to_f64() as f32,
+                viewport.origin.y.to_f64() as f32,
+            );
             let line_count = editor.buffer.line_count();
             let content_height = line_count as f32 * LINE_HEIGHT;
 
@@ -766,14 +926,20 @@ impl Element for EditorTextElement {
             let mut slots = Vec::with_capacity(last.saturating_sub(first));
             let mut y = first as f32 * LINE_HEIGHT - scroll_y;
             for index in first..last {
-                let line_text: String = editor.line_text(index).to_string();
-                let hl = editor.highlighted.get(index).cloned().unwrap_or_default();
-                let runs =
-                    NoteEditor::build_runs(&line_text, &hl, base_font.clone(), base_color, window);
-                let line =
-                    window
-                        .text_system()
-                        .shape_line(line_text.into(), px(FONT_SIZE), &runs, None);
+                let presentation = editor.presented_line(index);
+                let runs = NoteEditor::build_runs(
+                    &presentation.text,
+                    &presentation.highlighted,
+                    base_font.clone(),
+                    base_color,
+                    window,
+                );
+                let line = window.text_system().shape_line(
+                    presentation.text.clone().into(),
+                    px(FONT_SIZE),
+                    &runs,
+                    None,
+                );
                 let slot_bounds = Bounds::from_corners(
                     point(viewport.origin.x, viewport.origin.y + px(y)),
                     point(
@@ -785,6 +951,7 @@ impl Element for EditorTextElement {
                     index,
                     bounds: slot_bounds,
                     line,
+                    presentation,
                 });
                 y += LINE_HEIGHT;
             }
@@ -802,22 +969,19 @@ impl Element for EditorTextElement {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&gpui::InspectorElementId>,
-        _bounds: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut Self::RequestLayoutState,
         prepaint: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
-        let (
-            focused,
-            _cursor,
-            cursor_line,
-            cursor_in_line,
-            selection,
-            highlighted,
-            line_offsets,
-            buffer_len,
-        ) = {
+        let focus_handle = self.editor.read(cx).focus_handle.clone();
+        window.handle_input(
+            &focus_handle,
+            ElementInputHandler::new(bounds, self.editor.clone()),
+            cx,
+        );
+        let (focused, _cursor, cursor_line, cursor_in_line, selection, line_offsets, buffer_len) = {
             let editor = self.editor.read(cx);
             let cursor = editor.cursor();
             let cursor_line = editor.line_index_for_offset(cursor);
@@ -829,7 +993,6 @@ impl Element for EditorTextElement {
                 cursor_line,
                 cursor_in_line,
                 editor.selection(),
-                editor.highlighted.clone(),
                 editor.line_offsets.clone(),
                 editor.buffer.text().len(),
             )
@@ -864,7 +1027,7 @@ impl Element for EditorTextElement {
                 prepaint.viewport.origin.x + px(TEXT_X),
                 slot.bounds.origin.y,
             );
-            let hl = highlighted.get(slot.index).cloned().unwrap_or_default();
+            let hl = slot.presentation.highlighted.clone();
 
             // Selection background.
             if selection.start < selection.end {
@@ -876,8 +1039,16 @@ impl Element for EditorTextElement {
                 let s = selection.start.max(ls);
                 let e = selection.end.min(le);
                 if s < e {
-                    let x1 = slot.line.x_for_index((s - ls).min(slot.line.len()));
-                    let x2 = slot.line.x_for_index((e - ls).min(slot.line.len()));
+                    let x1 = slot.line.x_for_index(
+                        slot.presentation
+                            .display_offset(s - ls)
+                            .min(slot.line.len()),
+                    );
+                    let x2 = slot.line.x_for_index(
+                        slot.presentation
+                            .display_offset(e - ls)
+                            .min(slot.line.len()),
+                    );
                     window.paint_quad(fill(
                         Bounds::from_corners(
                             point(origin.x + x1, slot.bounds.origin.y),
@@ -995,6 +1166,7 @@ impl Render for NoteEditor {
                 };
                 this.scroll_y = (this.scroll_y + delta).clamp(0.0, this.content_height);
                 cx.notify();
+                this.emit_position_changed(cx);
             }))
             .child(EditorTextElement {
                 editor: cx.entity(),

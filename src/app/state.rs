@@ -12,6 +12,7 @@ use crate::history::HistoryStore;
 use crate::history::SnapshotInfo;
 use crate::index::NoteIndex;
 use crate::notes::NoteId;
+use crate::persistence::EditorMode;
 use crate::workspace::{FileKind, FileNode, Workspace};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,7 +84,10 @@ pub struct NoteTab {
     pub editor: Option<Entity<NoteEditor>>,
     pub editor_subscription: Option<Subscription>,
     pub disk_mtime: Option<SystemTime>,
+    pub editor_mode: EditorMode,
     pub reading: bool,
+    pub cursor: usize,
+    pub scroll_y: f32,
     pub conflict: Option<ConflictState>,
     pub pending_scroll_line: Option<usize>,
     pub last_edit_at: Option<Instant>,

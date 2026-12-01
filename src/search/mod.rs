@@ -142,7 +142,13 @@ impl SearchIndex {
             if title_match {
                 score += 200;
             }
-            candidates.push((score, note.clone(), doc.title.clone(), body_matches, title_match));
+            candidates.push((
+                score,
+                note.clone(),
+                doc.title.clone(),
+                body_matches,
+                title_match,
+            ));
         }
         // Sort and keep only the top `limit` before building snippets.
         candidates.sort_by(|a, b| {

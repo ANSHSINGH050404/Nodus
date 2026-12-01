@@ -15,6 +15,34 @@ pub const APP_DIR: &str = "Nodus";
 pub const STATE_FILE: &str = "state.json";
 pub const MAX_RECENTS: usize = 10;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorMode {
+    #[default]
+    LivePreview,
+    Source,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NoteViewState {
+    pub mode: EditorMode,
+    pub reading: bool,
+    pub cursor: usize,
+    pub scroll_y: f32,
+}
+
+impl Default for NoteViewState {
+    fn default() -> Self {
+        Self {
+            mode: EditorMode::LivePreview,
+            reading: false,
+            cursor: 0,
+            scroll_y: 0.0,
+        }
+    }
+}
+
 /// Persisted state for one workspace. A missing field in an older state file
 /// falls back to its default instead of failing to load.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -22,7 +50,10 @@ pub const MAX_RECENTS: usize = 10;
 pub struct SessionState {
     pub tabs: Vec<NoteId>,
     pub active: Option<NoteId>,
+    /// Legacy workspace-wide reading flag. Kept to migrate older state files.
     pub reading: bool,
+    /// View and editing position remembered for notes, including closed tabs.
+    pub note_views: BTreeMap<NoteId, NoteViewState>,
     pub sidebar_width: f32,
     pub backlinks_open: bool,
     pub graph_open: bool,
@@ -34,6 +65,7 @@ impl Default for SessionState {
             tabs: Vec::new(),
             active: None,
             reading: false,
+            note_views: BTreeMap::new(),
             sidebar_width: 268.0,
             backlinks_open: true,
             graph_open: false,
@@ -46,7 +78,7 @@ fn default_graph_motion() -> bool {
 }
 
 /// Everything Nodus remembers between launches.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppState {
     pub last_workspace: Option<PathBuf>,
@@ -58,6 +90,18 @@ pub struct AppState {
     pub graph_motion: bool,
     /// Keyed by [`workspace_key`].
     pub sessions: BTreeMap<String, SessionState>,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            last_workspace: None,
+            recent_workspaces: Vec::new(),
+            graph_sound: false,
+            graph_motion: true,
+            sessions: BTreeMap::new(),
+        }
+    }
 }
 
 impl AppState {
@@ -163,6 +207,7 @@ pub fn reconcile_session(session: &mut SessionState, notes: &[NoteId]) {
     let existing: std::collections::HashSet<&NoteId> = notes.iter().collect();
     session.tabs.retain(|note| existing.contains(note));
     session.tabs.dedup();
+    session.note_views.retain(|note, _| existing.contains(note));
     if session
         .active
         .as_ref()
@@ -177,6 +222,11 @@ pub fn reconcile_session(session: &mut SessionState, notes: &[NoteId]) {
         session.sidebar_width = 268.0;
     }
     session.sidebar_width = session.sidebar_width.clamp(180.0, 480.0);
+    for view in session.note_views.values_mut() {
+        if !view.scroll_y.is_finite() || view.scroll_y < 0.0 {
+            view.scroll_y = 0.0;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -197,6 +247,15 @@ mod tests {
         session.tabs = vec![note("A.md"), note("Notes/B.md")];
         session.active = Some(note("Notes/B.md"));
         session.reading = true;
+        session.note_views.insert(
+            note("Notes/B.md"),
+            NoteViewState {
+                mode: EditorMode::Source,
+                reading: false,
+                cursor: 42,
+                scroll_y: 320.0,
+            },
+        );
         state.save_to(&path).unwrap();
 
         let loaded = AppState::load_from(&path);
@@ -205,6 +264,10 @@ mod tests {
         assert_eq!(session.tabs.len(), 2);
         assert!(session.reading);
         assert_eq!(session.active, Some(note("Notes/B.md")));
+        let view = &session.note_views[&note("Notes/B.md")];
+        assert_eq!(view.mode, EditorMode::Source);
+        assert_eq!(view.cursor, 42);
+        assert_eq!(view.scroll_y, 320.0);
     }
 
     #[test]
@@ -213,6 +276,8 @@ mod tests {
         let state = AppState::load_from(&dir.path().join("nothing.json"));
         assert!(state.last_workspace.is_none());
         assert!(state.recent_workspaces.is_empty());
+        assert!(!state.graph_sound);
+        assert!(state.graph_motion);
         assert!(state.sessions.is_empty());
     }
 
@@ -292,9 +357,17 @@ mod tests {
             active: Some(note("Gone.md")),
             ..SessionState::default()
         };
+        session
+            .note_views
+            .insert(note("Gone.md"), NoteViewState::default());
+        session
+            .note_views
+            .insert(note("A.md"), NoteViewState::default());
         reconcile_session(&mut session, &[note("A.md")]);
         assert_eq!(session.tabs, vec![note("A.md")]);
         assert_eq!(session.active, Some(note("A.md")));
+        assert!(!session.note_views.contains_key(&note("Gone.md")));
+        assert!(session.note_views.contains_key(&note("A.md")));
     }
 
     #[test]

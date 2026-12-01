@@ -14,15 +14,22 @@ Windows 10 and 11 users can download the latest installer from
 The installer runs per-user, does not require administrator rights, and can be
 removed from **Settings → Apps**.
 
+macOS 11 and newer users can download the universal DMG or ZIP from the same
+releases page. The app is signed and notarized when the corresponding
+credentials are configured. Release builds publish a SHA256 checksum next to
+every archive so you can verify the download.
+
 Until code-signing credentials are configured, Windows SmartScreen may ask you
-to confirm the publisher before running the installer. Release builds publish a
-SHA256 checksum next to the installer so you can verify the download.
+to confirm the publisher before running the installer, and macOS Gatekeeper may
+require right-click **Open**.
 
 ## Code signing policy
 
-Windows builds are signed when signing credentials are configured. See
-[docs/code-signing.md](docs/code-signing.md) for the signing policy, required
-secrets, and verification steps.
+Windows builds are Authenticode-signed and macOS builds use Developer ID
+signing plus Apple notarization when credentials are configured. See
+[docs/code-signing.md](docs/code-signing.md) for the signing policy and
+[docs/macos.md](docs/macos.md) for macOS certificate, notarization, and
+verification steps.
 
 ## First launch
 
@@ -119,7 +126,7 @@ folder, non-Markdown templates, invalid names, and duplicate template names.
 
 Nodus ships with several themes you can cycle through with `Ctrl/Cmd+T`:
 
-- **Dark** — muted amber accent (default)
+- **Dark** — neutral graphite with violet accent (default)
 - **Nord** — arctic blue-grey
 - **Dracula** — dark purple/pink
 - **Catppuccin Mocha** — warm brown/mauve
@@ -160,8 +167,19 @@ rustup default stable-x86_64-pc-windows-gnu
 cargo run
 ```
 
-Linux and macOS are supported by the codebase; see `docs/architecture.md` for
-platform notes.
+macOS (Xcode or the Xcode Command Line Tools, macOS 11+):
+
+```bash
+xcode-select --install
+cargo run
+```
+
+To build a `Nodus.app` bundle, DMG, and ZIP, see [docs/macos.md](docs/macos.md).
+The macOS packaging script signs and notarizes when the Developer ID
+credentials are configured.
+
+Linux is supported by the codebase and CI; see `docs/architecture.md` for the
+system dependencies and platform notes.
 
 ## Design principles
 

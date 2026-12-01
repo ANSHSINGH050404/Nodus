@@ -236,6 +236,20 @@ pub fn safe_join(root: &Path, relative: &Path) -> Result<PathBuf> {
             std::path::Component::CurDir => {}
             _ => bail!("path traversal is not allowed"),
         }
+        // Workspace scans intentionally omit symlinks. Apply the same rule to
+        // operations built from paths supplied by callers, or a symlinked
+        // parent could make a create/read escape the workspace.
+        match fs::symlink_metadata(&result) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                bail!("symbolic links are not allowed in workspace paths");
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("could not inspect {}", result.display()));
+            }
+        }
     }
     Ok(result)
 }
@@ -327,6 +341,18 @@ mod tests {
             safe_join(root, Path::new("notes/a.md")).unwrap(),
             Path::new("C:/vault/notes/a.md")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn safe_join_rejects_symlinked_workspace_components() {
+        use std::os::unix::fs::symlink;
+
+        let workspace = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        symlink(outside.path(), workspace.path().join("outside")).unwrap();
+
+        assert!(safe_join(workspace.path(), Path::new("outside/note.md")).is_err());
     }
 
     #[test]

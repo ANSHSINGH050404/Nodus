@@ -1,4 +1,4 @@
-//! Left sidebar: mode tabs (Files / Search / Tags), file explorer tree, and entry actions.
+//! Workspace rail and sidebar: file explorer, search, tags, and entry actions.
 
 use std::path::PathBuf;
 
@@ -6,7 +6,7 @@ use gpui::{Context, MouseButton, SharedString, Window, div, prelude::*, px, unif
 
 use crate::app::{
     NodusRoot,
-    actions::{DeleteSelected, NewFolder, NewNote, RefreshWorkspace, RenameSelected},
+    actions::{DeleteSelected, NewFolder, NewNote, RefreshWorkspace, RenameSelected, ToggleGraph},
     assets::icon,
     components::{badge, empty_state, icon_button, secondary_button},
     state::{ModalKind, SidebarMode, TreeRow},
@@ -27,32 +27,111 @@ pub fn render_sidebar(
         .flex()
         .h_full()
         .flex_shrink_0()
+        .child(render_activity_rail(root, mode, cx))
+        .when(root.sidebar_open, |el| {
+            el.child(
+                div()
+                    .w(px(width))
+                    .h_full()
+                    .bg(root.theme.surface)
+                    .border_r_1()
+                    .border_color(root.theme.border)
+                    .flex()
+                    .flex_col()
+                    .child(render_sidebar_header(root, mode, has_workspace, cx))
+                    .child(render_sidebar_body(root, mode, cx)),
+            )
+            .child(
+                div()
+                    .id("sidebar-resizer")
+                    .w(px(4.0))
+                    .h_full()
+                    .cursor_col_resize()
+                    .hover(|s| s.bg(root.theme.accent_dim))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.resizing_sidebar = true;
+                            cx.notify();
+                        }),
+                    ),
+            )
+        })
+}
+
+fn render_activity_rail(
+    root: &NodusRoot,
+    mode: SidebarMode,
+    cx: &mut Context<NodusRoot>,
+) -> impl IntoElement {
+    let theme = root.theme;
+    let mode_button = |id: &'static str, target: SidebarMode, glyph: &'static str| {
+        let active = mode == target;
+        div()
+            .id(id)
+            .w(px(34.0))
+            .h(px(34.0))
+            .rounded(px(6.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(if active { theme.surface_2 } else { theme.bg })
+            .text_color(if active { theme.accent } else { theme.muted })
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.surface_hover).text_color(theme.fg))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.set_sidebar_mode(target, window, cx);
+            }))
+            .child(icon(
+                glyph,
+                17.0,
+                if active { theme.accent } else { theme.muted },
+            ))
+    };
+
+    div()
+        .w(px(46.0))
+        .h_full()
+        .py(px(8.0))
+        .bg(theme.bg)
+        .border_r_1()
+        .border_color(theme.border)
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(5.0))
+        .child(mode_button("rail-files", SidebarMode::Files, "folder"))
+        .child(mode_button("rail-search", SidebarMode::Search, "search"))
+        .child(mode_button("rail-tags", SidebarMode::Tags, "tag"))
+        .child(div().w(px(26.0)).h(px(1.0)).my(px(3.0)).bg(theme.border))
         .child(
             div()
-                .w(px(width))
-                .h_full()
-                .bg(root.theme.surface)
-                .border_r_1()
-                .border_color(root.theme.border)
+                .id("rail-graph")
+                .w(px(34.0))
+                .h(px(34.0))
+                .rounded(px(6.0))
                 .flex()
-                .flex_col()
-                .child(render_sidebar_header(root, mode, has_workspace, cx))
-                .child(render_sidebar_body(root, mode, cx)),
-        )
-        .child(
-            div()
-                .id("sidebar-resizer")
-                .w(px(4.0))
-                .h_full()
-                .cursor_col_resize()
-                .hover(|s| s.bg(root.theme.accent_dim))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.resizing_sidebar = true;
-                        cx.notify();
-                    }),
-                ),
+                .items_center()
+                .justify_center()
+                .bg(if root.graph_open {
+                    theme.accent_soft
+                } else {
+                    theme.bg
+                })
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.surface_hover))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_graph(&ToggleGraph, window, cx);
+                }))
+                .child(icon(
+                    "network",
+                    17.0,
+                    if root.graph_open {
+                        theme.accent
+                    } else {
+                        theme.muted
+                    },
+                )),
         )
 }
 
@@ -62,40 +141,15 @@ fn render_sidebar_header(
     has_workspace: bool,
     cx: &mut Context<NodusRoot>,
 ) -> impl IntoElement {
-    let tab_btn = |id: &'static str, target: SidebarMode, icon_name: &str, label: &'static str| {
-        let active = mode == target;
-        let t = root.theme;
-        div()
-            .id(id)
-            .px(px(8.0))
-            .py(px(4.0))
-            .rounded(px(5.0))
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .bg(if active {
-                t.surface_2
-            } else {
-                hsla(0.0, 0.0, 0.0, 0.0)
-            })
-            .text_xs()
-            .text_color(if active { t.fg } else { t.muted })
-            .cursor_pointer()
-            .hover(|s| s.bg(t.surface_hover))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.set_sidebar_mode(target, window, cx);
-            }))
-            .child(icon(
-                icon_name,
-                13.0,
-                if active { t.accent } else { t.muted },
-            ))
-            .child(label)
+    let heading = match mode {
+        SidebarMode::Files => "FILE EXPLORER",
+        SidebarMode::Search => "SEARCH",
+        SidebarMode::Tags => "TAGS",
     };
 
     div()
-        .h(px(36.0))
-        .px(px(8.0))
+        .h(px(42.0))
+        .px(px(12.0))
         .border_b_1()
         .border_color(root.theme.border)
         .flex()
@@ -103,57 +157,42 @@ fn render_sidebar_header(
         .justify_between()
         .child(
             div()
-                .flex()
-                .items_center()
-                .gap(px(2.0))
-                .child(tab_btn(
-                    "sidebar-tab-files",
-                    SidebarMode::Files,
-                    "folder",
-                    "Files",
-                ))
-                .child(tab_btn(
-                    "sidebar-tab-search",
-                    SidebarMode::Search,
-                    "search",
-                    "Search",
-                ))
-                .child(tab_btn(
-                    "sidebar-tab-tags",
-                    SidebarMode::Tags,
-                    "tag",
-                    "Tags",
-                )),
+                .text_xs()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(root.theme.muted)
+                .child(heading),
         )
-        .when(has_workspace && mode == SidebarMode::Files, |el| {
-            el.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(2.0))
-                    .child(
-                        icon_button("btn-new-note", "plus", false, root.theme).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.open_new_note_modal(&NewNote, window, cx);
-                            }),
+        .child(div().flex().items_center().gap(px(2.0)).when(
+            has_workspace && mode == SidebarMode::Files,
+            |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.0))
+                        .child(
+                            icon_button("btn-new-note", "plus", false, root.theme).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.open_new_note_modal(&NewNote, window, cx);
+                                }),
+                            ),
+                        )
+                        .child(
+                            icon_button("btn-new-folder", "folder-plus", false, root.theme)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_new_folder_modal(&NewFolder, window, cx);
+                                })),
+                        )
+                        .child(
+                            icon_button("btn-refresh-ws", "refresh", false, root.theme).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.refresh_workspace(&RefreshWorkspace, window, cx);
+                                }),
+                            ),
                         ),
-                    )
-                    .child(
-                        icon_button("btn-new-folder", "folder-plus", false, root.theme).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.open_new_folder_modal(&NewFolder, window, cx);
-                            }),
-                        ),
-                    )
-                    .child(
-                        icon_button("btn-refresh-ws", "refresh", false, root.theme).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.refresh_workspace(&RefreshWorkspace, window, cx);
-                            }),
-                        ),
-                    ),
-            )
-        })
+                )
+            },
+        ))
 }
 
 fn render_sidebar_body(

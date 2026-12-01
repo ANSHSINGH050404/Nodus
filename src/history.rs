@@ -201,7 +201,11 @@ mod tests {
     #[test]
     fn captures_deduplicates_lists_and_reads_previous_versions() {
         let workspace = tempfile::tempdir().unwrap();
-        let history = HistoryStore::for_workspace(workspace.path()).unwrap();
+        // Keep the test self-contained instead of writing to the user's OS
+        // data directory (which may be unavailable in CI or sandboxed runs).
+        let history = HistoryStore {
+            root: workspace.path().join("history"),
+        };
         let note = NoteId::parse("Inbox/Idea.md").unwrap();
 
         let first = history

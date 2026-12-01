@@ -6,6 +6,7 @@ from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
 SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
+ICNS_SIZES = (32, 64, 128, 256, 512, 1024)
 BG = (20, 22, 27, 255)
 AMBER = (234, 167, 82, 255)
 
@@ -77,6 +78,12 @@ def write_ico(path: Path) -> None:
     path.write_bytes(directory + b"".join(images))
 
 
+def write_icns(path: Path) -> None:
+    images = [render(size) for size in ICNS_SIZES]
+    images[-1].save(path, format="ICNS", append_images=images[:-1])
+
+
 if __name__ == "__main__":
     write_svg(ROOT / "assets" / "nodus-app-icon.svg")
     write_ico(ROOT / "resources" / "nodus.ico")
+    write_icns(ROOT / "resources" / "nodus.icns")

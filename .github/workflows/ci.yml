@@ -103,6 +103,15 @@ jobs:
       - name: Run tests
         run: cargo test --locked --all-targets --target x86_64-pc-windows-msvc
 
+  test-macos:
+    name: Test on macOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run tests
+        run: cargo test --locked --all-targets
+
   build-linux:
     name: Build release (Linux)
     needs: [fmt, clippy, test-linux]
@@ -158,3 +167,25 @@ jobs:
           "$(Split-Path $fxc.FullName)" >> $env:GITHUB_PATH
       - name: Build release binary
         run: cargo build --locked --release --target x86_64-pc-windows-msvc
+
+  build-macos:
+    name: Build and package (macOS)
+    needs: [fmt, clippy, test-macos]
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release binary
+        run: cargo build --locked --release
+      - name: Package app bundle
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          ./installer/macos/package.sh --binary target/release/nodus --version "${version}" --output dist
+      - name: Verify bundle
+        run: |
+          test -x dist/Nodus.app/Contents/MacOS/Nodus
+          plutil -lint dist/Nodus.app/Contents/Info.plist
+          codesign --verify --deep --strict --verbose=2 dist/Nodus.app
+          hdiutil verify dist/Nodus-*-macOS-*.dmg

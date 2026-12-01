@@ -4,6 +4,7 @@ pub mod actions;
 pub mod assets;
 pub mod components;
 pub mod editor;
+pub mod live_preview;
 pub mod quick_switcher;
 pub mod search_panel;
 pub mod sidebar;
@@ -21,8 +22,8 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnyElement, App, Context, Entity, FileDropEvent, FocusHandle, Focusable, MouseButton,
     MouseMoveEvent, MouseUpEvent, PathBuilder, PathPromptOptions, Render, SharedString,
-    Subscription, Window, WindowBounds, WindowOptions, bounds, canvas, div, img, point, prelude::*,
-    px, size,
+    Subscription, Window, WindowBounds, WindowOptions, bounds, canvas, div, fill, img, point,
+    prelude::*, px, size,
 };
 
 use crate::app::actions::*;
@@ -39,6 +40,7 @@ use crate::app::state::{
 };
 use crate::app::text_field::{TextField, TextFieldEvent};
 use crate::app::theme::Theme;
+use crate::audio::GraphSound;
 use crate::developer_workspace::{
     CodeLocation, DeveloperWorkspace, RepositoryState, read_code_location,
 };
@@ -47,11 +49,13 @@ use crate::graph::Graph;
 use crate::history::SnapshotInfo;
 use crate::index::NoteIndex;
 use crate::notes::NoteId;
-use crate::persistence::{AppState as PersistedState, SessionState, reconcile_session};
+use crate::persistence::{
+    AppState as PersistedState, EditorMode, NoteViewState, SessionState, reconcile_session,
+};
 use crate::project_views::{ProjectBoard, ProjectView, build_board};
 use crate::search::SearchHit;
-use crate::vault_health::{VaultHealthReport, analyze_vault};
 use crate::update;
+use crate::vault_health::{VaultHealthReport, analyze_vault};
 use crate::workspace::{
     FileKind, Workspace, atomic_write, create_folder, create_note, create_note_with_contents,
     delete_entry, modified_time, move_entry, open_external, read_note, rename_entry,
@@ -83,6 +87,14 @@ pub struct NodusRoot {
     pub resizing_sidebar: bool,
     pub backlinks_open: bool,
     pub graph_open: bool,
+    pub graph_motion: bool,
+    pub graph_sound_enabled: bool,
+    pub graph_sound: Option<GraphSound>,
+    pub graph_last_sound_at: Option<Instant>,
+    pub graph_time: f32,
+    pub graph_animation_frame: u64,
+    pub graph_animation_running: bool,
+    pub graph_window_active: bool,
     pub graph_local: bool,
     pub graph_cache: Option<crate::graph::Graph>,
     pub graph_cache_layout: Option<crate::graph::GraphLayout>,
@@ -112,6 +124,8 @@ pub struct NodusRoot {
     pub toasts: Vec<Toast>,
     pub next_toast_id: u64,
     pub autosave_pending: HashSet<NoteId>,
+    pub position_save_pending: bool,
+    pub focus_editor_requested: bool,
     pub syncing: bool,
     pub vault_health_report: Option<VaultHealthReport>,
     pub project_board: Option<ProjectBoard>,
@@ -139,6 +153,8 @@ impl Focusable for NodusRoot {
 
 impl NodusRoot {
     pub fn new(persisted: PersistedState, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let graph_motion = persisted.graph_motion;
+        let graph_sound_enabled = persisted.graph_sound;
         let initial_workspace = persisted
             .last_workspace
             .clone()
@@ -152,7 +168,7 @@ impl NodusRoot {
                 if let TextFieldEvent::Changed(value) = event {
                     this.sidebar_search_query = value.clone();
                     if let Some(rt) = &mut this.runtime {
-                        this.sidebar_search_results = rt.index.search(&value, 100);
+                        this.sidebar_search_results = rt.index.search(value, 100);
                     } else {
                         this.sidebar_search_results.clear();
                     }
@@ -198,6 +214,21 @@ impl NodusRoot {
             resizing_sidebar: false,
             backlinks_open: true,
             graph_open: false,
+            graph_motion,
+            graph_sound_enabled,
+            graph_sound: if graph_sound_enabled {
+                GraphSound::new().map(|mut sound| {
+                    sound.set_enabled(true);
+                    sound
+                })
+            } else {
+                None
+            },
+            graph_last_sound_at: None,
+            graph_time: 0.0,
+            graph_animation_frame: 0,
+            graph_animation_running: false,
+            graph_window_active: window.is_window_active(),
             graph_local: false,
             graph_cache: None,
             graph_cache_layout: None,
@@ -227,6 +258,8 @@ impl NodusRoot {
             toasts: Vec::new(),
             next_toast_id: 1,
             autosave_pending: HashSet::new(),
+            position_save_pending: false,
+            focus_editor_requested: false,
             syncing: false,
             vault_health_report: None,
             project_board: None,
@@ -663,17 +696,17 @@ impl NodusRoot {
         self.backlinks_open = session.backlinks_open;
         self.graph_open = session.graph_open;
         self.runtime = Some(runtime);
+        self.start_graph_animation(cx);
         self.rebuild_tree_rows();
 
         let tabs_to_open = std::mem::take(&mut session.tabs);
         let active_to_restore = session.active.take();
-        let reading_mode = session.reading;
 
         for note in tabs_to_open {
-            self.open_note_internal(note, reading_mode, false, cx);
+            self.open_note_internal(note, false, cx);
         }
         if let Some(active) = active_to_restore {
-            self.open_note_internal(active, reading_mode, true, cx);
+            self.open_note_internal(active, true, cx);
         }
         if unreadable_count > 0 {
             self.push_toast(
@@ -682,6 +715,7 @@ impl NodusRoot {
                 cx,
             );
         }
+        self.focus_editor_requested = true;
         self.save_session_state();
     }
 
@@ -709,15 +743,35 @@ impl NodusRoot {
             .and_then(|t| t.note())
             .is_some_and(|n| n.reading);
 
+        let mut persisted = self.persisted.lock().unwrap();
+        let mut note_views = persisted
+            .session(root_path)
+            .map(|session| session.note_views.clone())
+            .unwrap_or_default();
+        for tab in &self.open_tabs {
+            let TabItem::Note(note_tab) = tab else {
+                continue;
+            };
+            note_views.insert(
+                note_tab.note.clone(),
+                NoteViewState {
+                    mode: note_tab.editor_mode,
+                    reading: note_tab.reading,
+                    cursor: note_tab.cursor,
+                    scroll_y: note_tab.scroll_y,
+                },
+            );
+        }
+
         let session = SessionState {
             tabs,
             active,
             reading,
+            note_views,
             sidebar_width: self.sidebar_width,
             backlinks_open: self.backlinks_open,
             graph_open: self.graph_open,
         };
-        let mut persisted = self.persisted.lock().unwrap();
         persisted.set_session(root_path, session);
         let _ = persisted.save();
     }
@@ -726,25 +780,79 @@ impl NodusRoot {
         &mut self,
         note: NoteId,
         record_history: bool,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let default_reading = self
-            .active_tab_item()
-            .and_then(|t| t.note())
-            .is_some_and(|n| n.reading);
-        self.open_note_internal(note, default_reading, record_history, cx);
+        self.open_note_internal(note, record_history, cx);
         self.save_session_state();
+        self.focus_active_editor(window, cx);
         cx.notify();
     }
 
-    fn open_note_internal(
+    fn focus_active_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(TabItem::Note(note)) = self.active_tab_item()
+            && !note.reading
+            && let Some(editor) = &note.editor
+        {
+            window.focus(&editor.read(cx).focus_handle());
+        } else {
+            window.focus(&self.focus_handle);
+        }
+    }
+
+    pub fn set_editor_mode(
         &mut self,
-        note: NoteId,
-        default_reading: bool,
-        record_history: bool,
+        mode: EditorMode,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(TabItem::Note(note)) = self.active_tab_item_mut() else {
+            return;
+        };
+        note.editor_mode = mode;
+        note.reading = false;
+        let editor = note.editor.clone();
+        if let Some(editor) = editor {
+            editor.update(cx, |editor, _| editor.set_editor_mode(mode));
+        }
+        self.save_session_state();
+        self.focus_active_editor(window, cx);
+        cx.notify();
+    }
+
+    fn follow_wikilink(&mut self, target: &str, cx: &mut Context<Self>) {
+        let resolution = self
+            .runtime
+            .as_ref()
+            .map(|runtime| runtime.index.resolve(target));
+        match resolution {
+            Some(crate::backlinks::LinkResolution::Note(note)) => {
+                self.open_note_internal(note, true, cx);
+                self.save_session_state();
+                self.focus_editor_requested = true;
+                cx.notify();
+            }
+            Some(crate::backlinks::LinkResolution::Ambiguous(notes)) => {
+                self.push_toast(
+                    ToastKind::Error,
+                    format!(
+                        "WikiLink is ambiguous: {}",
+                        notes
+                            .iter()
+                            .map(NoteId::title)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    cx,
+                );
+            }
+            Some(crate::backlinks::LinkResolution::Missing) | None => {
+                self.push_toast(ToastKind::Info, format!("No note matches [[{target}]]"), cx);
+            }
+        }
+    }
+
+    fn open_note_internal(&mut self, note: NoteId, record_history: bool, cx: &mut Context<Self>) {
         let key = TabKey::Note(note.clone());
         for folder in ancestor_folders(note.as_path()) {
             self.expanded_folders.insert(folder);
@@ -763,30 +871,63 @@ impl NodusRoot {
         let Some(runtime) = &self.runtime else {
             return;
         };
+        let note_view = {
+            let persisted = self.persisted.lock().unwrap();
+            persisted
+                .session(runtime.workspace.root())
+                .and_then(|session| {
+                    session.note_views.get(&note).cloned().or_else(|| {
+                        (session.note_views.is_empty() && session.reading).then(|| NoteViewState {
+                            reading: true,
+                            ..NoteViewState::default()
+                        })
+                    })
+                })
+                .unwrap_or_default()
+        };
         let abs = runtime.workspace.note_path(&note);
         match read_note(&abs) {
             Ok(text) => {
                 let mtime = modified_time(&abs);
                 let editor = cx.new(|cx| NoteEditor::new(text, cx));
+                editor.update(cx, |editor, _| {
+                    editor.set_editor_mode(note_view.mode);
+                    editor.restore_position(note_view.cursor, note_view.scroll_y);
+                });
                 let edited_note = note.clone();
-                let editor_subscription =
-                    cx.subscribe(&editor, move |this, _, event: &EditorEvent, cx| {
-                        if matches!(event, EditorEvent::Edited) {
-                            this.schedule_autosave(edited_note.clone(), cx);
+                let editor_subscription = cx.subscribe(
+                    &editor,
+                    move |this, _, event: &EditorEvent, cx| match event {
+                        EditorEvent::Edited => this.schedule_autosave(edited_note.clone(), cx),
+                        EditorEvent::PositionChanged { cursor, scroll_y } => {
+                            if let Some(tab) = this.open_tabs.iter_mut().find_map(|tab| match tab {
+                                TabItem::Note(tab) if tab.note == edited_note => Some(tab),
+                                _ => None,
+                            }) {
+                                tab.cursor = *cursor;
+                                tab.scroll_y = *scroll_y;
+                            }
+                            this.schedule_position_save(cx);
                         }
-                    });
+                        EditorEvent::OpenWikiLink(target) => this.follow_wikilink(target, cx),
+                    },
+                );
                 let note_tab = NoteTab {
                     note: note.clone(),
                     editor: Some(editor),
                     editor_subscription: Some(editor_subscription),
                     disk_mtime: mtime,
-                    reading: default_reading,
+                    editor_mode: note_view.mode,
+                    reading: note_view.reading,
+                    cursor: note_view.cursor,
+                    scroll_y: note_view.scroll_y,
                     conflict: None,
                     pending_scroll_line: None,
                     last_edit_at: None,
                 };
                 self.open_tabs.push(TabItem::Note(note_tab));
                 self.active_tab = Some(key);
+                self.focus_editor_requested = true;
                 if record_history {
                     self.history.visit(note);
                 }
@@ -1406,6 +1547,23 @@ impl NodusRoot {
         .detach();
     }
 
+    fn schedule_position_save(&mut self, cx: &mut Context<Self>) {
+        if self.position_save_pending {
+            return;
+        }
+        self.position_save_pending = true;
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(350))
+                .await;
+            let _ = weak.update(cx, |this, _cx| {
+                this.position_save_pending = false;
+                this.save_session_state();
+            });
+        })
+        .detach();
+    }
+
     fn save_note(&mut self, note: &NoteId, cx: &mut Context<Self>) -> bool {
         let Some((editor, expected_mtime, conflict)) =
             self.open_tabs.iter().find_map(|tab| match tab {
@@ -1796,8 +1954,118 @@ impl NodusRoot {
 
     pub fn toggle_graph(&mut self, _: &ToggleGraph, _window: &mut Window, cx: &mut Context<Self>) {
         self.graph_open = !self.graph_open;
+        if self.graph_open {
+            self.start_graph_animation(cx);
+        }
         self.save_session_state();
         cx.notify();
+    }
+
+    fn start_graph_animation(&mut self, cx: &mut Context<Self>) {
+        if self.graph_animation_running || !self.graph_open || !self.graph_motion {
+            return;
+        }
+        self.graph_animation_running = true;
+        cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(33))
+                    .await;
+                let keep_running = weak
+                    .update(cx, |this, cx| {
+                        if !this.graph_open || !this.graph_motion {
+                            this.graph_animation_running = false;
+                            return false;
+                        }
+                        if this.graph_window_active {
+                            let frame_step = if this
+                                .graph_cache
+                                .as_ref()
+                                .is_some_and(|graph| graph.nodes.len() > 120)
+                            {
+                                2
+                            } else {
+                                1
+                            };
+                            this.graph_animation_frame = this.graph_animation_frame.wrapping_add(1);
+                            if this.graph_animation_frame % frame_step == 0 {
+                                this.graph_time += frame_step as f32 / 30.0;
+                                cx.notify();
+                            }
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_running {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn save_graph_preferences(&self) {
+        let mut persisted = self.persisted.lock().unwrap();
+        persisted.graph_motion = self.graph_motion;
+        persisted.graph_sound = self.graph_sound_enabled;
+        let _ = persisted.save();
+    }
+
+    fn toggle_graph_motion(&mut self, cx: &mut Context<Self>) {
+        self.graph_motion = !self.graph_motion;
+        self.save_graph_preferences();
+        if self.graph_motion {
+            self.start_graph_animation(cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_graph_sound(&mut self, cx: &mut Context<Self>) {
+        let enabled = !self.graph_sound_enabled;
+        if enabled && self.graph_sound.is_none() {
+            self.graph_sound = GraphSound::new();
+        }
+        if enabled && self.graph_sound.is_none() {
+            self.push_toast(
+                ToastKind::Info,
+                "Audio output is unavailable on this device",
+                cx,
+            );
+            return;
+        }
+        self.graph_sound_enabled = enabled;
+        if let Some(sound) = &mut self.graph_sound {
+            sound.set_enabled(enabled);
+            if enabled {
+                sound.toggle_tone();
+            }
+        }
+        self.save_graph_preferences();
+        cx.notify();
+    }
+
+    fn trace_graph_note(&mut self, note: &NoteId, x: f32) {
+        if !self.graph_sound_enabled {
+            return;
+        }
+        let now = Instant::now();
+        if self
+            .graph_last_sound_at
+            .is_some_and(|last| now.duration_since(last) < Duration::from_millis(170))
+        {
+            return;
+        }
+        self.graph_last_sound_at = Some(now);
+        let hash = note
+            .as_path()
+            .to_string_lossy()
+            .bytes()
+            .fold(2_166_136_261_u32, |hash, byte| {
+                hash.wrapping_mul(16_777_619) ^ u32::from(byte)
+            });
+        if let Some(sound) = &self.graph_sound {
+            sound.pluck((hash % 5) as u8, (x / 620.0 * 2.0 - 1.0).clamp(-1.0, 1.0));
+        }
     }
 
     pub fn set_theme(&mut self, _: &SetTheme, _window: &mut Window, cx: &mut Context<Self>) {
@@ -2231,7 +2499,7 @@ impl NodusRoot {
     pub fn toggle_reading(
         &mut self,
         _: &ToggleReading,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(tab) = self.active_tab_item_mut()
@@ -2239,6 +2507,7 @@ impl NodusRoot {
         {
             note_tab.reading = !note_tab.reading;
             self.save_session_state();
+            self.focus_active_editor(window, cx);
             cx.notify();
         }
     }
@@ -2796,6 +3065,11 @@ impl NodusRoot {
 
 impl Render for NodusRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.graph_window_active = window.is_window_active();
+        if self.focus_editor_requested {
+            self.focus_editor_requested = false;
+            self.focus_active_editor(window, cx);
+        }
         div()
             .size_full()
             .bg(self.theme.bg)
@@ -2864,9 +3138,7 @@ impl Render for NodusRoot {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .when(self.sidebar_open, |el| {
-                        el.child(render_sidebar(self, window, cx))
-                    })
+                    .child(render_sidebar(self, window, cx))
                     .child(self.render_main_area(cx)),
             )
             .child(self.render_status_bar(cx))
@@ -2902,6 +3174,42 @@ impl NodusRoot {
             .active_tab_item()
             .and_then(|t| t.note())
             .is_some_and(|n| n.reading);
+        let editor_mode = self
+            .active_tab_item()
+            .and_then(|t| t.note())
+            .map(|note| note.editor_mode)
+            .unwrap_or_default();
+        let mode_button = |id: &'static str, label: &'static str, mode: EditorMode| {
+            let active = editor_mode == mode && !is_reading;
+            div()
+                .id(id)
+                .px(px(8.0))
+                .py(px(5.0))
+                .rounded(px(5.0))
+                .bg(if active {
+                    self.theme.accent_soft
+                } else {
+                    self.theme.surface_2
+                })
+                .border_1()
+                .border_color(if active {
+                    self.theme.accent_dim
+                } else {
+                    self.theme.border
+                })
+                .text_xs()
+                .text_color(if active {
+                    self.theme.accent
+                } else {
+                    self.theme.muted
+                })
+                .cursor_pointer()
+                .hover(|s| s.bg(self.theme.surface_hover))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.set_editor_mode(mode, window, cx);
+                }))
+                .child(label)
+        };
 
         div()
             .h(px(theme::HEADER_HEIGHT))
@@ -2988,11 +3296,17 @@ impl NodusRoot {
                     .items_center()
                     .gap(px(4.0))
                     .when(self.active_note().is_some(), |el| {
-                        el.child(
+                        el.child(mode_button(
+                            "hdr-live-preview",
+                            "Live Preview",
+                            EditorMode::LivePreview,
+                        ))
+                        .child(mode_button("hdr-source", "Source", EditorMode::Source))
+                        .child(
                             div()
                                 .id("hdr-reading-toggle")
                                 .px(px(8.0))
-                                .py(px(4.0))
+                                .py(px(5.0))
                                 .rounded(px(5.0))
                                 .bg(if is_reading {
                                     self.theme.accent_soft
@@ -3020,7 +3334,7 @@ impl NodusRoot {
                                     this.toggle_reading(&ToggleReading, window, cx);
                                 }))
                                 .child(icon(
-                                    if is_reading { "edit" } else { "book-open" },
+                                    "book-open",
                                     13.0,
                                     if is_reading {
                                         self.theme.accent
@@ -3028,7 +3342,7 @@ impl NodusRoot {
                                         self.theme.muted
                                     },
                                 ))
-                                .child(if is_reading { "Source" } else { "Reading" }),
+                                .child("Reading"),
                         )
                     })
                     .child(
@@ -3213,10 +3527,15 @@ impl NodusRoot {
                     return div().into_any_element();
                 };
                 let content = if note_tab.reading {
-                    // Borrow the text instead of cloning the whole note on every
-                    // render; render_markdown_preview builds owned elements from it.
                     let editor = editor.read(cx);
-                    let text = editor.text();
+                    // Reading renders at most 500 lines, so only copy the portion
+                    // that can be displayed while building owned GPUI elements.
+                    let text = editor
+                        .text()
+                        .lines()
+                        .take(501)
+                        .collect::<Vec<_>>()
+                        .join("\n");
                     let root = self
                         .runtime
                         .as_ref()
@@ -3224,7 +3543,7 @@ impl NodusRoot {
                         .workspace
                         .root()
                         .to_path_buf();
-                    render_markdown_preview(&note_tab.note, text, &root).into_any_element()
+                    render_markdown_preview(&note_tab.note, &text, &root, cx).into_any_element()
                 } else {
                     editor.clone().into_any_element()
                 };
@@ -3287,16 +3606,16 @@ impl NodusRoot {
                 graph.nodes.truncate(500);
                 let visible: HashSet<_> =
                     graph.nodes.iter().map(|node| node.note.clone()).collect();
-                graph
-                    .edges
-                    .retain(|edge| visible.contains(&edge.source) && visible.contains(&edge.target));
+                graph.edges.retain(|edge| {
+                    visible.contains(&edge.source) && visible.contains(&edge.target)
+                });
             }
             let layout = crate::graph::layout(&graph, 620.0, 100);
             self.graph_cache = Some(graph);
             self.graph_cache_layout = Some(layout);
             self.graph_cache_revision = rev;
             self.graph_cache_local = self.graph_local;
-            self.graph_cache_active = active;
+            self.graph_cache_active = active.clone();
         }
         let graph = self.graph_cache.as_ref().unwrap();
         let positions = self.graph_cache_layout.as_ref().unwrap().positions.clone();
@@ -3315,46 +3634,98 @@ impl NodusRoot {
         let scale = self.graph_zoom.clamp(0.3, 4.0);
         let (pan_x, pan_y) = self.graph_pan;
         let hovered = self.graph_hovered.clone();
+        let graph_time = self.graph_time;
+        let motion = self.graph_motion;
+        let mut animated_positions = HashMap::with_capacity(graph.nodes.len());
+        for (idx, node) in graph.nodes.iter().enumerate() {
+            let Some(pos) = positions.get(&node.note) else {
+                continue;
+            };
+            let phase = idx as f32 * 1.37;
+            let drift_x = if motion {
+                (graph_time * 0.34 + phase).sin() * 3.2
+            } else {
+                0.0
+            };
+            let drift_y = if motion {
+                (graph_time * 0.29 + phase * 1.7).cos() * 3.6
+            } else {
+                0.0
+            };
+            animated_positions.insert(node.note.clone(), (pos.x + drift_x, pos.y + drift_y));
+        }
         let neighbor_set: HashSet<NoteId> = hovered
             .as_ref()
             .map(|h| graph.neighbors(h).into_iter().cloned().collect())
             .unwrap_or_default();
 
-        let edges: Vec<(f32, f32, f32, f32, bool)> = graph
+        let edges: Vec<(f32, f32, f32, f32, bool, usize)> = graph
             .edges
             .iter()
-            .filter_map(|edge| {
-                let a = positions.get(&edge.source)?;
-                let b = positions.get(&edge.target)?;
+            .enumerate()
+            .filter_map(|(index, edge)| {
+                let (ax, ay) = animated_positions.get(&edge.source)?;
+                let (bx, by) = animated_positions.get(&edge.target)?;
                 let hot = hovered
                     .as_ref()
-                    .map(|h| h == &edge.source || h == &edge.target)
-                    .unwrap_or(false);
-                Some((a.x, a.y, b.x, b.y, hot))
+                    .is_some_and(|h| h == &edge.source || h == &edge.target)
+                    || active
+                        .as_ref()
+                        .is_some_and(|note| note == &edge.source || note == &edge.target);
+                Some((*ax, *ay, *bx, *by, hot, index))
             })
             .collect();
+        let keyboard_nodes: Vec<(NoteId, f32)> = graph
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                let (x, _) = animated_positions.get(&node.note)?;
+                Some((node.note.clone(), *x))
+            })
+            .collect();
+        let keyboard_nodes_for_events = keyboard_nodes.clone();
 
         let mut node_elements: Vec<AnyElement> = Vec::new();
         for (idx, node) in graph.nodes.iter().enumerate() {
-            let Some(pos) = positions.get(&node.note) else {
+            let Some((x, y)) = animated_positions.get(&node.note).copied() else {
                 continue;
             };
-            let sx = pos.x * scale + pan_x;
-            let sy = pos.y * scale + pan_y;
-            let is_active = self.active_note() == Some(&node.note);
+            let sx = x * scale + pan_x;
+            let sy = y * scale + pan_y;
+            let is_active = active.as_ref() == Some(&node.note);
             let is_hovered = hovered.as_ref() == Some(&node.note);
             let is_neighbor = neighbor_set.contains(&node.note);
             let dimmed = hovered.is_some() && !is_hovered && !is_neighbor && !is_active;
-            let radius = (4.0 + (node.degree as f32).sqrt() * 1.6).clamp(4.0, 14.0) * scale.max(0.6);
-            let color = if is_active || is_hovered || is_neighbor {
-                theme::ACCENT
+            let base_radius = (4.0 + (node.degree as f32).sqrt() * 1.6).clamp(4.0, 14.0);
+            let pulse = if motion && (is_active || is_hovered) {
+                ((graph_time * 1.6 + idx as f32).sin() + 1.0) * 0.8
             } else {
-                theme::MUTED
+                0.0
+            };
+            let radius = (base_radius + pulse) * scale.max(0.6);
+            let color = if is_active || is_hovered || is_neighbor {
+                self.theme.accent
+            } else {
+                self.theme.muted
             };
             let note = node.note.clone();
+            let note_for_hover = note.clone();
             let note_for_click = note.clone();
             let title = node.title.clone();
             let degree = node.degree;
+            if is_active || is_hovered {
+                let halo = div()
+                    .absolute()
+                    .left(px(sx - radius - 5.0))
+                    .top(px(sy - radius - 5.0))
+                    .w(px(radius * 2.0 + 10.0))
+                    .h(px(radius * 2.0 + 10.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(color.opacity(if motion { 0.25 + pulse * 0.12 } else { 0.35 }))
+                    .into_any_element();
+                node_elements.push(halo);
+            }
             let node_el = div()
                 .id(("graph-node", idx))
                 .absolute()
@@ -3364,26 +3735,42 @@ impl NodusRoot {
                 .h(px(radius * 2.0))
                 .rounded_full()
                 .bg(color)
-                .when(is_active, |el| el.border_2().border_color(theme::ACCENT))
+                .when(is_active, |el| {
+                    el.border_2().border_color(self.theme.accent)
+                })
                 .when(dimmed, |el| el.opacity(0.2))
                 .cursor_pointer()
                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                     if *hovered {
-                        this.graph_hovered = Some(note.clone());
+                        this.graph_hovered = Some(note_for_hover.clone());
+                        this.trace_graph_note(&note_for_hover, x);
                     } else if this.graph_hovered.as_ref() == Some(&note) {
                         this.graph_hovered = None;
                     }
                     cx.notify();
                 }))
                 .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(sound) = &this.graph_sound {
+                        sound.open_tone();
+                    }
+                    this.graph_open = false;
                     this.open_note(note_for_click.clone(), true, window, cx)
                 }))
                 .into_any_element();
             node_elements.push(node_el);
-            if is_hovered {
+            if graph.nodes.len() <= 80 || is_active || is_hovered || is_neighbor {
+                let label_width = (title.chars().count().min(24) as f32
+                    + if is_hovered { 12.0 } else { 0.0 })
+                    * 6.0
+                    + 12.0;
+                let label_x = if sx + radius + label_width > GRAPH_SIZE {
+                    sx - radius - label_width - 4.0
+                } else {
+                    sx + radius + 4.0
+                };
                 let label_el = div()
                     .absolute()
-                    .left(px(sx + radius + 4.0))
+                    .left(px(label_x))
                     .top(px(sy - 8.0))
                     .px(px(6.0))
                     .py(px(3.0))
@@ -3393,44 +3780,67 @@ impl NodusRoot {
                     .border_color(theme::BORDER)
                     .text_xs()
                     .text_color(theme::FG)
-                    .child(format!("{} · {} links", title, degree))
+                    .child(if is_hovered {
+                        format!("{} · {} links", title, degree)
+                    } else {
+                        title
+                    })
                     .into_any_element();
                 node_elements.push(label_el);
             }
         }
 
         let local = self.graph_local;
+        let graph_motion_enabled = self.graph_motion;
+        let graph_sound_enabled = self.graph_sound_enabled;
+        let accent = self.theme.accent;
+        let border = self.theme.border;
         let header = div()
-            .h(px(42.0))
+            .min_h(px(76.0))
             .px(px(14.0))
+            .py(px(8.0))
             .border_b_1()
             .border_color(theme::BORDER)
             .flex()
-            .items_center()
-            .justify_between()
+            .flex_col()
+            .items_start()
+            .justify_center()
+            .gap(px(8.0))
             .child(
                 div()
+                    .w_full()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
-                    .child(icon("network", 15.0, theme::ACCENT))
                     .child(
                         div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme::FG)
-                            .child(if local { "Local graph" } else { "Graph view" }),
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(icon("network", 15.0, self.theme.accent))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme::FG)
+                                    .child(if local { "Local graph" } else { "Graph view" }),
+                            )
+                            .child(div().text_xs().text_color(theme::DIM).child(format!(
+                                "{} notes · {} links · {:.0}%",
+                                graph.nodes.len(),
+                                graph.edges.len(),
+                                self.graph_zoom * 100.0
+                            ))),
                     )
-                    .child(div().text_xs().text_color(theme::DIM).child(format!(
-                        "{} notes · {} links · {:.0}%",
-                        graph.nodes.len(),
-                        graph.edges.len(),
-                        self.graph_zoom * 100.0
-                    ))),
+                    .child(icon_button("graph-close", "x", false, self.theme).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.toggle_graph(&ToggleGraph, window, cx)
+                        }),
+                    )),
             )
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap(px(6.0))
                     .child(secondary_button("graph-depth-1", "1", self.theme).on_click(
                         cx.listener(|this, _, _, cx| {
@@ -3453,41 +3863,123 @@ impl NodusRoot {
                             cx.notify();
                         }),
                     ))
-                    .child(secondary_button("graph-local", "Local", self.theme).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.graph_local = true;
-                            this.graph_cache = None;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(secondary_button("graph-global", "Global", self.theme).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.graph_local = false;
-                            this.graph_cache = None;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(secondary_button("graph-reset", "Reset", self.theme).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.graph_pan = (0.0, 0.0);
-                            this.graph_zoom = 1.0;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(icon_button("graph-close", "x", false, self.theme).on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.toggle_graph(&ToggleGraph, window, cx)
-                        }),
-                    )),
+                    .child(
+                        secondary_button("graph-local", "Local", self.theme).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.graph_local = true;
+                                this.graph_cache = None;
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        secondary_button("graph-global", "Global", self.theme).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.graph_local = false;
+                                this.graph_cache = None;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        secondary_button("graph-reset", "Reset", self.theme).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.graph_pan = (0.0, 0.0);
+                                this.graph_zoom = 1.0;
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        secondary_button(
+                            "graph-motion",
+                            if graph_motion_enabled {
+                                "Motion on"
+                            } else {
+                                "Motion off"
+                            },
+                            self.theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_graph_motion(cx))),
+                    )
+                    .child(
+                        secondary_button(
+                            "graph-sound",
+                            if graph_sound_enabled {
+                                "Sound on"
+                            } else {
+                                "Sound off"
+                            },
+                            self.theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_graph_sound(cx))),
+                    ),
             );
 
         let container = div()
             .id("graph-canvas")
+            .tab_index(0)
+            .on_key_down(
+                cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                    let key = event.keystroke.key.as_str();
+                    if keyboard_nodes_for_events.is_empty() {
+                        return;
+                    }
+                    let current_note = this.graph_hovered.as_ref().or_else(|| this.active_note());
+                    let current_index = current_note
+                        .and_then(|note| {
+                            keyboard_nodes_for_events
+                                .iter()
+                                .position(|(n, _)| n == note)
+                        })
+                        .unwrap_or(0);
+                    let next_index = match key {
+                        "left" | "arrowleft" | "up" | "arrowup" => Some(
+                            (current_index + keyboard_nodes_for_events.len() - 1)
+                                % keyboard_nodes_for_events.len(),
+                        ),
+                        "right" | "arrowright" | "down" | "arrowdown" => {
+                            Some((current_index + 1) % keyboard_nodes_for_events.len())
+                        }
+                        "enter" => {
+                            if let Some(note) = this
+                                .graph_hovered
+                                .clone()
+                                .or_else(|| this.active_note().cloned())
+                            {
+                                if let Some(sound) = &this.graph_sound {
+                                    sound.open_tone();
+                                }
+                                this.graph_open = false;
+                                this.open_note(note, true, window, cx);
+                            }
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "escape" => {
+                            this.graph_hovered = None;
+                            cx.notify();
+                            cx.stop_propagation();
+                            return;
+                        }
+                        _ => return,
+                    };
+                    if let Some(index) = next_index
+                        && let Some((note, x)) = keyboard_nodes_for_events.get(index)
+                    {
+                        this.graph_hovered = Some(note.clone());
+                        this.trace_graph_note(note, *x);
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }),
+            )
             .flex_1()
             .min_h_0()
             .relative()
             .overflow_hidden()
             .bg(theme::BG)
+            .focus(|style| style.border_1().border_color(accent.opacity(0.55)))
             .cursor(if self.graph_dragging {
                 gpui::CursorStyle::ClosedHand
             } else {
@@ -3497,7 +3989,8 @@ impl NodusRoot {
                 gpui::MouseButton::Left,
                 cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
                     this.graph_dragging = true;
-                    this.graph_drag_last = Some((f32::from(ev.position.x), f32::from(ev.position.y)));
+                    this.graph_drag_last =
+                        Some((f32::from(ev.position.x), f32::from(ev.position.y)));
                     cx.notify();
                 }),
             )
@@ -3508,7 +4001,8 @@ impl NodusRoot {
                         let dy = f32::from(ev.position.y) - ly;
                         this.graph_pan.0 += dx;
                         this.graph_pan.1 += dy;
-                        this.graph_drag_last = Some((f32::from(ev.position.x), f32::from(ev.position.y)));
+                        this.graph_drag_last =
+                            Some((f32::from(ev.position.x), f32::from(ev.position.y)));
                         cx.notify();
                     }
                 }
@@ -3541,15 +4035,47 @@ impl NodusRoot {
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, _| {
-                        for (x1, y1, x2, y2, hot) in &edges {
+                        if local && edges.len() < 180 {
+                            for index in 0..22 {
+                                let fx = ((index * 37 + 13) % 97) as f32 / 97.0;
+                                let fy = ((index * 61 + 29) % 89) as f32 / 89.0;
+                                let shimmer = (graph_time * 0.8 + index as f32).sin() * 0.5 + 0.5;
+                                let x = bounds.origin.x + px(fx * f32::from(bounds.size.width));
+                                let y = bounds.origin.y + px(fy * f32::from(bounds.size.height));
+                                let color = accent.opacity(0.025 + shimmer * 0.025);
+                                window.paint_quad(fill(
+                                    gpui::bounds(point(x, y), size(px(1.5), px(1.5))),
+                                    color,
+                                ));
+                            }
+                        }
+                        for (x1, y1, x2, y2, hot, index) in &edges {
                             let x1 = bounds.origin.x + px(*x1 * scale + pan_x);
                             let y1 = bounds.origin.y + px(*y1 * scale + pan_y);
                             let x2 = bounds.origin.x + px(*x2 * scale + pan_x);
                             let y2 = bounds.origin.y + px(*y2 * scale + pan_y);
-                            let mut path = PathBuilder::stroke(px(1.0));
+                            let dx = f32::from(x2 - x1);
+                            let dy = f32::from(y2 - y1);
+                            let length = (dx * dx + dy * dy).sqrt().max(1.0);
+                            let bend = ((*index % 5) as f32 - 2.0) * 5.0
+                                + if graph_motion_enabled {
+                                    (graph_time * 0.7 + *index as f32 * 0.4).sin() * 2.5
+                                } else {
+                                    0.0
+                                };
+                            let control = point(
+                                px((f32::from(x1) + f32::from(x2)) * 0.5 - dy / length * bend),
+                                px((f32::from(y1) + f32::from(y2)) * 0.5 + dx / length * bend),
+                            );
+                            let mut path =
+                                PathBuilder::stroke(if *hot { px(1.6) } else { px(1.0) });
                             path.move_to(point(x1, y1));
-                            path.line_to(point(x2, y2));
-                            let color = if *hot { theme::ACCENT } else { theme::BORDER };
+                            path.curve_to(point(x2, y2), control);
+                            let color = if *hot {
+                                accent.opacity(0.78)
+                            } else {
+                                border.opacity(0.42)
+                            };
                             if let Ok(path) = path.build() {
                                 window.paint_path(path, color);
                             }
@@ -3561,6 +4087,45 @@ impl NodusRoot {
             )
             .children(node_elements);
 
+        let readout = hovered
+            .as_ref()
+            .or(active.as_ref())
+            .and_then(|note| {
+                graph
+                    .node(note)
+                    .map(|node| (node.title.clone(), note.clone(), node.degree))
+            })
+            .map(|(title, note, degree)| {
+                div()
+                    .h(px(48.0))
+                    .px(px(14.0))
+                    .border_t_1()
+                    .border_color(self.theme.border)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(div().text_sm().text_color(self.theme.fg).child(title))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(self.theme.dim)
+                                    .child(note.as_path().display().to_string()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(self.theme.muted)
+                            .child(format!("{degree} links · arrows to trace · Enter to open")),
+                    )
+                    .into_any_element()
+            });
+
         div()
             .flex_1()
             .min_h_0()
@@ -3569,6 +4134,7 @@ impl NodusRoot {
             .overflow_hidden()
             .child(header)
             .child(container)
+            .when_some(readout, |el, readout| el.child(readout))
     }
 
     fn render_split_content(&self, _cx: &mut Context<Self>) -> AnyElement {
@@ -4998,7 +5564,7 @@ impl NodusRoot {
                 "Workspace Health, Project Board, History, Templates",
             ),
             ("Ctrl/Cmd + F / H", "Find / Replace in Note"),
-            ("Ctrl/Cmd + E", "Toggle Reading / Source Mode"),
+            ("Ctrl/Cmd + E", "Toggle Reading / return to editor"),
             ("Ctrl/Cmd + B", "Toggle Sidebar"),
             ("Ctrl/Cmd + G", "Toggle Graph View"),
             ("Alt + Left / Right", "Back / Forward"),
@@ -5280,7 +5846,12 @@ fn code_fence_language(path: &str) -> &'static str {
     }
 }
 
-fn render_markdown_preview(note: &NoteId, markdown: &str, root: &Path) -> impl IntoElement {
+fn render_markdown_preview(
+    note: &NoteId,
+    markdown: &str,
+    root: &Path,
+    cx: &mut Context<NodusRoot>,
+) -> impl IntoElement {
     let parent = note.as_path().parent().unwrap_or_else(|| Path::new(""));
     let mut blocks = Vec::new();
     let mut code_block: Option<(String, Vec<String>)> = None;
@@ -5372,7 +5943,12 @@ fn render_markdown_preview(note: &NoteId, markdown: &str, root: &Path) -> impl I
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_size(px(size));
         } else if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
-            line_el = line_el.child(format!("•  {}", &trimmed[2..]));
+            line_el = line_el.child(
+                div()
+                    .flex()
+                    .child("•  ")
+                    .child(render_preview_text(&trimmed[2..], cx)),
+            );
             blocks.push(line_el.into_any_element());
             continue;
         } else {
@@ -5381,7 +5957,7 @@ fn render_markdown_preview(note: &NoteId, markdown: &str, root: &Path) -> impl I
         blocks.push(
             div()
                 .id(("preview-line", index))
-                .child(line_el.child(simplify_preview_line(content)))
+                .child(line_el.child(render_preview_text(&simplify_preview_line(content), cx)))
                 .into_any_element(),
         );
     }
@@ -5405,6 +5981,57 @@ fn render_markdown_preview(note: &NoteId, markdown: &str, root: &Path) -> impl I
                 .flex_col()
                 .children(blocks),
         )
+}
+
+fn render_preview_text(text: &str, cx: &mut Context<NodusRoot>) -> AnyElement {
+    let mut parts = Vec::new();
+    let mut cursor = 0;
+    while let Some(open_relative) = text[cursor..].find("[[") {
+        let open = cursor + open_relative;
+        let Some(close_relative) = text[open + 2..].find("]]") else {
+            break;
+        };
+        let close = open + 2 + close_relative;
+        if open > cursor {
+            parts.push(
+                div()
+                    .child(text[cursor..open].to_owned())
+                    .into_any_element(),
+            );
+        }
+        let raw_target = &text[open + 2..close];
+        let label = raw_target
+            .split_once('|')
+            .map(|(_, label)| label)
+            .unwrap_or(raw_target)
+            .to_owned();
+        let target = raw_target
+            .split(['|', '#'])
+            .next()
+            .unwrap_or(raw_target)
+            .to_owned();
+        parts.push(
+            div()
+                .id(("preview-wikilink", parts.len()))
+                .text_color(theme::WIKILINK)
+                .cursor_pointer()
+                .hover(|s| s.underline())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.follow_wikilink(&target, cx);
+                }))
+                .child(label)
+                .into_any_element(),
+        );
+        cursor = close + 2;
+    }
+    if cursor < text.len() {
+        parts.push(div().child(text[cursor..].to_owned()).into_any_element());
+    }
+    if parts.is_empty() {
+        div().child(text.to_owned()).into_any_element()
+    } else {
+        div().flex().flex_wrap().children(parts).into_any_element()
+    }
 }
 
 fn render_code_block(language: &str, lines: &[String]) -> AnyElement {
