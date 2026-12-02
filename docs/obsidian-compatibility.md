@@ -44,8 +44,8 @@ Nodus. GPUI interaction and Markdown compatibility require their own tests.
 | Explorer filtering | Full-tree filename search reveals collapsed branches and preserves ancestor paths; match, no-match, and clearing verified on Windows | Larger workspace profiling and other platforms |
 | Links and discovery | Clickable WikiLinks with display labels, duplicate-name chooser, top-level heading jumps, backlinks, tags, graph | Frontmatter alias resolution, nested-heading/block navigation, note transclusion |
 | Workspace search | Terms, phrases, exclusions, title and path filters | Obsidian's `file:`, `content:`, boolean expressions, and other operators differ |
-| Reading view | Parsed Markdown, editable task markers, WikiLink and Markdown navigation, and local images | Callouts, math, table alignment, and richer embeds |
-| Editing | Source buffer, undo, autosave, find/replace, split panes | Live Preview and reliable shared editing state between panes |
+| Reading view | Parsed Markdown, editable tasks, WikiLinks, local images, foldable callouts, and native math | Table alignment and richer embeds |
+| Editing | Source buffer, inline Live Preview, undo, autosave, find/replace, split panes | Block WYSIWYG and reliable shared editing state between panes |
 | Configuration | Local session state and several dark themes | Settings UI, persisted theme/editor preferences, light theme |
 | Extensions | Data-only templates | No Obsidian JavaScript plugin compatibility |
 | Canvas and Bases | Ordinary attachments can remain on disk | No editing support for `.canvas` or `.base` files |
@@ -102,11 +102,10 @@ fixture workspace to exercise formatting, local image rendering, a Markdown
 note link with a percent-encoded space, source typing and autosave, and reload
 refresh. Notes in `D:\Ansh` are not edited by these checks.
 
-Reading-view task markers are read-only, raw HTML stays literal, regular
-WikiLinks remain literal, and heading fragments currently open their note
-without scrolling. Live Preview, math, callouts, remote images, and editing
-tables remain future work. Cross-platform visual behavior and full IME
-composition have not been verified.
+At this historical increment, tasks and WikiLinks were still read-only/literal.
+Subsequent increments below supersede those limits. Raw HTML stays literal;
+remote images and table editing remain unsupported. Cross-platform visual
+behavior and full IME composition have not been verified.
 
 Verification passed 129 tests (including ten new parser/link tests), Clippy
 with warnings denied, formatting, the debug build, and diff checks. Two existing
@@ -129,9 +128,9 @@ autosave, and history pipeline. File conflicts block task toggling. Reading-view
 undo/redo bindings apply when the reading surface has focus, preserving source
 editor key handling.
 
-Live Preview, callout rendering, math typesetting, block links, frontmatter
-aliases, and note transclusion remain unimplemented. This increment does not
-claim complete Obsidian compatibility.
+At this historical increment, Live Preview, callouts, and math were still
+unimplemented; the integrated increment below adds them. Block links,
+frontmatter aliases, and note transclusion remain unsupported.
 
 This increment passed 135 tests, Clippy with warnings denied, formatting, and
 the debug build. Native Windows checks verified one-marker autosave, keyboard
@@ -139,3 +138,26 @@ undo/redo restoring exact source, missing-note feedback, pointer and keyboard
 selection of duplicate notes, and heading navigation across changing backlinks
 panel sizes. The heading check caught and corrected a minimal-scroll alignment
 problem by using top-of-item scrolling. Test notes lived outside `D:\Ansh`.
+
+## Integrated Live Preview, callouts, and math
+
+Live Preview projects inactive inline syntax without changing Markdown bytes.
+Active and selected lines reveal source; workspace sessions remember the mode.
+Callouts support custom types, nested content, titles, and optional folding.
+Tasks preserve source offsets and keep expanded callouts open after an edit.
+Native background math rendering supports inline and display expressions with
+theme-aware images, bounded parsing/concurrency/cache sizes, and visible errors.
+
+This is inline Live Preview, not block WYSIWYG: callout widgets and typeset math
+render in Reading mode. Math is limited to 64 expressions per document preview,
+4,096 source bytes per expression, and bounded image dimensions. Unsupported
+TeX commands retain visible source and error feedback. The existing 500-line
+Reading preview limit still applies.
+
+Verification: `cargo test --locked --all-targets` passed 148 unit tests and one
+integration workflow test; two existing benchmarks were ignored. Formatting,
+Clippy with warnings denied, the locked debug build, and diff checks passed.
+Windows fixture checks verified syntax hiding, inline/display formulas, invalid
+math feedback, folding, callout-task autosave without collapse, WikiLink
+navigation, and Live Preview restoration after restart. Full IME composition,
+other platforms, and the Windows installer build were not exercised.

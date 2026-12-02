@@ -22,6 +22,7 @@ actions!(
         OpenDeveloperWorkspace,
         CaptureCodeRange,
         ToggleReading,
+        ToggleLivePreview,
         ToggleSidebar,
         ToggleBacklinks,
         ToggleGraph,

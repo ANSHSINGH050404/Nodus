@@ -56,6 +56,16 @@ src/
 - The source editor registers its GPUI input handler during painting, like the
   reusable text field. Pointer hit testing subtracts the editor's viewport
   origin before mapping a click to a line and byte offset.
+- Live Preview uses pure per-line projections in `markdown/live_preview.rs`.
+  Source/display byte maps keep caret, selection, pointer, and input geometry
+  aligned without modifying the buffer. Active and selected lines retain source.
+  Its workspace preference uses a backward-compatible session field.
+- Callouts are structured reading-model blocks with original task offsets.
+  Fold state lives in the root view and survives task edits within that revision.
+- `app/math.rs` typesets formulas through the pinned `latex-rust` dependency on
+  the background executor. Theme-aware PNG results share a bounded application
+  cache, with two concurrent jobs, parser and image limits, and explicit errors.
+  Reading mode caps expressions per document to prevent cache churn.
 - The graph is a snapshot of resolved WikiLinks. A deterministic force layout
   positions up to 220 visible notes, and a GPUI canvas draws the link lines.
 - Search and tags are derived from the same workspace scan as backlinks; note
@@ -107,6 +117,6 @@ src/
 
 ## Non-goals for v1
 
-Live-preview/WYSIWYG editing, executable plugins, hosted sync, a native mobile
+Block WYSIWYG editing, executable plugins, hosted sync, a native mobile
 app, and a persistent database index. See `docs/adr/` for the decisions behind
 those boundaries.

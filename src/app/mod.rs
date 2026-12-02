@@ -4,6 +4,7 @@ pub mod actions;
 pub mod assets;
 pub mod components;
 pub mod editor;
+pub mod math;
 pub mod quick_switcher;
 pub mod reading;
 pub mod search_panel;
@@ -68,6 +69,8 @@ pub struct NodusRoot {
     pub active_tab: Option<TabKey>,
     pub history: NavigationHistory,
     pub reading_scroll: gpui::ScrollHandle,
+    pub reading_callouts: HashMap<(NoteId, u64, usize), bool>,
+    pub live_preview: bool,
     pub wiki_link_selected: usize,
     pub wiki_link_scroll: gpui::ScrollHandle,
     pub expanded_folders: HashSet<PathBuf>,
@@ -188,6 +191,8 @@ impl NodusRoot {
             active_tab: None,
             history: NavigationHistory::new(),
             reading_scroll: gpui::ScrollHandle::new(),
+            reading_callouts: HashMap::new(),
+            live_preview: false,
             wiki_link_selected: 0,
             wiki_link_scroll: gpui::ScrollHandle::new(),
             expanded_folders: HashSet::new(),
@@ -648,6 +653,8 @@ impl NodusRoot {
         };
 
         self.open_tabs.clear();
+        self.reading_callouts.clear();
+        self.live_preview = session.live_preview;
         self.active_tab = None;
         self.history.clear();
         self.expanded_folders.clear();
@@ -724,6 +731,7 @@ impl NodusRoot {
             tabs,
             active,
             reading,
+            live_preview: self.live_preview,
             sidebar_width: self.sidebar_width,
             backlinks_open: self.backlinks_open,
             graph_open: self.graph_open,
@@ -781,7 +789,11 @@ impl NodusRoot {
         match read_note(&abs) {
             Ok(text) => {
                 let mtime = modified_time(&abs);
-                let editor = cx.new(|cx| NoteEditor::new(text, cx));
+                let editor = cx.new(|cx| {
+                    let mut editor = NoteEditor::new(text, cx);
+                    editor.set_live_preview(self.live_preview, cx);
+                    editor
+                });
                 let edited_note = note.clone();
                 let editor_subscription =
                     cx.subscribe(&editor, move |this, _, event: &EditorEvent, cx| {
@@ -2254,9 +2266,46 @@ impl NodusRoot {
             && let Some(note_tab) = tab.note_mut()
         {
             note_tab.reading = !note_tab.reading;
+            if !note_tab.reading {
+                self.apply_live_preview(false, cx);
+            }
             self.save_session_state();
             cx.notify();
         }
+    }
+
+    fn apply_live_preview(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.live_preview = enabled;
+        for tab in &self.open_tabs {
+            if let Some(editor) = tab.note().and_then(|tab| tab.editor.as_ref()) {
+                editor.update(cx, |editor, cx| editor.set_live_preview(enabled, cx));
+            }
+        }
+    }
+
+    pub fn toggle_live_preview(
+        &mut self,
+        _: &ToggleLivePreview,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.active_tab_item_mut().and_then(|tab| tab.note_mut()) else {
+            return;
+        };
+        let enabled = tab.reading || !self.live_preview;
+        if let Some(tab) = self.active_tab_item_mut().and_then(|tab| tab.note_mut()) {
+            tab.reading = false;
+        }
+        self.apply_live_preview(enabled, cx);
+        if let Some(editor) = self
+            .active_tab_item()
+            .and_then(|tab| tab.note())
+            .and_then(|tab| tab.editor.as_ref())
+        {
+            window.focus(&editor.read(cx).focus_handle(cx));
+        }
+        self.save_session_state();
+        cx.notify();
     }
 
     pub fn open_daily_note(&mut self, _: &DailyNote, window: &mut Window, cx: &mut Context<Self>) {
@@ -2851,6 +2900,7 @@ impl Render for NodusRoot {
             .on_action(cx.listener(Self::toggle_graph))
             .on_action(cx.listener(Self::set_theme))
             .on_action(cx.listener(Self::toggle_reading))
+            .on_action(cx.listener(Self::toggle_live_preview))
             .on_action(cx.listener(Self::save_active_note))
             .on_action(cx.listener(Self::undo_reading))
             .on_action(cx.listener(Self::redo_reading))
@@ -3049,6 +3099,22 @@ impl NodusRoot {
                                 ))
                                 .child(if is_reading { "Source" } else { "Reading" }),
                         )
+                        .child(
+                            secondary_button(
+                                "hdr-live-preview",
+                                if self.live_preview && !is_reading {
+                                    "Source"
+                                } else {
+                                    "Live Preview"
+                                },
+                                self.theme,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.toggle_live_preview(&ToggleLivePreview, window, cx)
+                                },
+                            )),
+                        )
                     })
                     .child(
                         icon_button("hdr-backlinks", "link", self.backlinks_open, self.theme)
@@ -3242,12 +3308,15 @@ impl NodusRoot {
                         .root()
                         .to_path_buf();
                     reading::render(
-                        &note_tab.note,
-                        &document,
-                        &root,
-                        self.theme,
-                        revision,
-                        &self.reading_scroll,
+                        reading::ReadingView {
+                            note: &note_tab.note,
+                            document: &document,
+                            root: &root,
+                            theme: self.theme,
+                            revision,
+                            scroll: &self.reading_scroll,
+                            callouts: &self.reading_callouts,
+                        },
                         cx,
                     )
                 } else {
@@ -5161,6 +5230,7 @@ fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("secondary-s", Save, None),
         KeyBinding::new("secondary-shift-c", QuickCapture, None),
         KeyBinding::new("secondary-e", ToggleReading, None),
+        KeyBinding::new("secondary-shift-e", ToggleLivePreview, None),
         KeyBinding::new("secondary-b", ToggleSidebar, None),
         KeyBinding::new("secondary-shift-b", ToggleBacklinks, None),
         KeyBinding::new("secondary-g", ToggleGraph, None),

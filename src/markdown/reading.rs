@@ -22,6 +22,13 @@ pub enum Block {
         text: String,
     },
     Quote(Vec<Block>),
+    Callout {
+        kind: String,
+        title: Vec<Inline>,
+        collapsed: Option<bool>,
+        blocks: Vec<Block>,
+    },
+    Math(String),
     List {
         start: Option<u64>,
         items: Vec<ListItem>,
@@ -77,6 +84,7 @@ pub struct InlineStyle {
     pub link: Option<String>,
     pub wiki_link: Option<String>,
     pub image: Option<String>,
+    pub math: Option<String>,
 }
 
 pub fn parse(markdown: &str) -> ReadingDocument {
@@ -91,7 +99,8 @@ pub fn parse(markdown: &str) -> ReadingDocument {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_WIKILINKS;
+        | Options::ENABLE_WIKILINKS
+        | Options::ENABLE_MATH;
     let nodes = collect_nodes(
         &mut Parser::new_ext(source, options).into_offset_iter(),
         source,
@@ -121,8 +130,17 @@ fn without_frontmatter(source: &str) -> &str {
 enum Node<'a> {
     Container(Tag<'a>, Vec<Node<'a>>),
     Leaf(Event<'a>),
-    Embed { path: String, caption: String },
+    Embed {
+        path: String,
+        caption: String,
+    },
     Task(TaskMarker),
+    Callout {
+        kind: String,
+        title: Vec<Inline>,
+        collapsed: Option<bool>,
+        children: Vec<Node<'a>>,
+    },
 }
 
 fn collect_nodes<'a>(
@@ -134,7 +152,19 @@ fn collect_nodes<'a>(
     while let Some((event, range)) = events.next() {
         match event {
             Event::Start(tag) => {
-                let children = collect_nodes(events, source, source_offset);
+                let mut children = collect_nodes(events, source, source_offset);
+                if matches!(tag, Tag::BlockQuote(_)) {
+                    if let Some((kind, collapsed, title)) = callout_header(&source[range.clone()]) {
+                        remove_callout_header(&mut children);
+                        nodes.push(Node::Callout {
+                            kind,
+                            title,
+                            collapsed,
+                            children,
+                        });
+                        continue;
+                    }
+                }
                 // Escaping the bang makes an Obsidian embed wholly literal;
                 // CommonMark otherwise parses its remaining brackets as a link.
                 if matches!(
@@ -183,8 +213,25 @@ fn blocks(nodes: &[Node<'_>]) -> Vec<Block> {
     let mut out = Vec::new();
     let mut pending = Vec::new();
     for node in nodes {
+        if let Node::Container(Tag::Paragraph, children) = node {
+            if !pending.is_empty() {
+                out.push(Block::Paragraph(std::mem::take(&mut pending)));
+            }
+            append_paragraph_blocks(children, &mut out);
+            continue;
+        }
         let block = match node {
-            Node::Container(Tag::Paragraph, children) => Some(Block::Paragraph(inlines(children))),
+            Node::Callout {
+                kind,
+                title,
+                collapsed,
+                children,
+            } => Some(Block::Callout {
+                kind: kind.clone(),
+                title: title.clone(),
+                collapsed: *collapsed,
+                blocks: blocks(children),
+            }),
             Node::Container(Tag::Heading { level, .. }, children) => Some(Block::Heading {
                 level: *level as u8,
                 content: inlines(children),
@@ -228,6 +275,7 @@ fn blocks(nodes: &[Node<'_>]) -> Vec<Block> {
             }
             Node::Container(Tag::HtmlBlock, children) => Some(Block::Html(plain_text(children))),
             Node::Leaf(Event::Rule) => Some(Block::Rule),
+            Node::Leaf(Event::DisplayMath(text)) => Some(Block::Math(text.to_string())),
             _ => None,
         };
         if let Some(block) = block {
@@ -243,6 +291,87 @@ fn blocks(nodes: &[Node<'_>]) -> Vec<Block> {
         out.push(Block::Paragraph(pending));
     }
     out
+}
+
+fn append_paragraph_blocks(nodes: &[Node<'_>], out: &mut Vec<Block>) {
+    let mut spans = Vec::new();
+    for node in nodes {
+        if let Node::Leaf(Event::DisplayMath(text)) = node {
+            if !spans.is_empty() {
+                out.push(Block::Paragraph(std::mem::take(&mut spans)));
+            }
+            out.push(Block::Math(text.to_string()));
+        } else {
+            append_inline(node, &InlineStyle::default(), &mut spans);
+        }
+    }
+    if !spans.is_empty() {
+        out.push(Block::Paragraph(spans));
+    }
+}
+
+fn callout_header(source: &str) -> Option<(String, Option<bool>, Vec<Inline>)> {
+    let line = source
+        .lines()
+        .next()?
+        .trim_start()
+        .strip_prefix('>')?
+        .trim_start();
+    let rest = line.strip_prefix("[!")?;
+    let (kind, rest) = rest.split_once(']')?;
+    if kind.is_empty()
+        || !kind
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+    {
+        return None;
+    }
+    let (collapsed, title) = if let Some(title) = rest.strip_prefix('-') {
+        (Some(true), title)
+    } else if let Some(title) = rest.strip_prefix('+') {
+        (Some(false), title)
+    } else {
+        (None, rest)
+    };
+    let kind = kind.to_ascii_lowercase();
+    let title = title.trim();
+    let title = if title.is_empty() {
+        let mut title = kind.replace(['-', '_'], " ");
+        if let Some(first) = title.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        vec![Inline {
+            text: title,
+            style: InlineStyle::default(),
+        }]
+    } else {
+        inlines(&collect_nodes(
+            &mut Parser::new_ext(
+                title,
+                Options::ENABLE_STRIKETHROUGH | Options::ENABLE_WIKILINKS | Options::ENABLE_MATH,
+            )
+            .into_offset_iter(),
+            title,
+            0,
+        ))
+    };
+    Some((kind, collapsed, title))
+}
+
+fn remove_callout_header(children: &mut Vec<Node<'_>>) {
+    if let Some(Node::Container(Tag::Paragraph, content)) = children.first_mut() {
+        if let Some(end) = content
+            .iter()
+            .position(|node| matches!(node, Node::Leaf(Event::SoftBreak | Event::HardBreak)))
+        {
+            content.drain(..=end);
+        } else {
+            content.clear();
+        }
+        if content.is_empty() {
+            children.remove(0);
+        }
+    }
 }
 
 fn task_marker(nodes: &[Node<'_>]) -> Option<TaskMarker> {
@@ -326,6 +455,14 @@ fn append_inline(node: &Node<'_>, style: &InlineStyle, out: &mut Vec<Inline>) {
         Node::Leaf(Event::Code(text)) => {
             style.code = true;
             text.to_string()
+        }
+        Node::Leaf(Event::InlineMath(text)) => {
+            style.math = Some(text.to_string());
+            out.push(Inline {
+                text: text.to_string(),
+                style,
+            });
+            return;
         }
         Node::Leaf(Event::SoftBreak) => " ".to_string(),
         Node::Leaf(Event::HardBreak) => "\n".to_string(),
@@ -677,5 +814,99 @@ mod tests {
         assert_eq!(buffer.text(), source);
         assert!(buffer.redo());
         assert_eq!(buffer.text(), expected);
+    }
+
+    #[test]
+    fn callouts_keep_custom_types_titles_folds_and_body() {
+        let doc = parse(
+            "> [!CUSTOM-TYPE]- **A title**\n> First line\n> Second line\n\n> [!tip]+\n> Expanded\n\n> [!note]\n> Plain",
+        );
+        let Block::Callout {
+            kind,
+            title,
+            collapsed,
+            blocks,
+        } = &doc.blocks[0]
+        else {
+            panic!("callout")
+        };
+        assert_eq!(kind, "custom-type");
+        assert_eq!(*collapsed, Some(true));
+        assert_eq!(text(title), "A title");
+        assert!(title[0].style.bold);
+        let Block::Paragraph(spans) = &blocks[0] else {
+            panic!("body")
+        };
+        assert_eq!(text(spans), "First line Second line");
+        let Block::Callout {
+            title, collapsed, ..
+        } = &doc.blocks[1]
+        else {
+            panic!("tip")
+        };
+        assert_eq!(text(title), "Tip");
+        assert_eq!(*collapsed, Some(false));
+        let Block::Callout { collapsed, .. } = &doc.blocks[2] else {
+            panic!("note")
+        };
+        assert_eq!(*collapsed, None);
+    }
+
+    #[test]
+    fn nested_callouts_preserve_task_source_ranges() {
+        let source = "\u{feff}---\r\ntitle: 🦀\r\n---\r\n> [!note] Parent\r\n>\r\n> > [!warning]- Child\r\n> >\r\n> > - [ ] Task\r\n";
+        let doc = parse(source);
+        let Block::Callout { blocks, .. } = &doc.blocks[0] else {
+            panic!("parent")
+        };
+        let Block::Callout {
+            kind,
+            collapsed,
+            blocks,
+            ..
+        } = &blocks[0]
+        else {
+            panic!("nested")
+        };
+        assert_eq!(kind, "warning");
+        assert_eq!(*collapsed, Some(true));
+        let marker = tasks(blocks).remove(0);
+        assert_eq!(marker.range.start, source.find("[ ]").unwrap());
+        assert_eq!(
+            task_toggle_edit(source, &marker),
+            Some((marker.range.start + 1..marker.range.start + 2, "x"))
+        );
+    }
+
+    #[test]
+    fn ordinary_quotes_escaped_markers_and_code_remain_literal() {
+        let doc = parse(
+            "> Ordinary quote\n\n> \\[!note] Escaped\n\n> `[!note]` Code\n\n```\n> [!warning] fence\n```\n\n> [!bad type] Invalid",
+        );
+        for index in [0, 1, 2, 4] {
+            assert!(matches!(&doc.blocks[index], Block::Quote(_)));
+        }
+        assert!(matches!(&doc.blocks[3], Block::Code { text, .. } if text.contains("[!warning]")));
+    }
+
+    #[test]
+    fn math_events_keep_tex_separate_from_escaped_dollars_and_code() {
+        let doc = parse(
+            "Inline $x^2 + \\alpha$ and \\$literal\\$ and `$code$`.\n\n$$\n\\frac{a}{b}\n$$\n\n```\n$code$\n```",
+        );
+        let Block::Paragraph(spans) = &doc.blocks[0] else {
+            panic!("inline")
+        };
+        let math: Vec<_> = spans
+            .iter()
+            .filter_map(|span| span.style.math.as_deref())
+            .collect();
+        assert_eq!(math, vec!["x^2 + \\alpha"]);
+        assert_eq!(
+            text(spans),
+            "Inline x^2 + \\alpha and $literal$ and $code$."
+        );
+        assert!(matches!(&doc.blocks[1], Block::Math(tex) if tex.trim() == "\\frac{a}{b}"));
+        assert!(matches!(&doc.blocks[2], Block::Code { text, .. } if text == "$code$\n"));
     }
 }

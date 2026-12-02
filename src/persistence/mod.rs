@@ -23,6 +23,7 @@ pub struct SessionState {
     pub tabs: Vec<NoteId>,
     pub active: Option<NoteId>,
     pub reading: bool,
+    pub live_preview: bool,
     pub sidebar_width: f32,
     pub backlinks_open: bool,
     pub graph_open: bool,
@@ -34,6 +35,7 @@ impl Default for SessionState {
             tabs: Vec::new(),
             active: None,
             reading: false,
+            live_preview: false,
             sidebar_width: 268.0,
             backlinks_open: true,
             graph_open: false,
@@ -316,5 +318,22 @@ mod tests {
         session.sidebar_width = 9999.0;
         reconcile_session(&mut session, &[]);
         assert_eq!(session.sidebar_width, 480.0);
+    }
+
+    #[test]
+    fn live_preview_preference_round_trips_and_legacy_sessions_use_source() {
+        let legacy: SessionState = serde_json::from_str(r#"{"reading":false}"#).unwrap();
+        assert!(!legacy.live_preview);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.json");
+        let mut state = AppState::default();
+        state.session_mut(directory.path()).live_preview = true;
+        state.save_to(&path).unwrap();
+        assert!(
+            AppState::load_from(&path)
+                .session(directory.path())
+                .unwrap()
+                .live_preview
+        );
     }
 }

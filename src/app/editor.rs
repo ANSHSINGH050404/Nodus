@@ -10,6 +10,7 @@ use std::{cell::OnceCell, rc::Rc};
 
 use crate::app::actions::*;
 use crate::app::theme;
+use crate::markdown::live_preview::{LineProjection, reveal_line};
 use crate::markdown::{HighlightedLine, Role, highlight_document};
 use crate::notes::{EditKind, NoteBuffer};
 use gpui::{
@@ -33,6 +34,7 @@ const GUTTER_WIDTH: f32 = 30.0;
 const TEXT_X: f32 = GUTTER_WIDTH;
 
 pub struct NoteEditor {
+    live_preview: bool,
     reading_document: OnceCell<Rc<crate::markdown::reading::ReadingDocument>>,
     focus_handle: FocusHandle,
     buffer: NoteBuffer,
@@ -61,6 +63,7 @@ impl NoteEditor {
         let (highlighted, line_offsets) = Self::analyze(buffer.text());
         let content_height = buffer.line_count() as f32 * LINE_HEIGHT;
         Self {
+            live_preview: false,
             reading_document: OnceCell::new(),
             focus_handle: cx.focus_handle(),
             buffer,
@@ -79,6 +82,34 @@ impl NoteEditor {
 
     pub fn text(&self) -> &str {
         self.buffer.text()
+    }
+
+    pub fn is_live_preview(&self) -> bool {
+        self.live_preview
+    }
+
+    pub fn set_live_preview(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.live_preview != enabled {
+            self.live_preview = enabled;
+            self.shapes_dirty = true;
+            cx.notify();
+        }
+    }
+
+    fn projection(&self, index: usize) -> LineProjection {
+        let text = self.line_text(index);
+        let start = self.line_offsets.get(index).copied().unwrap_or(0);
+        let reveal = !self.live_preview
+            || reveal_line(
+                start..start + text.len(),
+                self.buffer.selection(),
+                self.buffer.cursor(),
+            );
+        LineProjection::new(
+            text,
+            &self.highlighted.get(index).cloned().unwrap_or_default(),
+            reveal,
+        )
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -237,11 +268,12 @@ impl NoteEditor {
             0
         }
         .min(self.buffer.line_count().saturating_sub(1));
-        let line_text: String = self.line_text(line).to_string();
+        let projection = self.projection(line);
+        let line_text = projection.text.clone();
         let base_style = window.text_style();
         let base_font = base_style.font();
         let base_color = base_style.color;
-        let hl = self.highlighted.get(line).cloned().unwrap_or_default();
+        let hl = projection.highlighted.clone();
         let runs = Self::build_runs(&line_text, &hl, base_font, base_color, window);
         let shaped =
             window
@@ -249,7 +281,7 @@ impl NoteEditor {
                 .shape_line(line_text.clone().into(), px(FONT_SIZE), &runs, None);
         let x = px(position.x.to_f64() as f32 - TEXT_X).max(px(0.0));
         let byte = shaped.closest_index_for_x(x).min(line_text.len());
-        *self.line_offsets.get(line).unwrap_or(&0) + byte
+        *self.line_offsets.get(line).unwrap_or(&0) + projection.display_to_source(byte)
     }
 
     fn ensure_shaped(&mut self, window: &mut Window) {
@@ -320,7 +352,10 @@ impl NoteEditor {
                         None
                     },
                     underline,
-                    strikethrough: None,
+                    strikethrough: span.style.strike.then_some(gpui::StrikethroughStyle {
+                        thickness: px(1.0),
+                        color: Some(color),
+                    }),
                 });
                 cursor = span.range.end;
             }
@@ -680,11 +715,12 @@ impl EntityInputHandler for NoteEditor {
             return None;
         }
         let line = self.line_index_for_offset(range.start);
-        let line_text: String = self.line_text(line).to_string();
+        let projection = self.projection(line);
+        let line_text = projection.text.clone();
         let base_style = window.text_style();
         let base_font = base_style.font();
         let base_color = base_style.color;
-        let hl = self.highlighted.get(line).cloned().unwrap_or_default();
+        let hl = projection.highlighted.clone();
         let runs = Self::build_runs(&line_text, &hl, base_font, base_color, window);
         let shaped =
             window
@@ -693,8 +729,8 @@ impl EntityInputHandler for NoteEditor {
         let line_start = *self.line_offsets.get(line).unwrap_or(&0);
         let start_in = range.start.saturating_sub(line_start);
         let end_in = range.end.saturating_sub(line_start);
-        let x1 = shaped.x_for_index(start_in.min(shaped.len()));
-        let x2 = shaped.x_for_index(end_in.min(shaped.len()));
+        let x1 = shaped.x_for_index(projection.source_to_display(start_in).min(shaped.len()));
+        let x2 = shaped.x_for_index(projection.source_to_display(end_in).min(shaped.len()));
         let top = bounds.origin.y.to_f64() as f32 + (line as f32 * LINE_HEIGHT) - self.scroll_y;
         Some(Bounds::from_corners(
             point(bounds.origin.x + px(TEXT_X) + x1, px(top)),
@@ -728,6 +764,7 @@ struct EditorSlot {
     index: usize,
     bounds: Bounds<Pixels>,
     line: ShapedLine,
+    projection: LineProjection,
 }
 
 impl IntoElement for EditorTextElement {
@@ -805,8 +842,9 @@ impl Element for EditorTextElement {
             let mut slots = Vec::with_capacity(last.saturating_sub(first));
             let mut y = first as f32 * LINE_HEIGHT - scroll_y;
             for index in first..last {
-                let line_text: String = editor.line_text(index).to_string();
-                let hl = editor.highlighted.get(index).cloned().unwrap_or_default();
+                let projection = editor.projection(index);
+                let line_text = projection.text.clone();
+                let hl = projection.highlighted.clone();
                 let runs =
                     NoteEditor::build_runs(&line_text, &hl, base_font.clone(), base_color, window);
                 let line =
@@ -824,6 +862,7 @@ impl Element for EditorTextElement {
                     index,
                     bounds: slot_bounds,
                     line,
+                    projection,
                 });
                 y += LINE_HEIGHT;
             }
@@ -853,16 +892,7 @@ impl Element for EditorTextElement {
             ElementInputHandler::new(bounds, self.editor.clone()),
             cx,
         );
-        let (
-            focused,
-            _cursor,
-            cursor_line,
-            cursor_in_line,
-            selection,
-            highlighted,
-            line_offsets,
-            buffer_len,
-        ) = {
+        let (focused, _cursor, cursor_line, cursor_in_line, selection, line_offsets, buffer_len) = {
             let editor = self.editor.read(cx);
             let cursor = editor.cursor();
             let cursor_line = editor.line_index_for_offset(cursor);
@@ -874,7 +904,6 @@ impl Element for EditorTextElement {
                 cursor_line,
                 cursor_in_line,
                 editor.selection(),
-                editor.highlighted.clone(),
                 editor.line_offsets.clone(),
                 editor.buffer.text().len(),
             )
@@ -909,7 +938,7 @@ impl Element for EditorTextElement {
                 prepaint.viewport.origin.x + px(TEXT_X),
                 slot.bounds.origin.y,
             );
-            let hl = highlighted.get(slot.index).cloned().unwrap_or_default();
+            let hl = &slot.projection.highlighted;
 
             // Selection background.
             if selection.start < selection.end {
@@ -921,8 +950,16 @@ impl Element for EditorTextElement {
                 let s = selection.start.max(ls);
                 let e = selection.end.min(le);
                 if s < e {
-                    let x1 = slot.line.x_for_index((s - ls).min(slot.line.len()));
-                    let x2 = slot.line.x_for_index((e - ls).min(slot.line.len()));
+                    let x1 = slot.line.x_for_index(
+                        slot.projection
+                            .source_to_display(s - ls)
+                            .min(slot.line.len()),
+                    );
+                    let x2 = slot.line.x_for_index(
+                        slot.projection
+                            .source_to_display(e - ls)
+                            .min(slot.line.len()),
+                    );
                     window.paint_quad(fill(
                         Bounds::from_corners(
                             point(origin.x + x1, slot.bounds.origin.y),
@@ -950,7 +987,11 @@ impl Element for EditorTextElement {
 
             // Cursor.
             if focused && cursor_line == slot.index {
-                let cx_ = slot.line.x_for_index(cursor_in_line.min(slot.line.len()));
+                let cx_ = slot.line.x_for_index(
+                    slot.projection
+                        .source_to_display(cursor_in_line)
+                        .min(slot.line.len()),
+                );
                 window.paint_quad(fill(
                     Bounds::from_corners(
                         point(origin.x + cx_, slot.bounds.origin.y + px(2.0)),

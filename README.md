@@ -161,6 +161,26 @@ Parsed documents are cached until the editor changes or reloads. Preview is
 limited to the first 500 source lines, with a message directing you to Source
 mode for the rest. Source editing preserves the full Markdown file.
 
+## Live Preview, callouts, and math
+
+Click **Live Preview** or press `Ctrl/Cmd+Shift+E` to edit with inactive inline
+Markdown delimiters hidden. The cursor line and selected lines reveal their
+source. Click **Source** to show all syntax. The preference is saved per workspace;
+switching modes does not rewrite notes. This is a fixed-line inline preview,
+not a block WYSIWYG editor.
+
+Reading mode renders Obsidian-style `> [!warning] Title` callouts, including
+nested callouts and custom types. Add `+` or `-` after the marker to make a
+callout foldable, initially expanded or collapsed. Task checkboxes inside
+callouts use the same undo and autosave pipeline as other tasks.
+
+Use `$x^2$` for inline math and `$$` blocks for display math in Reading mode.
+Typesetting runs locally in background tasks, without a browser or server.
+Unsupported commands show an error with their source. Rendering is bounded to
+64 expressions per preview, 4,096 source bytes per expression, and a limited
+image budget. Callout widgets and typeset math appear in Reading mode; Live
+Preview keeps their source editable.
+
 ## Color themes
 
 Nodus ships with several themes you can cycle through with `Ctrl/Cmd+T`:
@@ -232,4 +252,5 @@ behavior, gaps, and the role of this tool.
 ## License
 
 MIT. Bundled fonts are licensed under the SIL Open Font License; see
-`assets/fonts/`.
+`assets/fonts/`. Math renderer and font notices are in `resources/licenses/`
+and are included in the Windows installer.

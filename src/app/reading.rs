@@ -14,22 +14,37 @@ use crate::app::{
 use crate::markdown::reading::{Block, Inline, ReadingDocument};
 use crate::notes::NoteId;
 
-pub fn render(
-    note: &NoteId,
-    document: &ReadingDocument,
-    root: &Path,
-    theme: Theme,
-    revision: u64,
-    scroll: &gpui::ScrollHandle,
-    cx: &mut Context<NodusRoot>,
-) -> AnyElement {
+pub struct ReadingView<'a> {
+    pub note: &'a NoteId,
+    pub document: &'a ReadingDocument,
+    pub root: &'a Path,
+    pub theme: Theme,
+    pub revision: u64,
+    pub scroll: &'a gpui::ScrollHandle,
+    pub callouts: &'a std::collections::HashMap<(NoteId, u64, usize), bool>,
+}
+
+pub fn render(view: ReadingView<'_>, cx: &mut Context<NodusRoot>) -> AnyElement {
+    let ReadingView {
+        note,
+        document,
+        root,
+        theme,
+        revision,
+        scroll,
+        callouts,
+    } = view;
+    let root_entity = cx.entity();
     let mut renderer = ReadingRenderer {
         note,
         root,
         theme,
         revision,
         next_id: 0,
-        root_entity: cx.entity(),
+        math_count: 0,
+        root_entity,
+        callouts,
+        cx,
     };
     let blocks: Vec<_> = document
         .blocks
@@ -51,16 +66,27 @@ pub fn render(
         .into_any_element()
 }
 
-struct ReadingRenderer<'a> {
+struct ReadingRenderer<'a, 'b, 'c> {
     note: &'a NoteId,
     root: &'a Path,
     theme: Theme,
     revision: u64,
     next_id: usize,
+    math_count: usize,
     root_entity: gpui::Entity<NodusRoot>,
+    callouts: &'a std::collections::HashMap<(NoteId, u64, usize), bool>,
+    cx: &'b mut Context<'c, NodusRoot>,
 }
 
-impl ReadingRenderer<'_> {
+impl ReadingRenderer<'_, '_, '_> {
+    fn math(&mut self, source: &str, display: bool) -> AnyElement {
+        self.math_count += 1;
+        if self.math_count > super::math::MAX_DOCUMENT_EXPRESSIONS {
+            return div().text_xs().text_color(self.theme.muted)
+                .child("Math preview limit reached (64 expressions). View the remaining formulas in Source mode.").into_any_element();
+        }
+        super::math::render_math(source, display, self.theme, self.cx)
+    }
     fn id(&mut self) -> usize {
         let id = self.next_id;
         self.next_id += 1;
@@ -70,6 +96,79 @@ impl ReadingRenderer<'_> {
     fn block(&mut self, block: &Block) -> AnyElement {
         let t = self.theme;
         match block {
+            Block::Math(source) => self.math(source, true),
+            Block::Callout {
+                kind,
+                title,
+                collapsed,
+                blocks,
+            } => {
+                let id = self.id();
+                let key = (self.note.clone(), self.revision, id);
+                let folded = self
+                    .callouts
+                    .get(&key)
+                    .copied()
+                    .unwrap_or(collapsed.unwrap_or(false));
+                let title = self.content(title, true);
+                let children: Vec<_> = blocks.iter().map(|block| self.block(block)).collect();
+                let color = match kind.as_str() {
+                    "warning" | "caution" | "attention" => t.warning,
+                    "danger" | "error" | "failure" | "bug" => t.danger,
+                    "success" | "done" | "check" => t.success,
+                    "info" | "note" | "tip" | "hint" => t.link,
+                    _ => t.accent,
+                };
+                let root_entity = self.root_entity.clone();
+                div()
+                    .w_full()
+                    .p(px(12.0))
+                    .rounded(px(6.0))
+                    .bg(t.surface_2)
+                    .border_l_2()
+                    .border_color(color)
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .when(collapsed.is_some(), |el| {
+                                el.child(
+                                    div()
+                                        .id(("callout-fold", id))
+                                        .cursor_pointer()
+                                        .p(px(4.0))
+                                        .hover(|s| s.bg(t.surface_hover))
+                                        .child(icon(
+                                            if folded {
+                                                "chevron-right"
+                                            } else {
+                                                "chevron-down"
+                                            },
+                                            14.0,
+                                            color,
+                                        ))
+                                        .on_click(move |_, _, cx| {
+                                            root_entity.update(cx, |root, cx| {
+                                                root.reading_callouts.retain(
+                                                    |(note, revision, _), _| {
+                                                        note != &key.0 || *revision == key.1
+                                                    },
+                                                );
+                                                root.reading_callouts.insert(key.clone(), !folded);
+                                                cx.notify();
+                                            })
+                                        }),
+                                )
+                            })
+                            .child(div().flex_1().min_w_0().child(title)),
+                    )
+                    .when(!folded, |el| el.children(children))
+                    .into_any_element()
+            }
             Block::Paragraph(content) => {
                 let content = self.content(content, false);
                 div().text_base().child(content).into_any_element()
@@ -266,6 +365,29 @@ impl ReadingRenderer<'_> {
     }
 
     fn content(&mut self, spans: &[Inline], heading: bool) -> AnyElement {
+        if spans.iter().any(|span| span.style.math.is_some()) {
+            let mut pieces = Vec::new();
+            for span in spans {
+                if let Some(source) = &span.style.math {
+                    pieces.push(self.math(source, false));
+                } else {
+                    for word in span.text.split_inclusive(char::is_whitespace) {
+                        let word = Inline {
+                            text: word.into(),
+                            style: span.style.clone(),
+                        };
+                        pieces.push(self.text(&[word], heading));
+                    }
+                }
+            }
+            return div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(2.0))
+                .children(pieces)
+                .into_any_element();
+        }
         let mut children = Vec::new();
         let mut text_spans = Vec::new();
         for span in spans {
@@ -548,6 +670,19 @@ impl NodusRoot {
                 "The note changed. Try the task again in the refreshed view.",
                 cx,
             );
+        } else {
+            let next_revision = editor.read(cx).revision();
+            let folds: Vec<_> = self
+                .reading_callouts
+                .iter()
+                .filter(|((path, old_revision, _), _)| path == note && *old_revision == revision)
+                .map(|((_, _, id), folded)| (*id, *folded))
+                .collect();
+            self.reading_callouts.retain(|(path, _, _), _| path != note);
+            for (id, folded) in folds {
+                self.reading_callouts
+                    .insert((note.clone(), next_revision, id), folded);
+            }
         }
         cx.notify();
     }

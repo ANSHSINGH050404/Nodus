@@ -27,6 +27,7 @@ VersionInfoDescription=Local-first Markdown notes
 
 [Files]
 Source: "..\target\x86_64-pc-windows-msvc\release\nodus.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\resources\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\Nodus"; Filename: "{app}\nodus.exe"

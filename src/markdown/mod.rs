@@ -2,6 +2,7 @@
 //! reading-mode document model.
 
 pub mod highlight;
+pub mod live_preview;
 pub mod reading;
 pub mod wikilink;
 
