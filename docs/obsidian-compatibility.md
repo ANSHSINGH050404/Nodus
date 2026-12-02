@@ -44,7 +44,7 @@ Nodus. GPUI interaction and Markdown compatibility require their own tests.
 | Explorer filtering | Full-tree filename search reveals collapsed branches and preserves ancestor paths; match, no-match, and clearing verified on Windows | Larger workspace profiling and other platforms |
 | Links and discovery | WikiLinks, aliases in WikiLink syntax, backlinks, tags, graph | Frontmatter alias resolution, heading/block navigation, note transclusion |
 | Workspace search | Terms, phrases, exclusions, title and path filters | Obsidian's `file:`, `content:`, boolean expressions, and other operators differ |
-| Reading view | Limited line-based rendering, local image embeds, code fences | Parsed Markdown layout, inline styles, tables, tasks, callouts, math |
+| Reading view | Parsed paragraphs, headings, nested styles, lists/tasks, quotes, tables, code, local images, and clickable Markdown links | Editable tasks, callouts, math, table alignment, WikiLink navigation, and richer embeds |
 | Editing | Source buffer, undo, autosave, find/replace, split panes | Live Preview and reliable shared editing state between panes |
 | Configuration | Local session state and several dark themes | Settings UI, persisted theme/editor preferences, light theme |
 | Extensions | Data-only templates | No Obsidian JavaScript plugin compatibility |
@@ -82,3 +82,33 @@ remaining workflows have been implemented and verified.
 
 Cargo still reports the upstream `proc-macro-error2` future-compatibility warning.
 These checks do not establish full Obsidian parity or release readiness.
+
+## Parsed reading view increment
+
+Reading view now has a pure document model and a separate GPUI renderer. The
+editor caches parsed documents and invalidates the cache on edits and reloads.
+The existing 500-source-line limit remains; unfinished fenced code retains its
+visible text at the cutoff. No dependencies or file migrations were added.
+
+The native check exposed two pre-existing source-editor defects. It had no
+registered GPUI input handler, and mouse hit testing omitted the editor's
+viewport origin. Input registration and coordinate translation now follow the
+installed GPUI APIs, including nearest-character hit testing at line ends.
+These fixes are necessary for the source/reading loop.
+
+Core tests cover Markdown structures, escaping, Unicode, images, frontmatter,
+truncation, and local-link path handling. Native Windows checks use a separate
+fixture workspace to exercise formatting, local image rendering, a Markdown
+note link with a percent-encoded space, source typing and autosave, and reload
+refresh. Notes in `D:\Ansh` are not edited by these checks.
+
+Reading-view task markers are read-only, raw HTML stays literal, regular
+WikiLinks remain literal, and heading fragments currently open their note
+without scrolling. Live Preview, math, callouts, remote images, and editing
+tables remain future work. Cross-platform visual behavior and full IME
+composition have not been verified.
+
+Verification passed 129 tests (including ten new parser/link tests), Clippy
+with warnings denied, formatting, the debug build, and diff checks. Two existing
+benchmarks remain ignored. The Rust Anything MCP analyzer was called after
+the restart and still reports no migration units for this Rust codebase.

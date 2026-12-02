@@ -48,8 +48,14 @@ src/
 - Each open note owns an `Editor` entity with its own buffer, undo history,
   cursor, scroll, and mode. Editors autosave atomically and emit events; the
   root view owns tabs, navigation, and panels.
-- Reading mode renders headings, lists, paragraphs, and local image embeds.
-  The source editor remains the complete Markdown editing surface.
+- Reading mode uses the framework-independent `markdown/reading.rs` model,
+  parsed with the installed pulldown-cmark version. `app/reading.rs` renders
+  styled text, lists, tables, code, quotes, local images, and Markdown links.
+  The editor caches the parsed document and invalidates it after mutations or
+  reloads. The 500-source-line preview limit leaves the full source untouched.
+- The source editor registers its GPUI input handler during painting, like the
+  reusable text field. Pointer hit testing subtracts the editor's viewport
+  origin before mapping a click to a line and byte offset.
 - The graph is a snapshot of resolved WikiLinks. A deterministic force layout
   positions up to 220 visible notes, and a GPUI canvas draws the link lines.
 - Search and tags are derived from the same workspace scan as backlinks; note

@@ -5,6 +5,7 @@ pub mod assets;
 pub mod components;
 pub mod editor;
 pub mod quick_switcher;
+pub mod reading;
 pub mod search_panel;
 pub mod sidebar;
 pub mod state;
@@ -3219,10 +3220,7 @@ impl NodusRoot {
                     return div().into_any_element();
                 };
                 let content = if note_tab.reading {
-                    // Borrow the text instead of cloning the whole note on every
-                    // render; render_markdown_preview builds owned elements from it.
-                    let editor = editor.read(cx);
-                    let text = editor.text();
+                    let document = editor.read(cx).reading_document();
                     let root = self
                         .runtime
                         .as_ref()
@@ -3230,7 +3228,7 @@ impl NodusRoot {
                         .workspace
                         .root()
                         .to_path_buf();
-                    render_markdown_preview(&note_tab.note, text, &root).into_any_element()
+                    reading::render(&note_tab.note, &document, &root, self.theme, cx)
                 } else {
                     editor.clone().into_any_element()
                 };
@@ -5293,206 +5291,6 @@ fn code_fence_language(path: &str) -> &'static str {
         "sql" => "sql",
         _ => "text",
     }
-}
-
-fn render_markdown_preview(note: &NoteId, markdown: &str, root: &Path) -> impl IntoElement {
-    let parent = note.as_path().parent().unwrap_or_else(|| Path::new(""));
-    let mut blocks = Vec::new();
-    let mut code_block: Option<(String, Vec<String>)> = None;
-    // Cap the rendered preview so a very long note cannot build an unbounded
-    // element tree on every frame. The source editor remains the full surface.
-    const MAX_PREVIEW_LINES: usize = 500;
-    for (index, line) in markdown.lines().enumerate() {
-        if index >= MAX_PREVIEW_LINES {
-            code_block = None;
-            blocks.push(
-                div()
-                    .py(px(8.0))
-                    .text_xs()
-                    .text_color(theme::MUTED)
-                    .child(format!(
-                        "… showing first {MAX_PREVIEW_LINES} lines; open Source mode to read the rest."
-                    ))
-                    .into_any_element(),
-            );
-            break;
-        }
-        let trimmed = line.trim();
-        if let Some((_, lines)) = &mut code_block {
-            if trimmed.starts_with("```") {
-                let (language, lines) = code_block.take().expect("code block is open");
-                blocks.push(render_code_block(&language, &lines));
-            } else {
-                lines.push(line.to_string());
-            }
-            continue;
-        }
-        if let Some(language) = trimmed.strip_prefix("```") {
-            code_block = Some((language.trim().to_string(), Vec::new()));
-            continue;
-        }
-        if trimmed.is_empty() {
-            blocks.push(div().h(px(8.0)).into_any_element());
-            continue;
-        }
-        if let Some(target) = wiki_image_target(trimmed) {
-            if let Some(path) = crate::workspace::safe_join(root, &parent.join(target))
-                .ok()
-                .filter(|path| path.is_file())
-            {
-                blocks.push(
-                    div()
-                        .py(px(8.0))
-                        .child(img(path).max_w(px(760.0)).max_h(px(520.0)).rounded(px(6.0)))
-                        .into_any_element(),
-                );
-                continue;
-            }
-        }
-        if let Some((alt, target)) = markdown_image_target(trimmed) {
-            if let Some(path) = crate::workspace::safe_join(root, &parent.join(target))
-                .ok()
-                .filter(|path| path.is_file())
-            {
-                blocks.push(
-                    div()
-                        .py(px(8.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(img(path).max_w(px(760.0)).max_h(px(520.0)).rounded(px(6.0)))
-                        .when(!alt.is_empty(), |el| {
-                            el.child(div().text_xs().text_color(theme::DIM).child(alt))
-                        })
-                        .into_any_element(),
-                );
-                continue;
-            }
-        }
-        let heading_level = trimmed.chars().take_while(|ch| *ch == '#').count().min(6);
-        let content = trimmed.trim_start_matches('#').trim();
-        let mut line_el = div()
-            .w_full()
-            .py(px(if heading_level > 0 { 10.0 } else { 5.0 }))
-            .text_color(theme::FG);
-        if heading_level > 0 {
-            let size = match heading_level {
-                1 => 32.0,
-                2 => 25.0,
-                3 => 21.0,
-                4 => 18.0,
-                _ => 16.0,
-            };
-            line_el = line_el
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_size(px(size));
-        } else if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
-            line_el = line_el.child(format!("•  {}", &trimmed[2..]));
-            blocks.push(line_el.into_any_element());
-            continue;
-        } else {
-            line_el = line_el.text_base().line_height(px(27.0));
-        }
-        blocks.push(
-            div()
-                .id(("preview-line", index))
-                .child(line_el.child(simplify_preview_line(content)))
-                .into_any_element(),
-        );
-    }
-    if let Some((language, lines)) = code_block {
-        blocks.push(render_code_block(&language, &lines));
-    }
-    div()
-        .id("markdown-preview-scroll")
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .items_center()
-        .p(px(32.0))
-        .child(
-            div()
-                .w_full()
-                .max_w(px(780.0))
-                .flex()
-                .flex_col()
-                .children(blocks),
-        )
-}
-
-fn render_code_block(language: &str, lines: &[String]) -> AnyElement {
-    div()
-        .w_full()
-        .my(px(10.0))
-        .rounded(px(7.0))
-        .bg(theme::CODE_BG)
-        .border_1()
-        .border_color(theme::BORDER)
-        .overflow_hidden()
-        .child(
-            div()
-                .h(px(30.0))
-                .px(px(14.0))
-                .flex()
-                .items_center()
-                .border_b_1()
-                .border_color(theme::BORDER)
-                .text_xs()
-                .text_color(theme::DIM)
-                .child(if language.is_empty() {
-                    "CODE".to_string()
-                } else {
-                    language.to_string()
-                }),
-        )
-        .child(
-            div()
-                .px(px(15.0))
-                .py(px(12.0))
-                .flex()
-                .flex_col()
-                .children(lines.iter().map(|line| {
-                    div()
-                        .min_h(px(22.0))
-                        .font_family(theme::MONO_FONT)
-                        .text_sm()
-                        .text_color(theme::FG)
-                        .child(if line.is_empty() {
-                            " ".to_string()
-                        } else {
-                            line.clone()
-                        })
-                        .into_any_element()
-                })),
-        )
-        .into_any_element()
-}
-
-fn wiki_image_target(line: &str) -> Option<&str> {
-    let inner = line
-        .strip_prefix("![[")?
-        .strip_suffix("]] ")
-        .or_else(|| line.strip_prefix("![[")?.strip_suffix("]]"))?;
-    Some(inner.split(['|', '#']).next().unwrap_or(inner).trim())
-}
-
-fn markdown_image_target(line: &str) -> Option<(String, &str)> {
-    let rest = line.strip_prefix("![")?;
-    let close_alt = rest.find("](")?;
-    let end = rest[close_alt + 2..].find(')')? + close_alt + 2;
-    Some((
-        rest[..close_alt].to_string(),
-        rest[close_alt + 2..end].trim(),
-    ))
-}
-
-fn simplify_preview_line(line: &str) -> String {
-    line.replace("**", "")
-        .replace("__", "")
-        .replace("~~", "")
-        .replace('`', "")
 }
 
 fn load_extensions() -> TemplateCatalog {

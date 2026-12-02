@@ -6,17 +6,18 @@
 //! [`EditorEvent::Edited`] so the shell can autosave and re-index.
 
 use std::ops::Range;
+use std::{cell::OnceCell, rc::Rc};
 
 use crate::app::actions::*;
 use crate::app::theme;
 use crate::markdown::{HighlightedLine, Role, highlight_document};
 use crate::notes::{EditKind, NoteBuffer};
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, Entity, EntityInputHandler,
-    EventEmitter, FocusHandle, Focusable, Font, GlobalElementId, Hsla, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollWheelEvent,
-    ShapedLine, Style, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill, font, point,
-    prelude::*, px,
+    App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, GlobalElementId, Hsla,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    ScrollDelta, ScrollWheelEvent, ShapedLine, Style, TextRun, UTF16Selection, UnderlineStyle,
+    Window, div, fill, font, point, prelude::*, px,
 };
 
 #[derive(Clone, Debug)]
@@ -32,6 +33,7 @@ const GUTTER_WIDTH: f32 = 30.0;
 const TEXT_X: f32 = GUTTER_WIDTH;
 
 pub struct NoteEditor {
+    reading_document: OnceCell<Rc<crate::markdown::reading::ReadingDocument>>,
     focus_handle: FocusHandle,
     buffer: NoteBuffer,
     highlighted: Vec<HighlightedLine>,
@@ -42,6 +44,7 @@ pub struct NoteEditor {
     content_height: f32,
     shapes_dirty: bool,
     scroll_y: f32,
+    viewport_origin: Point<Pixels>,
     drag_selecting: bool,
     drag_start: Option<usize>,
 }
@@ -58,6 +61,7 @@ impl NoteEditor {
         let (highlighted, line_offsets) = Self::analyze(buffer.text());
         let content_height = buffer.line_count() as f32 * LINE_HEIGHT;
         Self {
+            reading_document: OnceCell::new(),
             focus_handle: cx.focus_handle(),
             buffer,
             highlighted,
@@ -67,6 +71,7 @@ impl NoteEditor {
             content_height,
             shapes_dirty: true,
             scroll_y: 0.0,
+            viewport_origin: point(px(0.0), px(0.0)),
             drag_selecting: false,
             drag_start: None,
         }
@@ -84,8 +89,15 @@ impl NoteEditor {
         self.buffer.mark_saved();
     }
 
+    pub fn reading_document(&self) -> Rc<crate::markdown::reading::ReadingDocument> {
+        self.reading_document
+            .get_or_init(|| Rc::new(crate::markdown::reading::parse(self.buffer.text())))
+            .clone()
+    }
+
     /// Replace the document text (e.g. after an external reload).
     pub fn reload(&mut self, text: impl Into<String>) {
+        self.reading_document.take();
         let text = text.into();
         self.buffer.reload(text);
         let (highlighted, line_offsets) = Self::analyze(self.buffer.text());
@@ -194,6 +206,7 @@ impl NoteEditor {
 
     /// Map a window point to a utf-8 byte offset into the buffer.
     fn byte_for_point(&self, window: &mut Window, position: Point<Pixels>) -> usize {
+        let position = position - self.viewport_origin;
         let line = if LINE_HEIGHT > 0.0 {
             ((position.y.to_f64() as f32 + self.scroll_y) / LINE_HEIGHT).floor() as usize
         } else {
@@ -211,7 +224,7 @@ impl NoteEditor {
                 .text_system()
                 .shape_line(line_text.clone().into(), px(FONT_SIZE), &runs, None);
         let x = px(position.x.to_f64() as f32 - TEXT_X).max(px(0.0));
-        let byte = shaped.index_for_x(x).unwrap_or(0).min(line_text.len());
+        let byte = shaped.closest_index_for_x(x).min(line_text.len());
         *self.line_offsets.get(line).unwrap_or(&0) + byte
     }
 
@@ -303,6 +316,7 @@ impl NoteEditor {
 
     /// Recompute highlights and mark shapes stale after any text mutation.
     fn note_edited(&mut self, cx: &mut Context<Self>) {
+        self.reading_document.take();
         let text = self.buffer.text();
         let (highlighted, line_offsets) = Self::analyze(text);
         self.highlighted = highlighted;
@@ -738,6 +752,7 @@ impl Element for EditorTextElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         self.editor.update(cx, |editor, _cx| {
+            editor.viewport_origin = bounds.origin;
             editor.ensure_shaped(window);
             let scroll_y = editor.scroll_y;
             let viewport = bounds;
@@ -802,12 +817,18 @@ impl Element for EditorTextElement {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&gpui::InspectorElementId>,
-        _bounds: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut Self::RequestLayoutState,
         prepaint: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
+        let focus_handle = self.editor.read(cx).focus_handle.clone();
+        window.handle_input(
+            &focus_handle,
+            ElementInputHandler::new(bounds, self.editor.clone()),
+            cx,
+        );
         let (
             focused,
             _cursor,

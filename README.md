@@ -137,6 +137,23 @@ limited to the top 50 matches.
 - `Ctrl/Cmd+1`: focus primary pane
 - `Ctrl/Cmd+2`: focus secondary pane
 
+## Reading view
+
+Use the **Reading** / **Source** button to switch modes. Reading view parses
+paragraphs, headings, nested emphasis, inline code, strikethrough, ordered and
+unordered lists, task lists, quotes, fenced and indented code, and tables.
+Complete initial frontmatter is hidden. Raw HTML is displayed as literal text.
+
+Markdown links open local workspace notes and images, or HTTP/HTTPS/mail links.
+Local paths support percent-encoded spaces and Unicode. Heading fragments do
+not yet scroll to the heading. Task markers show completion status; edit them
+in Source mode. Standalone WikiLink image embeds and local Markdown images are
+supported; regular WikiLinks remain literal in this reading-view increment.
+
+Parsed documents are cached until the editor changes or reloads. Preview is
+limited to the first 500 source lines, with a message directing you to Source
+mode for the rest. Source editing preserves the full Markdown file.
+
 ## Color themes
 
 Nodus ships with several themes you can cycle through with `Ctrl/Cmd+T`:
