@@ -102,6 +102,11 @@ folder, non-Markdown templates, invalid names, and duplicate template names.
 
 ## Keyboard shortcuts
 
+The Files sidebar filter searches the complete workspace tree, including
+collapsed folders. Matching files retain their parent paths, and matching
+folders reveal their contents. Clear the filter to return to your previous
+folder expansion.
+
 ### Workspace search
 
 Open workspace search with `Ctrl/Cmd+Shift+F`. All terms must match, and
@@ -179,6 +184,18 @@ cargo run
 
 Linux and macOS are supported by the codebase; see `docs/architecture.md` for
 platform notes.
+
+## Development tooling and compatibility
+
+Run `./scripts/setup-rust-anything.ps1` to install the pinned Rust Anything
+CLI and configure its MCP server and workflow skill for Codex. Run
+`./scripts/check-rust-anything.ps1` to verify that setup. Restart Codex to load
+the newly installed skill and MCP server.
+
+Nodus is already Rust; this tool does not migrate the GPUI application or
+automatically add Obsidian features. See the
+[Obsidian compatibility checklist](docs/obsidian-compatibility.md) for current
+behavior, gaps, and the role of this tool.
 
 ## Design principles
 
