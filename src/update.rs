@@ -34,14 +34,15 @@ pub async fn check(http: Arc<dyn HttpClient>) -> Option<UpdateInfo> {
     let installer_url = release
         .assets
         .iter()
-        .find(|asset| {
-            asset.name.starts_with("Nodus-Setup-") && asset.name.ends_with(".exe")
-        })
+        .find(|asset| asset.name.starts_with("Nodus-Setup-") && asset.name.ends_with(".exe"))
         .map(|asset| asset.browser_download_url.clone());
 
     Some(UpdateInfo {
         version: latest.to_string(),
-        release_url: format!("https://github.com/{}/releases/tag/{}", REPO, release.tag_name),
+        release_url: format!(
+            "https://github.com/{}/releases/tag/{}",
+            REPO, release.tag_name
+        ),
         installer_url,
     })
 }

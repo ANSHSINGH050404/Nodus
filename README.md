@@ -102,6 +102,23 @@ folder, non-Markdown templates, invalid names, and duplicate template names.
 
 ## Keyboard shortcuts
 
+### Workspace search
+
+Open workspace search with `Ctrl/Cmd+Shift+F`. All terms must match, and
+title matches rank ahead of body matches. Narrow a query with:
+
+- `"release plan"` to match an adjacent phrase.
+- `title:meeting` to match a note title.
+- `path:projects/` to search within matching workspace-relative paths.
+- `-draft` or `-"needs review"` to exclude text in titles or bodies.
+
+Combine these, for example `release path:projects/ title:plan -draft`.
+Filters are case insensitive. Quote values containing spaces, such as
+`path:"Project Notes/"`. Path and title filters also work without body terms.
+Use Up/Down and Enter to open a result, or click a result. Each result shows
+its relative path to distinguish notes with the same title. Results are
+limited to the top 50 matches.
+
 - `Ctrl/Cmd+P`: quick switcher (search or create a note)
 - `Ctrl/Cmd+Shift+P`: command palette
 - `Ctrl/Cmd+Shift+F`: workspace search

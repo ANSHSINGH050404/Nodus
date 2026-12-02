@@ -37,17 +37,29 @@ fn bench_index_10k_notes() {
     let t1 = Instant::now();
     let hits = index.search("knowledge", 50);
     let first_search = t1.elapsed();
-    println!("Search 'knowledge' (limit 50, first, builds index): {:?}, {} results", first_search, hits.len());
+    println!(
+        "Search 'knowledge' (limit 50, first, builds index): {:?}, {} results",
+        first_search,
+        hits.len()
+    );
 
     // Second call reuses the built index
     let t1b = Instant::now();
     let hits_b = index.search("knowledge", 50);
-    println!("Search 'knowledge' (limit 50, cached): {:?}, {} results", t1b.elapsed(), hits_b.len());
+    println!(
+        "Search 'knowledge' (limit 50, cached): {:?}, {} results",
+        t1b.elapsed(),
+        hits_b.len()
+    );
 
     // Search for a rare term
     let t2 = Instant::now();
     let hits2 = index.search("Note05000", 10);
-    println!("Search 'Note05000' (limit 10): {:?}, {} results", t2.elapsed(), hits2.len());
+    println!(
+        "Search 'Note05000' (limit 10): {:?}, {} results",
+        t2.elapsed(),
+        hits2.len()
+    );
 
     // Title-only filtering (quick switcher style)
     let t3 = Instant::now();
@@ -56,7 +68,11 @@ fn bench_index_10k_notes() {
         .iter()
         .filter(|(n, _)| n.title().to_lowercase().contains(filter))
         .count();
-    println!("Title filter '{filter}': {:?}, {} matches", t3.elapsed(), matching);
+    println!(
+        "Title filter '{filter}': {:?}, {} matches",
+        t3.elapsed(),
+        matching
+    );
 
     // Update a note (save path)
     let t4 = Instant::now();
@@ -75,10 +91,7 @@ fn bench_index_50k_notes() {
         .map(|i| {
             let path = format!("notes/Note{i:05}.md");
             let note = NoteId::parse(&path).unwrap();
-            let text = format!(
-                "# Note {i}\n\nContent about topic {i}.\n#tag{}",
-                i % 100
-            );
+            let text = format!("# Note {i}\n\nContent about topic {i}.\n#tag{}", i % 100);
             (note, text)
         })
         .collect();

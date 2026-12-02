@@ -12,6 +12,12 @@ Nodus is a native Rust desktop application built on GPUI. It has two layers:
 
 ## Layout
 
+The UI currently lives under `src/app/`: `mod.rs` is the root view,
+`state.rs` owns UI state, `theme.rs` and `assets.rs` provide design resources,
+and sibling modules implement the editor, sidebar, search, tags, and shared
+components. The diagram below describes the conceptual grouping; the UI
+directories shown there have not yet been extracted.
+
 ```text
 src/
 ├── main.rs            application bootstrap, fonts, keybindings

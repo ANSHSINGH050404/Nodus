@@ -50,8 +50,8 @@ use crate::notes::NoteId;
 use crate::persistence::{AppState as PersistedState, SessionState, reconcile_session};
 use crate::project_views::{ProjectBoard, ProjectView, build_board};
 use crate::search::SearchHit;
-use crate::vault_health::{VaultHealthReport, analyze_vault};
 use crate::update;
+use crate::vault_health::{VaultHealthReport, analyze_vault};
 use crate::workspace::{
     FileKind, Workspace, atomic_write, create_folder, create_note, create_note_with_contents,
     delete_entry, modified_time, move_entry, open_external, read_note, rename_entry,
@@ -109,6 +109,8 @@ pub struct NodusRoot {
     pub search_results: Vec<SearchHit>,
     pub search_request_id: u64,
     pub search_selected: usize,
+    pub search_pending: bool,
+    pub search_scroll: gpui::ScrollHandle,
     pub toasts: Vec<Toast>,
     pub next_toast_id: u64,
     pub autosave_pending: HashSet<NoteId>,
@@ -152,7 +154,7 @@ impl NodusRoot {
                 if let TextFieldEvent::Changed(value) = event {
                     this.sidebar_search_query = value.clone();
                     if let Some(rt) = &mut this.runtime {
-                        this.sidebar_search_results = rt.index.search(&value, 100);
+                        this.sidebar_search_results = rt.index.search(value, 100);
                     } else {
                         this.sidebar_search_results.clear();
                     }
@@ -224,6 +226,8 @@ impl NodusRoot {
             search_results: Vec::new(),
             search_request_id: 0,
             search_selected: 0,
+            search_pending: false,
+            search_scroll: gpui::ScrollHandle::new(),
             toasts: Vec::new(),
             next_toast_id: 1,
             autosave_pending: HashSet::new(),
@@ -1275,6 +1279,8 @@ impl NodusRoot {
     }
 
     pub fn dismiss_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_request_id += 1;
+        self.search_pending = false;
         self.modal = None;
         self.modal_field = None;
         self.modal_subscription = None;
@@ -3287,9 +3293,9 @@ impl NodusRoot {
                 graph.nodes.truncate(500);
                 let visible: HashSet<_> =
                     graph.nodes.iter().map(|node| node.note.clone()).collect();
-                graph
-                    .edges
-                    .retain(|edge| visible.contains(&edge.source) && visible.contains(&edge.target));
+                graph.edges.retain(|edge| {
+                    visible.contains(&edge.source) && visible.contains(&edge.target)
+                });
             }
             let layout = crate::graph::layout(&graph, 620.0, 100);
             self.graph_cache = Some(graph);
@@ -3345,7 +3351,8 @@ impl NodusRoot {
             let is_hovered = hovered.as_ref() == Some(&node.note);
             let is_neighbor = neighbor_set.contains(&node.note);
             let dimmed = hovered.is_some() && !is_hovered && !is_neighbor && !is_active;
-            let radius = (4.0 + (node.degree as f32).sqrt() * 1.6).clamp(4.0, 14.0) * scale.max(0.6);
+            let radius =
+                (4.0 + (node.degree as f32).sqrt() * 1.6).clamp(4.0, 14.0) * scale.max(0.6);
             let color = if is_active || is_hovered || is_neighbor {
                 theme::ACCENT
             } else {
@@ -3453,27 +3460,33 @@ impl NodusRoot {
                             cx.notify();
                         }),
                     ))
-                    .child(secondary_button("graph-local", "Local", self.theme).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.graph_local = true;
-                            this.graph_cache = None;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(secondary_button("graph-global", "Global", self.theme).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.graph_local = false;
-                            this.graph_cache = None;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(secondary_button("graph-reset", "Reset", self.theme).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.graph_pan = (0.0, 0.0);
-                            this.graph_zoom = 1.0;
-                            cx.notify();
-                        }),
-                    ))
+                    .child(
+                        secondary_button("graph-local", "Local", self.theme).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.graph_local = true;
+                                this.graph_cache = None;
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        secondary_button("graph-global", "Global", self.theme).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.graph_local = false;
+                                this.graph_cache = None;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        secondary_button("graph-reset", "Reset", self.theme).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.graph_pan = (0.0, 0.0);
+                                this.graph_zoom = 1.0;
+                                cx.notify();
+                            },
+                        )),
+                    )
                     .child(icon_button("graph-close", "x", false, self.theme).on_click(
                         cx.listener(|this, _, window, cx| {
                             this.toggle_graph(&ToggleGraph, window, cx)
@@ -3497,7 +3510,8 @@ impl NodusRoot {
                 gpui::MouseButton::Left,
                 cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
                     this.graph_dragging = true;
-                    this.graph_drag_last = Some((f32::from(ev.position.x), f32::from(ev.position.y)));
+                    this.graph_drag_last =
+                        Some((f32::from(ev.position.x), f32::from(ev.position.y)));
                     cx.notify();
                 }),
             )
@@ -3508,7 +3522,8 @@ impl NodusRoot {
                         let dy = f32::from(ev.position.y) - ly;
                         this.graph_pan.0 += dx;
                         this.graph_pan.1 += dy;
-                        this.graph_drag_last = Some((f32::from(ev.position.x), f32::from(ev.position.y)));
+                        this.graph_drag_last =
+                            Some((f32::from(ev.position.x), f32::from(ev.position.y)));
                         cx.notify();
                     }
                 }
@@ -4002,7 +4017,7 @@ impl NodusRoot {
                     .into_any_element(),
                 ModalKind::WorkspaceSwitcher => self.render_workspace_switcher(cx),
                 ModalKind::QuickSwitcher => render_quick_switcher(self),
-                ModalKind::SearchPanel => render_search_panel(self),
+                ModalKind::SearchPanel => render_search_panel(self, cx),
                 ModalKind::CommandPalette => self.render_command_palette(cx),
                 ModalKind::ShortcutsHelp => self.render_shortcuts_modal(cx),
                 ModalKind::QuickCapture => self.render_prompt_dialog(
