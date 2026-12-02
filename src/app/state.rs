@@ -284,6 +284,49 @@ pub fn flatten_tree(root: &FileNode, expanded: &HashSet<PathBuf>) -> Vec<TreeRow
     rows
 }
 
+/// Filter the complete tree, revealing matching branches without changing the
+/// user's saved folder expansion. Matching folders include all descendants.
+pub fn filter_tree(root: &FileNode, expanded: &HashSet<PathBuf>, filter: &str) -> Vec<TreeRow> {
+    let filter = filter.trim().to_lowercase();
+    if filter.is_empty() {
+        return flatten_tree(root, expanded);
+    }
+    let mut rows = Vec::new();
+    for child in &root.children {
+        push_filtered_node(child, 0, &filter, false, &mut rows);
+    }
+    rows
+}
+
+fn push_filtered_node(
+    node: &FileNode,
+    depth: usize,
+    filter: &str,
+    ancestor_matches: bool,
+    rows: &mut Vec<TreeRow>,
+) {
+    let matches = ancestor_matches || node.name.to_lowercase().contains(filter);
+    let position = rows.len();
+    rows.push(TreeRow {
+        path: node.path.clone(),
+        name: node.name.clone(),
+        kind: node.kind,
+        depth,
+        expanded: node.is_folder(),
+        note_count: if node.is_folder() {
+            node.note_count()
+        } else {
+            0
+        },
+    });
+    for child in &node.children {
+        push_filtered_node(child, depth + 1, filter, matches, rows);
+    }
+    if !matches && rows.len() == position + 1 {
+        rows.pop();
+    }
+}
+
 fn push_tree_node(
     node: &FileNode,
     depth: usize,
@@ -558,5 +601,93 @@ mod tests {
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[1].name, "A.md");
         assert_eq!(rows[1].depth, 1);
+    }
+
+    fn filter_fixture() -> FileNode {
+        fn node(path: &str, children: Vec<FileNode>) -> FileNode {
+            FileNode {
+                path: PathBuf::from(path),
+                name: Path::new(path)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+                kind: if path.ends_with(".md") {
+                    FileKind::Note
+                } else {
+                    FileKind::Folder
+                },
+                children,
+            }
+        }
+        node(
+            "Root",
+            vec![
+                node(
+                    "Docs",
+                    vec![
+                        node(
+                            "Docs/Projects",
+                            vec![
+                                node("Docs/Projects/Plan.md", vec![]),
+                                node("Docs/Projects/Other.md", vec![]),
+                            ],
+                        ),
+                        node("Docs/Readme.md", vec![]),
+                    ],
+                ),
+                node("Index.md", vec![]),
+            ],
+        )
+    }
+
+    #[test]
+    fn filter_reveals_collapsed_nested_notes_and_preserves_ancestors() {
+        let rows = filter_tree(&filter_fixture(), &HashSet::new(), "pLaN");
+        let visible: Vec<_> = rows
+            .iter()
+            .map(|row| (row.name.as_str(), row.depth, row.expanded))
+            .collect();
+        assert_eq!(
+            visible,
+            vec![
+                ("Docs", 0, true),
+                ("Projects", 1, true),
+                ("Plan.md", 2, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn matching_folder_reveals_its_contents_without_unrelated_siblings() {
+        let rows = filter_tree(&filter_fixture(), &HashSet::new(), "projects");
+        let visible: Vec<_> = rows.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(visible, vec!["Docs", "Projects", "Plan.md", "Other.md"]);
+        let rows = filter_tree(&filter_fixture(), &HashSet::new(), "docs");
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[4].name, "Readme.md");
+    }
+
+    #[test]
+    fn no_matches_returns_no_rows_and_clearing_filter_restores_expansion() {
+        let tree = filter_fixture();
+        let expanded = HashSet::from([PathBuf::from("Docs")]);
+        assert!(filter_tree(&tree, &expanded, "missing").is_empty());
+        assert_eq!(filter_tree(&tree, &expanded, "plan").len(), 3);
+        let rows = filter_tree(&tree, &expanded, "   ");
+        let visible: Vec<_> = rows
+            .iter()
+            .map(|row| (row.name.as_str(), row.expanded))
+            .collect();
+        assert_eq!(
+            visible,
+            vec![
+                ("Docs", true),
+                ("Projects", false),
+                ("Readme.md", false),
+                ("Index.md", false)
+            ]
+        );
+        assert_eq!(expanded, HashSet::from([PathBuf::from("Docs")]));
     }
 }

@@ -9,7 +9,9 @@ use crate::app::{
     actions::{DeleteSelected, NewFolder, NewNote, RefreshWorkspace, RenameSelected},
     assets::icon,
     components::{badge, empty_state, icon_button, secondary_button},
-    state::{ModalKind, SidebarMode, TreeRow, TreeRowInteraction, finish_tree_interaction},
+    state::{
+        ModalKind, SidebarMode, TreeRow, TreeRowInteraction, filter_tree, finish_tree_interaction,
+    },
     theme::{Theme, hsla},
 };
 use crate::workspace::FileKind;
@@ -347,15 +349,20 @@ fn render_tags(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> impl IntoEl
 }
 
 fn render_file_explorer(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> impl IntoElement {
-    let filter = root.file_filter.to_lowercase();
-    let rows: Vec<TreeRow> = if filter.is_empty() {
+    let filtering = !root.file_filter.trim().is_empty();
+    let rows: Vec<TreeRow> = if !filtering {
         root.tree_rows.clone()
     } else {
-        root.tree_rows
-            .iter()
-            .filter(|row| row.name.to_lowercase().contains(&filter))
-            .cloned()
-            .collect()
+        root.runtime
+            .as_ref()
+            .map(|runtime| {
+                filter_tree(
+                    runtime.workspace.tree(),
+                    &root.expanded_folders,
+                    &root.file_filter,
+                )
+            })
+            .unwrap_or_default()
     };
     let selected_path = root.selected_entry.clone();
     let active_note_path = root.active_note().map(|n| n.as_path().to_path_buf());
@@ -443,7 +450,11 @@ fn render_file_explorer(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> im
                 .p(px(16.0))
                 .text_sm()
                 .text_color(root.theme.muted)
-                .child("This workspace is empty. Click + to create your first note.")
+                .child(if filtering {
+                    "No matching files or folders. Try another name or clear the filter."
+                } else {
+                    "This workspace is empty. Click + to create your first note."
+                })
                 .into_any_element()
         } else {
             let theme = root.theme;
