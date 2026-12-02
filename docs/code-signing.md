@@ -1,11 +1,20 @@
 # Code signing policy
 
-Nodus ships Windows installers from
+Nodus ships Windows installers and macOS bundles from
 [GitHub Releases](https://github.com/ANSHSINGH050404/Nodus/releases/latest).
 Release builds are signed when signing credentials are configured. The
-signature binds the installer to the public source tree in this repository.
+signature binds the artifact to the public source tree in this repository.
 
-## Signing providers
+- **Windows:** Authenticode signing through SignPath or a PFX certificate.
+- **macOS:** Developer ID Application signing and Apple notarization. See
+  [macos.md](macos.md) for the certificate, notarization, and verification
+  steps.
+
+Neither workflow publishes private keys or Apple credentials. If credentials
+are not configured, the release is still published, but the platform may warn
+about an unknown publisher.
+
+## Windows signing providers
 
 The release workflow supports two providers, in this order:
 
@@ -19,7 +28,7 @@ The release workflow supports two providers, in this order:
 If neither is configured, the release is still published, but unsigned, and
 Windows SmartScreen may show an unknown-publisher warning.
 
-## Required GitHub configuration
+## Windows signing configuration
 
 Repository secrets:
 
@@ -64,18 +73,18 @@ signs the installer. Each signing request waits for a human approver.
 - The repository keeps this code signing policy and a link to it from the
   project home page.
 
-## Verifying a release
+## Verifying a Windows release
 
 ```powershell
-Get-AuthenticodeSignature .\Nodus-Setup-0.1.1.exe | Format-List
-signtool verify /pa /v .\Nodus-Setup-0.1.1.exe
+Get-AuthenticodeSignature .\Nodus-Setup-0.2.0.exe | Format-List
+signtool verify /pa /v .\Nodus-Setup-0.2.0.exe
 ```
 
 Compare the installer hash with the published `.sha256` file:
 
 ```powershell
-(Get-FileHash .\Nodus-Setup-0.1.1.exe -Algorithm SHA256).Hash
-Get-Content .\Nodus-Setup-0.1.1.exe.sha256
+(Get-FileHash .\Nodus-Setup-0.2.0.exe -Algorithm SHA256).Hash
+Get-Content .\Nodus-Setup-0.2.0.exe.sha256
 ```
 
 Signing establishes a verified publisher and lets SmartScreen reputation build

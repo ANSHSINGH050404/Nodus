@@ -15,6 +15,15 @@ pub const APP_DIR: &str = "Nodus";
 pub const STATE_FILE: &str = "state.json";
 pub const MAX_RECENTS: usize = 10;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorMode {
+    #[default]
+    Source,
+    LivePreview,
+    Reading,
+}
+
 /// Persisted state for one workspace. A missing field in an older state file
 /// falls back to its default instead of failing to load.
 #[derive(Clone, Debug, Serialize, Deserialize)]

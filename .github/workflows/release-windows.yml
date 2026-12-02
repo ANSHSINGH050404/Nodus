@@ -150,14 +150,24 @@ jobs:
           $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  Nodus-Setup-$env:NODUS_VERSION.exe" | Set-Content "$installer.sha256" -Encoding ascii
 
-      - name: Create draft GitHub release
+      - name: Publish draft GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          gh release create $env:GITHUB_REF_NAME `
+          gh release view $env:GITHUB_REF_NAME --json tagName 2>$null | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:GITHUB_REF_NAME `
+              --draft `
+              --title "Nodus $env:NODUS_VERSION" `
+              --generate-notes
+            if ($LASTEXITCODE -ne 0) {
+              gh release view $env:GITHUB_REF_NAME --json tagName 2>$null | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+            }
+          }
+          gh release upload $env:GITHUB_REF_NAME `
             "dist\Nodus-Setup-$env:NODUS_VERSION.exe" `
             "dist\Nodus-Setup-$env:NODUS_VERSION.exe.sha256" `
-            --draft `
-            --title "Nodus $env:NODUS_VERSION" `
-            --generate-notes
+            --clobber
+          if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }

@@ -49,7 +49,7 @@ use crate::graph::Graph;
 use crate::history::SnapshotInfo;
 use crate::index::NoteIndex;
 use crate::notes::NoteId;
-use crate::persistence::{AppState as PersistedState, SessionState, reconcile_session};
+use crate::persistence::{AppState as PersistedState, EditorMode, SessionState, reconcile_session};
 use crate::project_views::{ProjectBoard, ProjectView, build_board};
 use crate::search::SearchHit;
 use crate::update;
@@ -806,7 +806,14 @@ impl NodusRoot {
                     editor: Some(editor),
                     editor_subscription: Some(editor_subscription),
                     disk_mtime: mtime,
+                    editor_mode: if self.live_preview {
+                        EditorMode::LivePreview
+                    } else {
+                        EditorMode::Source
+                    },
                     reading: default_reading,
+                    cursor: 0,
+                    scroll_y: 0.0,
                     conflict: None,
                     pending_scroll_line: None,
                     last_edit_at: None,
