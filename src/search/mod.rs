@@ -101,20 +101,25 @@ impl SearchIndex {
         self.docs.clear();
     }
 
-    /// Find notes containing every whitespace-separated term, ranked by title
-    /// relevance and body frequency.
+    /// Find notes matching all terms and filters, ranked by title relevance and
+    /// body frequency. Quotes group phrases; `-term` excludes title/body matches,
+    /// while `title:term` and `path:term` restrict the matching field.
     pub fn search(&self, query: &str, limit: usize) -> Vec<SearchHit> {
-        let terms = query_terms(query);
-        if terms.is_empty() || limit == 0 {
+        let query = SearchQuery::parse(query);
+        if query.is_empty() || limit == 0 {
             return Vec::new();
         }
+        let terms = &query.terms;
         // First pass: cheaply score every matching doc without building snippets.
         let mut candidates: Vec<(i64, NoteId, String, usize, bool)> = Vec::new();
         for (note, doc) in &self.docs {
+            if !query.matches_filters(note, doc) {
+                continue;
+            }
             let mut score = 0i64;
             let mut body_matches = 0usize;
             let mut matches_all = true;
-            for term in &terms {
+            for term in terms {
                 let title_count = doc.title_lower.matches(term.as_str()).count();
                 let body_count = doc.text_lower.matches(term.as_str()).count();
                 if title_count == 0 && body_count == 0 {
@@ -136,13 +141,20 @@ impl SearchIndex {
             if !matches_all {
                 continue;
             }
-            let title_match = terms
-                .iter()
-                .all(|term| doc.title_lower.contains(term.as_str()));
+            let title_match = (!terms.is_empty() || !query.title_terms.is_empty())
+                && terms
+                    .iter()
+                    .all(|term| doc.title_lower.contains(term.as_str()));
             if title_match {
                 score += 200;
             }
-            candidates.push((score, note.clone(), doc.title.clone(), body_matches, title_match));
+            candidates.push((
+                score,
+                note.clone(),
+                doc.title.clone(),
+                body_matches,
+                title_match,
+            ));
         }
         // Sort and keep only the top `limit` before building snippets.
         candidates.sort_by(|a, b| {
@@ -155,7 +167,7 @@ impl SearchIndex {
         let mut hits = Vec::with_capacity(candidates.len());
         for (score, note, title, body_matches, title_match) in candidates {
             let doc = self.docs.get(&note).unwrap();
-            let (snippet, match_range) = doc.snippet(&terms);
+            let (snippet, match_range) = doc.snippet(terms);
             hits.push(SearchHit {
                 note,
                 title,
@@ -170,14 +182,74 @@ impl SearchIndex {
     }
 }
 
-fn query_terms(query: &str) -> Vec<String> {
-    query
-        .to_lowercase()
-        .split_whitespace()
-        .filter(|term| !term.is_empty())
-        .take(8)
-        .map(str::to_string)
-        .collect()
+#[derive(Default)]
+struct SearchQuery {
+    terms: Vec<String>,
+    excluded_terms: Vec<String>,
+    title_terms: Vec<String>,
+    path_terms: Vec<String>,
+}
+
+impl SearchQuery {
+    fn parse(input: &str) -> Self {
+        let mut query = Self::default();
+        let mut token = String::new();
+        let mut quoted = false;
+        for ch in input.chars() {
+            if ch == '"' {
+                quoted = !quoted;
+            } else if ch.is_whitespace() && !quoted {
+                query.push_token(&token);
+                token.clear();
+            } else {
+                token.push(ch);
+            }
+        }
+        // An unfinished quote keeps the remaining phrase searchable while typing.
+        query.push_token(&token);
+        query
+    }
+
+    fn push_token(&mut self, token: &str) {
+        let token = token.to_lowercase();
+        let (target, value) = if let Some(value) = token.strip_prefix('-') {
+            (&mut self.excluded_terms, value)
+        } else if let Some(value) = token.strip_prefix("title:") {
+            (&mut self.title_terms, value)
+        } else if let Some(value) = token.strip_prefix("path:") {
+            if !value.is_empty() {
+                self.path_terms.push(value.replace('\\', "/"));
+            }
+            return;
+        } else {
+            (&mut self.terms, token.as_str())
+        };
+        if !value.is_empty() {
+            target.push(value.to_string());
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.terms.is_empty()
+            && self.excluded_terms.is_empty()
+            && self.title_terms.is_empty()
+            && self.path_terms.is_empty()
+    }
+
+    fn matches_filters(&self, note: &NoteId, doc: &Document) -> bool {
+        self.excluded_terms.iter().all(|term| {
+            !doc.title_lower.contains(term.as_str()) && !doc.text_lower.contains(term.as_str())
+        }) && self
+            .title_terms
+            .iter()
+            .all(|term| doc.title_lower.contains(term.as_str()))
+            && (self.path_terms.is_empty() || {
+                let path = note.key();
+                self.path_terms
+                    .iter()
+                    .all(|term| path.contains(term.as_str()))
+            })
+    }
 }
 
 fn title_has_word(title: &str, term: &str) -> bool {
@@ -283,6 +355,86 @@ mod tests {
         let hits = index.search("local knowledge", 10);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].note, note("A.md"));
+    }
+
+    #[test]
+    fn quoted_phrases_require_adjacent_words_and_keep_snippet_range() {
+        let index = index(&[
+            ("A.md", "A Local First workspace"),
+            ("B.md", "local knowledge comes first"),
+        ]);
+        let hits = index.search("\"local first\"", 10);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].note, note("A.md"));
+        assert_eq!(&hits[0].snippet[hits[0].match_range.clone()], "Local First");
+        assert_eq!(index.search("\"local first", 10)[0].note, note("A.md"));
+    }
+
+    #[test]
+    fn path_and_title_filters_combine_with_body_terms() {
+        let index = index(&[
+            ("Projects/Team Notes.md", "release ready"),
+            ("Archive/Team Notes.md", "release ready"),
+            ("Projects/Other.md", "release ready"),
+            ("Projects/Draft Team Notes.md", "unrelated"),
+        ]);
+        let hits = index.search("release path:PROJECTS/ title:\"team notes\"", 10);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].note, note("Projects/Team Notes.md"));
+    }
+
+    #[test]
+    fn filter_only_queries_and_windows_paths_work() {
+        let index = index(&[
+            ("Project Notes/Design/Plan.md", "ready"),
+            ("Project Notes/Draft.md", "draft"),
+            ("Archive/Plan.md", "old"),
+        ]);
+        let hits = index.search("path:\"project notes\\design\"", 10);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].note, note("Project Notes/Design/Plan.md"));
+        let hits = index.search("title:draft", 10);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].note, note("Project Notes/Draft.md"));
+    }
+
+    #[test]
+    fn exclusions_match_titles_bodies_and_phrases() {
+        let index = index(&[
+            ("Ready.md", "release approved"),
+            ("Draft.md", "release approved"),
+            ("Review.md", "release draft pending"),
+            ("Waiting.md", "release needs review"),
+        ]);
+        let hits = index.search("release -draft -\"needs review\"", 10);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].note, note("Ready.md"));
+        let hits = index.search("-release", 10);
+        assert!(hits.is_empty());
+        assert_eq!(index.search("-draft", 10).len(), 2);
+    }
+
+    #[test]
+    fn query_terms_are_never_silently_truncated() {
+        let index = index(&[("A.md", "one two three four five six seven eight")]);
+        assert_eq!(
+            index
+                .search("one two three four five six seven eight", 10)
+                .len(),
+            1
+        );
+        assert!(
+            index
+                .search("one two three four five six seven eight missing", 10)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn empty_operators_are_ignored_and_unknown_operators_are_literal() {
+        let index = index(&[("A.md", "status:ready")]);
+        assert!(index.search("title: path: - \"\"", 10).is_empty());
+        assert_eq!(index.search("status:ready", 10)[0].note, note("A.md"));
     }
 
     #[test]
