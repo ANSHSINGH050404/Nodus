@@ -249,6 +249,33 @@ pub struct TreeRow {
     pub note_count: usize,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum TreeRowInteraction {
+    Activate,
+    Move { source: PathBuf, target: PathBuf },
+    None,
+}
+
+pub fn finish_tree_interaction(
+    source: &mut Option<PathBuf>,
+    target: &mut Option<PathBuf>,
+    released: &Path,
+    kind: FileKind,
+) -> TreeRowInteraction {
+    let source = source.take();
+    let target = target.take();
+    match source {
+        Some(source) if source == released => TreeRowInteraction::Activate,
+        Some(source) if kind.is_folder() && target.as_deref() == Some(released) => {
+            TreeRowInteraction::Move {
+                source,
+                target: released.to_path_buf(),
+            }
+        }
+        _ => TreeRowInteraction::None,
+    }
+}
+
 pub fn flatten_tree(root: &FileNode, expanded: &HashSet<PathBuf>) -> Vec<TreeRow> {
     let mut rows = Vec::new();
     for child in &root.children {
@@ -376,6 +403,82 @@ pub enum ModalKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_click_activates_before_clearing_pointer_state() {
+        let mut source = Some(PathBuf::from("Projects"));
+        let mut target = None;
+        assert_eq!(
+            finish_tree_interaction(
+                &mut source,
+                &mut target,
+                Path::new("Projects"),
+                FileKind::Folder
+            ),
+            TreeRowInteraction::Activate
+        );
+        assert_eq!(source, None);
+        assert_eq!(target, None);
+    }
+
+    #[test]
+    fn note_click_activates_and_move_preserves_the_original_source() {
+        let mut source = Some(PathBuf::from("Plan.md"));
+        let mut target = Some(PathBuf::from("Archive"));
+        assert_eq!(
+            finish_tree_interaction(
+                &mut source,
+                &mut target,
+                Path::new("Plan.md"),
+                FileKind::Note
+            ),
+            TreeRowInteraction::Activate
+        );
+        source = Some(PathBuf::from("Plan.md"));
+        target = Some(PathBuf::from("Archive"));
+        assert_eq!(
+            finish_tree_interaction(
+                &mut source,
+                &mut target,
+                Path::new("Archive"),
+                FileKind::Folder
+            ),
+            TreeRowInteraction::Move {
+                source: PathBuf::from("Plan.md"),
+                target: PathBuf::from("Archive")
+            }
+        );
+        assert_eq!(source, None);
+        assert_eq!(target, None);
+    }
+
+    #[test]
+    fn release_without_press_or_over_a_file_does_not_activate_or_move() {
+        let mut source = None;
+        let mut target = Some(PathBuf::from("Projects"));
+        assert_eq!(
+            finish_tree_interaction(
+                &mut source,
+                &mut target,
+                Path::new("Projects"),
+                FileKind::Folder
+            ),
+            TreeRowInteraction::None
+        );
+        source = Some(PathBuf::from("Plan.md"));
+        target = Some(PathBuf::from("Other.md"));
+        assert_eq!(
+            finish_tree_interaction(
+                &mut source,
+                &mut target,
+                Path::new("Other.md"),
+                FileKind::Note
+            ),
+            TreeRowInteraction::None
+        );
+        assert_eq!(source, None);
+        assert_eq!(target, None);
+    }
 
     fn note(path: &str) -> NoteId {
         NoteId::parse(path).unwrap()

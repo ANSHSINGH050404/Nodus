@@ -9,7 +9,7 @@ use crate::app::{
     actions::{DeleteSelected, NewFolder, NewNote, RefreshWorkspace, RenameSelected},
     assets::icon,
     components::{badge, empty_state, icon_button, secondary_button},
-    state::{ModalKind, SidebarMode, TreeRow},
+    state::{ModalKind, SidebarMode, TreeRow, TreeRowInteraction, finish_tree_interaction},
     theme::{Theme, hsla},
 };
 use crate::workspace::FileKind;
@@ -570,20 +570,23 @@ fn render_tree_row(
         })
         .on_mouse_up(MouseButton::Left, move |_ev, window, cx| {
             root_entity_up.update(cx, |this, cx| {
-                let should_move = this.drag_source.is_some()
-                    && this.drag_source.as_ref() != Some(&row_path_up)
-                    && this.drag_target.as_ref() == Some(&row_path_up);
-                this.drag_source = None;
-                this.drag_target = None;
+                let interaction = finish_tree_interaction(
+                    &mut this.drag_source,
+                    &mut this.drag_target,
+                    &row_path_up,
+                    kind,
+                );
                 cx.notify();
-                if should_move {
-                    this.pending_drag_source = Some(row_path_up.clone());
-                    this.pending_drag_target = Some(row_path_up.clone());
-                    this.modal = Some(ModalKind::ConfirmDragMove);
-                    cx.notify();
-                } else if this.drag_source.as_ref() == Some(&row_path_up) {
-                    // Plain click (press + release on same row) — open the item.
-                    this.on_tree_row_clicked(&row_path_up, kind, window, cx);
+                match interaction {
+                    TreeRowInteraction::Move { source, target } => {
+                        this.pending_drag_source = Some(source);
+                        this.pending_drag_target = Some(target);
+                        this.modal = Some(ModalKind::ConfirmDragMove);
+                    }
+                    TreeRowInteraction::Activate => {
+                        this.on_tree_row_clicked(&row_path_up, kind, window, cx);
+                    }
+                    TreeRowInteraction::None => {}
                 }
             });
         })
