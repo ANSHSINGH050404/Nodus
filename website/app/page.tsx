@@ -20,6 +20,8 @@ import {
   CHECKSUM_URL,
   GITHUB_URL,
   INSTALLER_URL,
+  INSTALLER_FILENAME,
+  PLATFORM_DOWNLOADS,
   RELEASE_NOTES_URL,
   RELEASE_VERSION,
 } from './release'
@@ -64,7 +66,7 @@ export default function Home() {
               V{RELEASE_VERSION} — AVAILABLE NOW
             </span>
             <span className="eyebrow-rule" aria-hidden="true" />
-            <span>WINDOWS 10 / 11</span>
+            <span>WINDOWS 10 / 11 · X64</span>
           </div>
 
           <h1 id="hero-title">
@@ -91,7 +93,7 @@ export default function Home() {
           </div>
 
           <div className="hero-under">
-            <span className="hero-meta">FREE · NO ACCOUNT · 4.9 MB</span>
+            <span className="hero-meta">FREE · NO ACCOUNT · WINDOWS X64</span>
             <SoundInvite />
           </div>
         </div>
@@ -475,7 +477,7 @@ export default function Home() {
           </a>
           <div className="closing-meta">
             <span>
-              V{RELEASE_VERSION} · FREE · WINDOWS 10/11 · NO ACCOUNT
+              V{RELEASE_VERSION} · FREE · WINDOWS 10/11 X64 · NO ACCOUNT
             </span>
             <span>
               <a href={CHECKSUM_URL}>Verify checksum</a>
@@ -484,6 +486,35 @@ export default function Home() {
                 Release notes <ArrowUpRight size={11} aria-hidden="true" />
               </a>
             </span>
+          </div>
+          <div className="install-guide" aria-labelledby="install-title">
+            <h3 id="install-title">From download to your first note</h3>
+            <ol>
+              <li>Save <code>{INSTALLER_FILENAME}</code> to your computer.</li>
+              <li>Open it from Downloads and follow the setup steps.</li>
+              <li>Launch Nodus and choose Open Workspace to select your notes folder.</li>
+            </ol>
+            <p className="install-note">
+              The Windows installer is unsigned. Windows may show an unknown
+              publisher warning. Check the checksum before opening the file.
+            </p>
+            <div className="platform-downloads">
+              {PLATFORM_DOWNLOADS.map((download) => (
+                <div key={download.platform}>
+                  <h4>{download.platform}</h4>
+                  <p>{download.architecture}</p>
+                  <div className="platform-links">
+                    <a href={download.url}>Download {download.platform}</a>
+                    <a href={download.checksumUrl}>SHA-256</a>
+                  </div>
+                  <p>{download.instructions}</p>
+                </div>
+              ))}
+            </div>
+            <a href={`${RELEASE_NOTES_URL}#assets`}>
+              All release files and installation notes
+              <ArrowUpRight size={12} aria-hidden="true" />
+            </a>
           </div>
           <div className="closing-signoff" aria-hidden="true">
             <span>MARKDOWN IN</span>
