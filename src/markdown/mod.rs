@@ -2,6 +2,7 @@
 //! reading-mode document model.
 
 pub mod highlight;
+pub mod reading;
 pub mod wikilink;
 
 pub use highlight::{HighlightedLine, Role, Span, Style, highlight_document, highlight_line};
