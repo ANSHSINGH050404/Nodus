@@ -1,6 +1,8 @@
 //! Parsed, framework-independent reading view. HTML remains literal text.
 
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
+use std::ops::Range;
+
+use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadingDocument {
@@ -34,8 +36,30 @@ pub enum Block {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListItem {
-    pub checked: Option<bool>,
+    pub task: Option<TaskMarker>,
     pub blocks: Vec<Block>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskMarker {
+    pub range: Range<usize>,
+    pub checked: bool,
+}
+
+/// Return a one-character edit only when the source still has the expected task.
+pub fn task_toggle_edit(source: &str, marker: &TaskMarker) -> Option<(Range<usize>, &'static str)> {
+    let text = source.get(marker.range.clone())?;
+    let checked = match text {
+        "[ ]" => false,
+        "[x]" | "[X]" => true,
+        _ => return None,
+    };
+    (checked == marker.checked).then(|| {
+        (
+            marker.range.start + 1..marker.range.start + 2,
+            if checked { " " } else { "x" },
+        )
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +75,7 @@ pub struct InlineStyle {
     pub code: bool,
     pub strike: bool,
     pub link: Option<String>,
+    pub wiki_link: Option<String>,
     pub image: Option<String>,
 }
 
@@ -60,13 +85,17 @@ pub fn parse(markdown: &str) -> ReadingDocument {
         .nth(499)
         .map(|(byte, _)| byte + 1);
     let truncated = cutoff.is_some_and(|byte| byte < markdown.len());
-    let source = &markdown[..cutoff.unwrap_or(markdown.len())];
-    let source = without_frontmatter(source);
-    let options =
-        Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH;
+    let limited = &markdown[..cutoff.unwrap_or(markdown.len())];
+    let source = without_frontmatter(limited.strip_prefix('\u{feff}').unwrap_or(limited));
+    let source_offset = limited.len() - source.len();
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_WIKILINKS;
     let nodes = collect_nodes(
         &mut Parser::new_ext(source, options).into_offset_iter(),
         source,
+        source_offset,
     );
     ReadingDocument {
         blocks: blocks(&nodes),
@@ -93,17 +122,36 @@ enum Node<'a> {
     Container(Tag<'a>, Vec<Node<'a>>),
     Leaf(Event<'a>),
     Embed { path: String, caption: String },
+    Task(TaskMarker),
 }
 
 fn collect_nodes<'a>(
     events: &mut impl Iterator<Item = (Event<'a>, std::ops::Range<usize>)>,
-    source: &str,
+    source: &'a str,
+    source_offset: usize,
 ) -> Vec<Node<'a>> {
     let mut nodes = Vec::new();
     while let Some((event, range)) = events.next() {
         match event {
             Event::Start(tag) => {
-                let children = collect_nodes(events, source);
+                let children = collect_nodes(events, source, source_offset);
+                // Escaping the bang makes an Obsidian embed wholly literal;
+                // CommonMark otherwise parses its remaining brackets as a link.
+                if matches!(
+                    &tag,
+                    Tag::Link {
+                        link_type: LinkType::WikiLink { .. },
+                        ..
+                    }
+                ) && source[..range.start]
+                    .strip_suffix('!')
+                    .is_some_and(|prefix| {
+                        prefix.chars().rev().take_while(|ch| *ch == '\\').count() % 2 == 1
+                    })
+                {
+                    nodes.push(Node::Leaf(Event::Text(source[range].into())));
+                    continue;
+                }
                 if tag == Tag::Paragraph {
                     if let Some((path, caption)) = obsidian_embed(&source[range]) {
                         nodes.push(Node::Embed {
@@ -116,6 +164,15 @@ fn collect_nodes<'a>(
                 nodes.push(Node::Container(tag, children));
             }
             Event::End(_) => break,
+            Event::TaskListMarker(checked) => {
+                let marker = &source[range.clone()];
+                let leading = marker.len() - marker.trim_start_matches([' ', '\t']).len();
+                let start = range.start + leading + source_offset;
+                nodes.push(Node::Task(TaskMarker {
+                    range: start..start + 3,
+                    checked,
+                }));
+            }
             event => nodes.push(Node::Leaf(event)),
         }
     }
@@ -150,7 +207,7 @@ fn blocks(nodes: &[Node<'_>]) -> Vec<Block> {
                     .iter()
                     .filter_map(|node| match node {
                         Node::Container(Tag::Item, children) => Some(ListItem {
-                            checked: task_marker(children),
+                            task: task_marker(children),
                             blocks: blocks(children),
                         }),
                         _ => None,
@@ -188,9 +245,9 @@ fn blocks(nodes: &[Node<'_>]) -> Vec<Block> {
     out
 }
 
-fn task_marker(nodes: &[Node<'_>]) -> Option<bool> {
+fn task_marker(nodes: &[Node<'_>]) -> Option<TaskMarker> {
     nodes.iter().find_map(|node| match node {
-        Node::Leaf(Event::TaskListMarker(checked)) => Some(*checked),
+        Node::Task(marker) => Some(marker.clone()),
         Node::Container(Tag::Paragraph, children) => task_marker(children),
         _ => None,
     })
@@ -240,6 +297,13 @@ fn append_inline(node: &Node<'_>, style: &InlineStyle, out: &mut Vec<Inline>) {
                 Tag::Strong => style.bold = true,
                 Tag::Emphasis => style.italic = true,
                 Tag::Strikethrough => style.strike = true,
+                Tag::Link {
+                    dest_url,
+                    link_type: LinkType::WikiLink { .. },
+                    ..
+                } => {
+                    style.wiki_link = Some(dest_url.to_string());
+                }
                 Tag::Link { dest_url, .. } => style.link = Some(dest_url.to_string()),
                 Tag::Image { dest_url, .. } => {
                     style.image = Some(dest_url.to_string());
@@ -325,7 +389,7 @@ mod tests {
         };
         assert_eq!(*start, Some(3));
         assert_eq!(items.len(), 2);
-        assert_eq!(items[0].checked, None);
+        assert_eq!(items[0].task, None);
         assert_eq!(
             items[0].blocks,
             vec![Block::Paragraph(vec![Inline {
@@ -337,8 +401,8 @@ mod tests {
             panic!("task list")
         };
         assert_eq!(*start, None);
-        assert_eq!(items[0].checked, Some(true));
-        assert_eq!(items[1].checked, Some(false));
+        assert_eq!(items[0].task.as_ref().map(|task| task.checked), Some(true));
+        assert_eq!(items[1].task.as_ref().map(|task| task.checked), Some(false));
         assert!(matches!(&items[0].blocks[1], Block::List { items, .. } if items.len() == 1));
         assert!(matches!(&doc.blocks[2], Block::Quote(blocks) if blocks.len() == 2));
         assert_eq!(doc.blocks[3], Block::Rule);
@@ -386,7 +450,7 @@ mod tests {
     }
 
     #[test]
-    fn images_keep_alt_text_and_destinations_while_wikilinks_stay_literal() {
+    fn images_keep_alt_text_and_destinations_separate_from_wikilinks() {
         let doc = parse(
             "![A **cat**](images/cat.png)\n\n![[images/dog.png|Good dog]]\n\n[[Ordinary Note]]",
         );
@@ -403,8 +467,8 @@ mod tests {
         let Block::Paragraph(spans) = &doc.blocks[2] else {
             panic!("wikilink")
         };
-        assert_eq!(text(spans), "[[Ordinary Note]]");
-        assert_eq!(spans[0].style, InlineStyle::default());
+        assert_eq!(text(spans), "Ordinary Note");
+        assert_eq!(spans[0].style.wiki_link.as_deref(), Some("Ordinary Note"));
         let escaped = parse("\\![[images/cat.png]]");
         let Block::Paragraph(spans) = &escaped.blocks[0] else {
             panic!("escaped embed")
@@ -455,5 +519,163 @@ mod tests {
         );
         assert!(!parse(&"line\n".repeat(500)).truncated);
         assert!(!parse("").truncated);
+    }
+
+    fn tasks(blocks: &[Block]) -> Vec<TaskMarker> {
+        let mut found = Vec::new();
+        for block in blocks {
+            match block {
+                Block::List { items, .. } => {
+                    for item in items {
+                        found.extend(item.task.clone());
+                        found.extend(tasks(&item.blocks));
+                    }
+                }
+                Block::Quote(children) => found.extend(tasks(children)),
+                _ => {}
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn wikilinks_keep_alias_heading_and_surrounding_styles() {
+        let doc =
+            parse("**[[Target#Heading|Alias]]** and *[[Second]]* [Web](https://example.test)");
+        let Block::Paragraph(spans) = &doc.blocks[0] else {
+            panic!("paragraph")
+        };
+        assert_eq!(text(spans), "Alias and Second Web");
+        assert_eq!(spans[0].style.wiki_link.as_deref(), Some("Target#Heading"));
+        assert!(spans[0].style.bold);
+        assert_eq!(spans[0].style.link, None);
+        let second = spans.iter().find(|span| span.text == "Second").unwrap();
+        assert!(second.style.italic);
+        assert_eq!(second.style.wiki_link.as_deref(), Some("Second"));
+        let web = spans.iter().find(|span| span.text == "Web").unwrap();
+        assert_eq!(web.style.wiki_link, None);
+        assert_eq!(web.style.link.as_deref(), Some("https://example.test"));
+        let heading = parse("[[#Heading]] [[Note#Heading|Label]]");
+        let Block::Paragraph(spans) = &heading.blocks[0] else {
+            panic!("heading links")
+        };
+        assert_eq!(spans[0].style.wiki_link.as_deref(), Some("#Heading"));
+        assert_eq!(
+            spans.last().unwrap().style.wiki_link.as_deref(),
+            Some("Note#Heading")
+        );
+        assert_eq!(spans.last().unwrap().text, "Label");
+    }
+
+    #[test]
+    fn code_escaped_wikilinks_and_html_are_not_actionable() {
+        let doc = parse(
+            "`[[Code]]` \\[[Escaped]]\n\n```\n[[Fence]]\n```\n\n<div>\n[[Html]]\n</div>\n\n![[image.png]]",
+        );
+        let Block::Paragraph(spans) = &doc.blocks[0] else {
+            panic!("paragraph")
+        };
+        assert_eq!(text(spans), "[[Code]] [[Escaped]]");
+        assert!(spans.iter().all(|span| span.style.wiki_link.is_none()));
+        assert!(matches!(&doc.blocks[1], Block::Code { text, .. } if text == "[[Fence]]\n"));
+        assert!(matches!(&doc.blocks[2], Block::Html(text) if text.contains("[[Html]]")));
+        let Block::Paragraph(spans) = &doc.blocks[3] else {
+            panic!("image")
+        };
+        assert_eq!(spans[0].style.image.as_deref(), Some("image.png"));
+        assert_eq!(spans[0].style.wiki_link, None);
+    }
+
+    #[test]
+    fn task_ranges_preserve_bom_frontmatter_unicode_crlf_and_identical_nested_tasks() {
+        let source =
+            "\u{feff}---\r\ntitle: 🦀\r\n---\r\n- [ ] 同じ\r\n  - [X] 同じ\r\n- [x] 同じ\r\n";
+        let markers = tasks(&parse(source).blocks);
+        assert_eq!(markers.len(), 3);
+        assert_eq!(
+            markers
+                .iter()
+                .map(|marker| &source[marker.range.clone()])
+                .collect::<Vec<_>>(),
+            vec!["[ ]", "[X]", "[x]"]
+        );
+        let expected: Vec<_> = source
+            .match_indices('[')
+            .map(|(byte, _)| byte..byte + 3)
+            .collect();
+        assert_eq!(
+            markers
+                .iter()
+                .map(|marker| marker.range.clone())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        for marker in markers {
+            let (range, replacement) = task_toggle_edit(source, &marker).unwrap();
+            assert_eq!(range, marker.range.start + 1..marker.range.start + 2);
+            assert_eq!(replacement, if marker.checked { " " } else { "x" });
+        }
+    }
+
+    #[test]
+    fn tasks_ignore_false_positives_and_reject_stale_or_invalid_markers() {
+        let source =
+            "[ ] plain\n\n- \\[ ] escaped\n- `[ ]` code\n- [ ] real\n\n```\n- [ ] fenced\n```";
+        let markers = tasks(&parse(source).blocks);
+        assert_eq!(markers.len(), 1);
+        assert_eq!(&source[markers[0].range.clone()], "[ ]");
+        let mut changed = source.to_string();
+        changed.replace_range(markers[0].range.clone(), "[x]");
+        assert_eq!(task_toggle_edit(&changed, &markers[0]), None);
+        assert_eq!(
+            task_toggle_edit(
+                source,
+                &TaskMarker {
+                    range: usize::MAX..usize::MAX,
+                    checked: false
+                }
+            ),
+            None
+        );
+        assert_eq!(
+            task_toggle_edit(
+                "🦀",
+                &TaskMarker {
+                    range: 1..3,
+                    checked: false
+                }
+            ),
+            None
+        );
+        assert_eq!(
+            task_toggle_edit(
+                "[a]",
+                &TaskMarker {
+                    range: 0..3,
+                    checked: false
+                }
+            ),
+            None
+        );
+        let spaced = "-   [ ] extra spaces\n";
+        let marker = tasks(&parse(spaced).blocks).remove(0);
+        assert_eq!(&spaced[marker.range.clone()], "[ ]");
+        assert_eq!(task_toggle_edit(spaced, &marker), Some((5..6, "x")));
+    }
+
+    #[test]
+    fn task_edit_uses_source_buffer_undo_and_redo_without_changing_other_content() {
+        use crate::notes::{EditKind, NoteBuffer};
+        let source = "---\r\ntitle: 🦀\r\n---\r\n- [ ] Same\r\n  - [ ] Same\r\n";
+        let marker = tasks(&parse(source).blocks)[1].clone();
+        let (range, replacement) = task_toggle_edit(source, &marker).unwrap();
+        let mut buffer = NoteBuffer::new(source);
+        buffer.replace_range(range, replacement, EditKind::Replace);
+        let expected = "---\r\ntitle: 🦀\r\n---\r\n- [ ] Same\r\n  - [x] Same\r\n";
+        assert_eq!(buffer.text(), expected);
+        assert!(buffer.undo());
+        assert_eq!(buffer.text(), source);
+        assert!(buffer.redo());
+        assert_eq!(buffer.text(), expected);
     }
 }

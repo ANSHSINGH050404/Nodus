@@ -412,6 +412,11 @@ pub enum ModalKind {
     WorkspaceSwitcher,
     QuickSwitcher,
     SearchPanel,
+    WikiLinkPicker {
+        target: String,
+        candidates: Vec<NoteId>,
+        heading: Option<String>,
+    },
     CommandPalette,
     ShortcutsHelp,
     QuickCapture,

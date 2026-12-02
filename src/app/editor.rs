@@ -95,6 +95,30 @@ impl NoteEditor {
             .clone()
     }
 
+    pub fn revision(&self) -> u64 {
+        self.buffer.revision()
+    }
+
+    pub fn toggle_task(
+        &mut self,
+        marker: &crate::markdown::reading::TaskMarker,
+        expected_revision: u64,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.buffer.revision() != expected_revision {
+            return false;
+        }
+        let Some((range, replacement)) =
+            crate::markdown::reading::task_toggle_edit(self.buffer.text(), marker)
+        else {
+            return false;
+        };
+        self.buffer
+            .replace_range(range, replacement, EditKind::Format);
+        self.note_edited(cx);
+        true
+    }
+
     /// Replace the document text (e.g. after an external reload).
     pub fn reload(&mut self, text: impl Into<String>) {
         self.reading_document.take();
@@ -329,13 +353,13 @@ impl NoteEditor {
 
     // --- Editing actions ---
 
-    fn undo(&mut self, _: &EditorUndo, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn undo(&mut self, _: &EditorUndo, _window: &mut Window, cx: &mut Context<Self>) {
         if self.buffer.undo() {
             self.note_edited(cx);
         }
     }
 
-    fn redo(&mut self, _: &EditorRedo, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn redo(&mut self, _: &EditorRedo, _window: &mut Window, cx: &mut Context<Self>) {
         if self.buffer.redo() {
             self.note_edited(cx);
         }

@@ -5,7 +5,12 @@ use gpui::{
     prelude::*, px,
 };
 
-use crate::app::{NodusRoot, state::ToastKind, theme::Theme};
+use crate::app::{
+    NodusRoot,
+    assets::icon,
+    state::{ModalKind, ToastKind},
+    theme::Theme,
+};
 use crate::markdown::reading::{Block, Inline, ReadingDocument};
 use crate::notes::NoteId;
 
@@ -14,25 +19,35 @@ pub fn render(
     document: &ReadingDocument,
     root: &Path,
     theme: Theme,
+    revision: u64,
+    scroll: &gpui::ScrollHandle,
     cx: &mut Context<NodusRoot>,
 ) -> AnyElement {
     let mut renderer = ReadingRenderer {
         note,
         root,
         theme,
+        revision,
         next_id: 0,
         root_entity: cx.entity(),
     };
     let blocks: Vec<_> = document
         .blocks
         .iter()
-        .map(|block| renderer.block(block))
+        .map(|block| {
+            div()
+                .w_full()
+                .flex_shrink_0()
+                .max_w(px(780.0))
+                .child(renderer.block(block))
+                .into_any_element()
+        })
         .collect();
     div().id("markdown-preview-scroll").flex_1().min_h_0().overflow_y_scroll()
-        .flex().flex_col().items_center().p(px(28.0))
-        .child(div().w_full().max_w(px(780.0)).flex().flex_col().gap(px(10.0)).children(blocks)
-            .when(document.truncated, |el| el.child(div().text_xs().text_color(theme.muted)
-                .child("Preview is limited to the first 500 source lines. Open Source mode to read the rest."))))
+        .track_scroll(scroll).flex().flex_col().items_center().gap(px(10.0)).p(px(28.0))
+        .children(blocks)
+        .when(document.truncated, |el| el.child(div().text_xs().text_color(theme.muted)
+                .child("Preview is limited to the first 500 source lines. Open Source mode to read the rest.")))
         .into_any_element()
 }
 
@@ -40,6 +55,7 @@ struct ReadingRenderer<'a> {
     note: &'a NoteId,
     root: &'a Path,
     theme: Theme,
+    revision: u64,
     next_id: usize,
     root_entity: gpui::Entity<NodusRoot>,
 }
@@ -124,7 +140,7 @@ impl ReadingRenderer<'_> {
                     .iter()
                     .enumerate()
                     .map(|(index, item)| {
-                        let marker = match item.checked {
+                        let marker = match item.task.as_ref().map(|task| task.checked) {
                             Some(true) => "☑".to_string(),
                             Some(false) => "☐".to_string(),
                             None => start
@@ -133,11 +149,46 @@ impl ReadingRenderer<'_> {
                         };
                         let blocks: Vec<_> =
                             item.blocks.iter().map(|block| self.block(block)).collect();
+                        let marker = if let Some(task) = &item.task {
+                            let task = task.clone();
+                            let checked = task.checked;
+                            let root_entity = self.root_entity.clone();
+                            let note = self.note.clone();
+                            let revision = self.revision;
+                            let id = self.id();
+                            div()
+                                .id(("reading-task", id))
+                                .w(px(20.0))
+                                .h(px(20.0))
+                                .mt(px(3.0))
+                                .border_1()
+                                .border_color(if checked { t.accent } else { t.muted })
+                                .rounded(px(3.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(t.surface_hover))
+                                .when(checked, |el| el.child(icon("check", 14.0, t.accent)))
+                                .on_click(move |_, window, cx| {
+                                    root_entity.update(cx, |this, cx| {
+                                        window.focus(&this.focus_handle);
+                                        this.toggle_reading_task(&note, &task, revision, cx)
+                                    })
+                                })
+                                .into_any_element()
+                        } else {
+                            div()
+                                .min_w(px(26.0))
+                                .text_color(t.muted)
+                                .child(marker)
+                                .into_any_element()
+                        };
                         div()
                             .flex()
                             .items_start()
                             .gap(px(8.0))
-                            .child(div().min_w(px(26.0)).text_color(t.muted).child(marker))
+                            .child(marker)
                             .child(
                                 div()
                                     .flex_1()
@@ -298,25 +349,36 @@ impl ReadingRenderer<'_> {
             if style.italic {
                 text_font = text_font.italic();
             }
-            let color = if style.link.is_some() { t.link } else { t.fg };
+            let color = if style.wiki_link.is_some() {
+                t.wikilink
+            } else if style.link.is_some() {
+                t.link
+            } else {
+                t.fg
+            };
             runs.push(TextRun {
                 len: span.text.len(),
                 font: text_font,
                 color,
                 background_color: style.code.then_some(t.code_bg),
-                underline: style.link.as_ref().map(|_| UnderlineStyle {
-                    thickness: px(1.0),
-                    color: Some(color),
-                    wavy: false,
-                }),
+                underline: (style.link.is_some() || style.wiki_link.is_some()).then_some(
+                    UnderlineStyle {
+                        thickness: px(1.0),
+                        color: Some(color),
+                        wavy: false,
+                    },
+                ),
                 strikethrough: style.strike.then_some(gpui::StrikethroughStyle {
                     thickness: px(1.0),
                     color: Some(color),
                 }),
             });
-            if let Some(target) = &style.link {
+            if let Some(target) = &style.wiki_link {
                 ranges.push(start..text.len());
-                targets.push(target.clone());
+                targets.push((true, target.clone()));
+            } else if let Some(target) = &style.link {
+                ranges.push(start..text.len());
+                targets.push((false, target.clone()));
             }
         }
         let note = self.note.clone();
@@ -327,9 +389,13 @@ impl ReadingRenderer<'_> {
             .child(InteractiveText::new(("reading-text", id), styled).on_click(
                 ranges,
                 move |index, window, cx| {
-                    if let Some(target) = targets.get(index) {
+                    if let Some((wiki, target)) = targets.get(index) {
                         root_entity.update(cx, |this, cx| {
-                            this.open_reading_link(&note, target, window, cx)
+                            if *wiki {
+                                this.open_reading_wikilink(&note, target, window, cx)
+                            } else {
+                                this.open_reading_link(&note, target, window, cx)
+                            }
                         });
                     }
                 },
@@ -347,20 +413,7 @@ fn local_path(parent: &Path, target: &str) -> Option<PathBuf> {
     if target.is_empty() || target.contains(':') || target.starts_with(['/', '\\']) {
         return None;
     }
-    let mut bytes = Vec::new();
-    let raw = target.as_bytes();
-    let mut index = 0;
-    while index < raw.len() {
-        if raw[index] == b'%' {
-            let hex = std::str::from_utf8(raw.get(index + 1..index + 3)?).ok()?;
-            bytes.push(u8::from_str_radix(hex, 16).ok()?);
-            index += 3;
-        } else {
-            bytes.push(raw[index]);
-            index += 1;
-        }
-    }
-    let decoded = String::from_utf8(bytes).ok()?.replace('\\', "/");
+    let decoded = decode_destination(target)?.replace('\\', "/");
     if decoded.contains([':', '\0']) || decoded.starts_with('/') {
         return None;
     }
@@ -379,7 +432,275 @@ fn local_path(parent: &Path, target: &str) -> Option<PathBuf> {
     Some(relative)
 }
 
+fn decode_destination(target: &str) -> Option<String> {
+    let mut bytes = Vec::new();
+    let raw = target.as_bytes();
+    let mut index = 0;
+    while index < raw.len() {
+        if raw[index] == b'%' {
+            let hex = std::str::from_utf8(raw.get(index + 1..index + 3)?).ok()?;
+            bytes.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            bytes.push(raw[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+
 impl NodusRoot {
+    pub(super) fn wiki_link_picker_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ModalKind::WikiLinkPicker {
+            candidates,
+            heading,
+            ..
+        }) = self.modal.as_ref()
+        else {
+            return;
+        };
+        if candidates.is_empty() {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "down" => {
+                self.wiki_link_selected = (self.wiki_link_selected + 1).min(candidates.len() - 1)
+            }
+            "up" => self.wiki_link_selected = self.wiki_link_selected.saturating_sub(1),
+            "enter" => {
+                let note = candidates[self.wiki_link_selected.min(candidates.len() - 1)].clone();
+                let heading = heading.clone();
+                self.dismiss_modal(window, cx);
+                self.finish_reading_navigation(note, heading.as_deref(), window, cx);
+            }
+            _ => return,
+        }
+        self.wiki_link_scroll
+            .scroll_to_item(self.wiki_link_selected);
+        cx.stop_propagation();
+        cx.notify();
+    }
+    pub(super) fn undo_reading(
+        &mut self,
+        action: &super::actions::EditorUndo,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.modal.is_none()
+            && self.focus_handle.is_focused(window)
+            && let Some(tab) = self.active_tab_item().and_then(|tab| tab.note())
+            && tab.reading
+            && let Some(editor) = tab.editor.clone()
+        {
+            editor.update(cx, |editor, cx| editor.undo(action, window, cx));
+        }
+    }
+
+    pub(super) fn redo_reading(
+        &mut self,
+        action: &super::actions::EditorRedo,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.modal.is_none()
+            && self.focus_handle.is_focused(window)
+            && let Some(tab) = self.active_tab_item().and_then(|tab| tab.note())
+            && tab.reading
+            && let Some(editor) = tab.editor.clone()
+        {
+            editor.update(cx, |editor, cx| editor.redo(action, window, cx));
+        }
+    }
+    fn toggle_reading_task(
+        &mut self,
+        note: &NoteId,
+        task: &crate::markdown::reading::TaskMarker,
+        revision: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self
+            .open_tabs
+            .iter()
+            .filter_map(|tab| tab.note())
+            .find(|tab| &tab.note == note)
+        else {
+            return;
+        };
+        if tab.conflict.is_some() {
+            self.push_toast(
+                ToastKind::Error,
+                "Resolve this note's file conflict before changing tasks",
+                cx,
+            );
+            return;
+        }
+        let Some(editor) = tab.editor.clone() else {
+            return;
+        };
+        if !editor.update(cx, |editor, cx| editor.toggle_task(task, revision, cx)) {
+            self.push_toast(
+                ToastKind::Info,
+                "The note changed. Try the task again in the refreshed view.",
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    fn open_reading_wikilink(
+        &mut self,
+        source: &NoteId,
+        target: &str,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (target, heading) = target
+            .split_once('#')
+            .map_or((target, None), |(target, heading)| (target, Some(heading)));
+        let resolution = if target.trim().is_empty() {
+            crate::backlinks::LinkResolution::Note(source.clone())
+        } else {
+            let Some(runtime) = &self.runtime else {
+                return;
+            };
+            runtime.index.resolve(target)
+        };
+        match resolution {
+            crate::backlinks::LinkResolution::Note(note) => {
+                self.finish_reading_navigation(note, heading, window, cx)
+            }
+            crate::backlinks::LinkResolution::Missing => {
+                self.push_toast(ToastKind::Error, format!("Note not found: {target}"), cx)
+            }
+            crate::backlinks::LinkResolution::Ambiguous(candidates) => {
+                self.wiki_link_selected = 0;
+                self.wiki_link_scroll = gpui::ScrollHandle::new();
+                self.modal_field = None;
+                self.modal_subscription = None;
+                self.modal = Some(ModalKind::WikiLinkPicker {
+                    target: target.into(),
+                    candidates,
+                    heading: heading.map(str::to_string),
+                });
+                window.focus(&self.focus_handle);
+                cx.notify();
+            }
+        }
+    }
+
+    fn finish_reading_navigation(
+        &mut self,
+        note: NoteId,
+        heading: Option<&str>,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_note(note.clone(), true, window, cx);
+        if self.active_note() != Some(&note) {
+            return;
+        }
+        let Some(tab) = self.active_tab_item_mut().and_then(|tab| tab.note_mut()) else {
+            return;
+        };
+        tab.reading = true;
+        let editor = tab.editor.clone();
+        if let (Some(heading), Some(editor)) = (heading, editor) {
+            let document = editor.read(cx).reading_document();
+            if let Some(index) = heading_block(&document, heading) {
+                self.reading_scroll.scroll_to_top_of_item(index);
+            } else {
+                self.push_toast(
+                    ToastKind::Info,
+                    format!("Heading not found in the preview: {heading}"),
+                    cx,
+                );
+            }
+        }
+        self.save_session_state();
+        cx.notify();
+    }
+
+    pub(super) fn render_wiki_link_picker(
+        &self,
+        target: &str,
+        candidates: &[NoteId],
+        heading: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.theme;
+        let heading = heading.map(str::to_string);
+        let rows: Vec<_> = candidates
+            .iter()
+            .enumerate()
+            .map(|(index, note)| {
+                let note = note.clone();
+                let path = note.as_path().display().to_string();
+                let heading = heading.clone();
+                div()
+                    .id(("wikilink-choice", index))
+                    .when(index == self.wiki_link_selected, |el| el.bg(t.accent_soft))
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .rounded(px(4.0))
+                    .text_sm()
+                    .text_color(t.fg)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.surface_hover))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.dismiss_modal(window, cx);
+                        this.finish_reading_navigation(
+                            note.clone(),
+                            heading.as_deref(),
+                            window,
+                            cx,
+                        );
+                    }))
+                    .child(path)
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .w(px(480.0))
+            .p(px(18.0))
+            .rounded(px(8.0))
+            .bg(t.overlay)
+            .border_1()
+            .border_color(t.border)
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .text_lg()
+                    .text_color(t.fg)
+                    .child(format!("Choose a note: {target}")),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(t.muted)
+                    .child("Several notes have this name. Choose the full path."),
+            )
+            .child(
+                div()
+                    .id("wikilink-choices")
+                    .track_scroll(&self.wiki_link_scroll)
+                    .max_h(px(300.0))
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
+            .child(
+                super::components::secondary_button("wikilink-cancel", "Cancel", t)
+                    .on_click(cx.listener(|this, _, window, cx| this.dismiss_modal(window, cx))),
+            )
+            .into_any_element()
+    }
+
     fn open_reading_link(
         &mut self,
         note: &NoteId,
@@ -388,6 +709,10 @@ impl NodusRoot {
         cx: &mut Context<Self>,
     ) {
         let lower = target.to_ascii_lowercase();
+        if let Some(heading) = target.strip_prefix('#') {
+            self.finish_reading_navigation(note.clone(), Some(heading), window, cx);
+            return;
+        }
         if lower.starts_with("https://")
             || lower.starts_with("http://")
             || lower.starts_with("mailto:")
@@ -417,7 +742,12 @@ impl NodusRoot {
         match node.kind {
             crate::workspace::FileKind::Note => {
                 if let Some(note) = NoteId::parse(relative) {
-                    self.open_note(note, true, window, cx);
+                    self.finish_reading_navigation(
+                        note,
+                        target.split_once('#').map(|(_, heading)| heading),
+                        window,
+                        cx,
+                    );
                 }
             }
             crate::workspace::FileKind::Image => self.open_image(&relative, cx),
@@ -430,9 +760,47 @@ impl NodusRoot {
     }
 }
 
+fn heading_block(document: &ReadingDocument, heading: &str) -> Option<usize> {
+    let normalized = |value: &str| {
+        value
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    let heading = normalized(&decode_destination(heading)?);
+    if heading.is_empty() {
+        return None;
+    }
+    document.blocks.iter().position(|block| match block {
+        Block::Heading { content, .. } => {
+            let title = normalized(
+                &content
+                    .iter()
+                    .map(|span| span.text.as_str())
+                    .collect::<String>(),
+            );
+            title == heading || title.replace(' ', "-") == heading
+        }
+        _ => false,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heading_navigation_uses_visible_text_case_and_encoded_fragments() {
+        let document =
+            crate::markdown::reading::parse("# Start\n\nText\n\n## **Café** notes\n\n## Last");
+        assert_eq!(heading_block(&document, "CAFÉ notes"), Some(2));
+        assert_eq!(heading_block(&document, "Caf%C3%A9%20notes"), Some(2));
+        assert_eq!(heading_block(&document, "café-notes"), Some(2));
+        assert_eq!(heading_block(&document, "Last"), Some(3));
+        assert_eq!(heading_block(&document, "Missing"), None);
+        assert_eq!(heading_block(&document, ""), None);
+    }
 
     #[test]
     fn relative_links_decode_unicode_spaces_and_parent_paths() {

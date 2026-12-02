@@ -67,6 +67,9 @@ pub struct NodusRoot {
     pub open_tabs: Vec<TabItem>,
     pub active_tab: Option<TabKey>,
     pub history: NavigationHistory,
+    pub reading_scroll: gpui::ScrollHandle,
+    pub wiki_link_selected: usize,
+    pub wiki_link_scroll: gpui::ScrollHandle,
     pub expanded_folders: HashSet<PathBuf>,
     pub tree_rows: Vec<TreeRow>,
     pub file_filter: String,
@@ -184,6 +187,9 @@ impl NodusRoot {
             open_tabs: Vec::new(),
             active_tab: None,
             history: NavigationHistory::new(),
+            reading_scroll: gpui::ScrollHandle::new(),
+            wiki_link_selected: 0,
+            wiki_link_scroll: gpui::ScrollHandle::new(),
             expanded_folders: HashSet::new(),
             tree_rows: Vec::new(),
             file_filter: String::new(),
@@ -734,6 +740,9 @@ impl NodusRoot {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.active_note() != Some(&note) {
+            self.reading_scroll.scroll_to_item(0);
+        }
         let default_reading = self
             .active_tab_item()
             .and_then(|t| t.note())
@@ -2843,6 +2852,9 @@ impl Render for NodusRoot {
             .on_action(cx.listener(Self::set_theme))
             .on_action(cx.listener(Self::toggle_reading))
             .on_action(cx.listener(Self::save_active_note))
+            .on_action(cx.listener(Self::undo_reading))
+            .on_action(cx.listener(Self::redo_reading))
+            .on_key_down(cx.listener(Self::wiki_link_picker_key))
             .on_action(cx.listener(Self::sync_vault))
             .on_action(cx.listener(Self::show_shortcuts))
             .on_action(cx.listener(Self::dismiss_overlay_action))
@@ -3221,6 +3233,7 @@ impl NodusRoot {
                 };
                 let content = if note_tab.reading {
                     let document = editor.read(cx).reading_document();
+                    let revision = editor.read(cx).revision();
                     let root = self
                         .runtime
                         .as_ref()
@@ -3228,7 +3241,15 @@ impl NodusRoot {
                         .workspace
                         .root()
                         .to_path_buf();
-                    reading::render(&note_tab.note, &document, &root, self.theme, cx)
+                    reading::render(
+                        &note_tab.note,
+                        &document,
+                        &root,
+                        self.theme,
+                        revision,
+                        &self.reading_scroll,
+                        cx,
+                    )
                 } else {
                     editor.clone().into_any_element()
                 };
@@ -4016,6 +4037,11 @@ impl NodusRoot {
                 ModalKind::WorkspaceSwitcher => self.render_workspace_switcher(cx),
                 ModalKind::QuickSwitcher => render_quick_switcher(self),
                 ModalKind::SearchPanel => render_search_panel(self, cx),
+                ModalKind::WikiLinkPicker {
+                    target,
+                    candidates,
+                    heading,
+                } => self.render_wiki_link_picker(&target, &candidates, heading.as_deref(), cx),
                 ModalKind::CommandPalette => self.render_command_palette(cx),
                 ModalKind::ShortcutsHelp => self.render_shortcuts_modal(cx),
                 ModalKind::QuickCapture => self.render_prompt_dialog(
@@ -5160,6 +5186,9 @@ fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("ctrl-2", FocusSecondary, None),
         // Source editor bindings (active when the editor has focus).
         KeyBinding::new("secondary-z", EditorUndo, Some("NodusEditor")),
+        KeyBinding::new("secondary-z", EditorUndo, Some("NodusRoot")),
+        KeyBinding::new("secondary-shift-z", EditorRedo, Some("NodusRoot")),
+        KeyBinding::new("secondary-y", EditorRedo, Some("NodusRoot")),
         KeyBinding::new("secondary-shift-z", EditorRedo, Some("NodusEditor")),
         KeyBinding::new("secondary-y", EditorRedo, Some("NodusEditor")),
         KeyBinding::new("enter", EditorInsertNewline, Some("NodusEditor")),

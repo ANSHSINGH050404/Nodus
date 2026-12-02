@@ -42,9 +42,9 @@ Nodus. GPUI interaction and Markdown compatibility require their own tests.
 | Existing Markdown folders | Workspace scan, source editing, atomic saving, recovery | Test representative fixtures across operating systems |
 | Folder navigation | Click expansion/collapse and note opening verified on Windows | Keyboard tree navigation and contextual menus |
 | Explorer filtering | Full-tree filename search reveals collapsed branches and preserves ancestor paths; match, no-match, and clearing verified on Windows | Larger workspace profiling and other platforms |
-| Links and discovery | WikiLinks, aliases in WikiLink syntax, backlinks, tags, graph | Frontmatter alias resolution, heading/block navigation, note transclusion |
+| Links and discovery | Clickable WikiLinks with display labels, duplicate-name chooser, top-level heading jumps, backlinks, tags, graph | Frontmatter alias resolution, nested-heading/block navigation, note transclusion |
 | Workspace search | Terms, phrases, exclusions, title and path filters | Obsidian's `file:`, `content:`, boolean expressions, and other operators differ |
-| Reading view | Parsed paragraphs, headings, nested styles, lists/tasks, quotes, tables, code, local images, and clickable Markdown links | Editable tasks, callouts, math, table alignment, WikiLink navigation, and richer embeds |
+| Reading view | Parsed Markdown, editable task markers, WikiLink and Markdown navigation, and local images | Callouts, math, table alignment, and richer embeds |
 | Editing | Source buffer, undo, autosave, find/replace, split panes | Live Preview and reliable shared editing state between panes |
 | Configuration | Local session state and several dark themes | Settings UI, persisted theme/editor preferences, light theme |
 | Extensions | Data-only templates | No Obsidian JavaScript plugin compatibility |
@@ -112,3 +112,30 @@ Verification passed 129 tests (including ten new parser/link tests), Clippy
 with warnings denied, formatting, the debug build, and diff checks. Two existing
 benchmarks remain ignored. The Rust Anything MCP analyzer was called after
 the restart and still reports no migration units for this Rust codebase.
+
+## Reading actions increment
+
+WikiLinks use pulldown-cmark's installed WikiLink extension, keeping code and
+escaped syntax literal. The existing note index remains the resolution source.
+Ambiguous names show a path chooser; missing targets show an error. Navigation
+keeps reading mode, and a scroll handle targets top-level rendered headings.
+Markdown fragments support percent encoding and simple hyphenated heading names.
+Headings beyond the preview limit or inside nested blocks are reported as absent.
+
+Task markers retain original byte ranges even after stripping frontmatter for
+display. Toggling validates the rendered buffer revision and expected marker,
+then replaces one ASCII character through the existing buffer, undo, indexing,
+autosave, and history pipeline. File conflicts block task toggling. Reading-view
+undo/redo bindings apply when the reading surface has focus, preserving source
+editor key handling.
+
+Live Preview, callout rendering, math typesetting, block links, frontmatter
+aliases, and note transclusion remain unimplemented. This increment does not
+claim complete Obsidian compatibility.
+
+This increment passed 135 tests, Clippy with warnings denied, formatting, and
+the debug build. Native Windows checks verified one-marker autosave, keyboard
+undo/redo restoring exact source, missing-note feedback, pointer and keyboard
+selection of duplicate notes, and heading navigation across changing backlinks
+panel sizes. The heading check caught and corrected a minimal-scroll alignment
+problem by using top-of-item scrolling. Test notes lived outside `D:\Ansh`.

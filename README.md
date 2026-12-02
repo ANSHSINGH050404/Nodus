@@ -145,10 +145,17 @@ unordered lists, task lists, quotes, fenced and indented code, and tables.
 Complete initial frontmatter is hidden. Raw HTML is displayed as literal text.
 
 Markdown links open local workspace notes and images, or HTTP/HTTPS/mail links.
-Local paths support percent-encoded spaces and Unicode. Heading fragments do
-not yet scroll to the heading. Task markers show completion status; edit them
-in Source mode. Standalone WikiLink image embeds and local Markdown images are
-supported; regular WikiLinks remain literal in this reading-view increment.
+Local paths support percent-encoded spaces and Unicode. Heading fragments jump
+to matching top-level headings within the rendered preview. WikiLinks such as
+`[[Project]]`, `[[Project|Label]]`, and `[[Project#Summary]]` open notes through
+the workspace index. Duplicate names show a path chooser; missing notes show
+feedback. This supports WikiLink display labels, not frontmatter aliases.
+
+Click a task checkbox in reading view to update its Markdown marker. Changes
+use the editor's undo history and autosave, preserving the rest of the file.
+After clicking a checkbox, `Ctrl/Cmd+Z` undoes the change and
+`Ctrl/Cmd+Shift+Z` redoes it. Standalone WikiLink image embeds and local Markdown
+images are also supported.
 
 Parsed documents are cached until the editor changes or reloads. Preview is
 limited to the first 500 source lines, with a message directing you to Source
