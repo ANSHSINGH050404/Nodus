@@ -50,6 +50,7 @@ pub struct TrashInfo {
 pub struct RecoveryStore {
     workspace: PathBuf,
     root: PathBuf,
+    session: String,
 }
 
 impl RecoveryStore {
@@ -87,7 +88,24 @@ impl RecoveryStore {
             fs::create_dir_all(&path)?;
             reject_link(&path)?;
         }
-        Ok(Self { workspace, root })
+        static SESSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let session = SESSION
+            .get_or_init(|| {
+                format!(
+                    "{}-{}",
+                    std::process::id(),
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_nanos()
+                )
+            })
+            .clone();
+        Ok(Self {
+            workspace,
+            root,
+            session,
+        })
     }
 
     pub fn capture_draft(
@@ -100,7 +118,7 @@ impl RecoveryStore {
             .lock()
             .map_err(|_| anyhow::anyhow!("draft journal lock unavailable"))?;
         validate_relative(note.as_path())?;
-        let id = format!("{:x}", Sha256::digest(note.to_string().as_bytes()));
+        let id = self.draft_id(note);
         let info = DraftInfo {
             id: id.clone(),
             note: note.clone(),
@@ -139,7 +157,7 @@ impl RecoveryStore {
 
     pub fn read_note_draft(&self, note: &NoteId) -> Result<Option<DraftContents>> {
         validate_relative(note.as_path())?;
-        let id = format!("{:x}", Sha256::digest(note.to_string().as_bytes()));
+        let id = self.draft_id(note);
         let path = self.record_path("drafts", &id)?;
         if !path.try_exists()? {
             return Ok(None);
@@ -175,10 +193,7 @@ impl RecoveryStore {
 
     pub fn discard_note_draft(&self, note: &NoteId) -> Result<()> {
         validate_relative(note.as_path())?;
-        self.discard_draft(&format!(
-            "{:x}",
-            Sha256::digest(note.to_string().as_bytes())
-        ))
+        self.discard_draft(&self.draft_id(note))
     }
 
     pub fn discard_draft(&self, id: &str) -> Result<()> {
@@ -286,6 +301,14 @@ impl RecoveryStore {
             self.delete_trash(&info.id)?;
         }
         Ok(())
+    }
+
+    fn draft_id(&self, note: &NoteId) -> String {
+        format!(
+            "{:x}-{}",
+            Sha256::digest(note.to_string().as_bytes()),
+            self.session
+        )
     }
 
     fn draft_record(&self, id: &str) -> Result<DraftRecord> {
@@ -503,6 +526,28 @@ mod tests {
         let storage = tempfile::tempdir().unwrap();
         let store = RecoveryStore::at(workspace.path(), storage.path()).unwrap();
         (workspace, storage, store)
+    }
+
+    #[test]
+    fn editing_a_new_session_preserves_unrecovered_crash_draft() {
+        let (workspace, _storage, store) = fixture();
+        let note = NoteId::parse("Idea.md").unwrap();
+        fs::write(workspace.path().join("Idea.md"), "saved").unwrap();
+        let old = store
+            .capture_draft(&note, "precious unsaved work", "saved")
+            .unwrap();
+        let mut restarted = store.clone();
+        restarted.session = "123-456".into();
+        let new = restarted
+            .capture_draft(&note, "new typing", "saved")
+            .unwrap();
+        assert_ne!(old.id, new.id);
+        restarted.discard_note_draft(&note).unwrap();
+        assert_eq!(
+            restarted.read_draft(&old.id).unwrap().contents,
+            "precious unsaved work"
+        );
+        assert_eq!(restarted.list_drafts().unwrap().len(), 1);
     }
 
     #[test]

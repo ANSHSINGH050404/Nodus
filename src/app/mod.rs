@@ -901,6 +901,12 @@ impl NodusRoot {
         self.sidebar_width = session.sidebar_width;
         self.backlinks_open = session.backlinks_open;
         self.graph_open = session.graph_open;
+        self.daily_generation = self.daily_generation.wrapping_add(1);
+        self.daily_loading = false;
+        self.daily_tasks.clear();
+        self.link_mentions_generation = self.link_mentions_generation.wrapping_add(1);
+        self.link_mentions_pending = false;
+        self.link_mentions.clear();
         self.runtime = Some(runtime);
         self.notify_recovery_available(cx);
         self.rebuild_tree_rows();
