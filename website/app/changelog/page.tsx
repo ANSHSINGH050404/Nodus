@@ -10,6 +10,19 @@ export default function ChangelogPage() {
       <h1>What’s new in <em>Nodus.</em></h1>
       <article>
         <h2>Version {RELEASE_VERSION}</h2>
+        <p className="download-version">Recovery, connected notes, and daily workflows · Windows and macOS</p>
+        <section className="download-row">
+          <h3>Your notes, easier to recover and connect</h3>
+          <ul>
+            <li>Recover unsaved drafts and restore deleted notes from Nodus Recovery and Trash.</li>
+            <li>Search the open workspace with tag, folder, title, and phrase filters.</li>
+            <li>Open backlinks at their source and turn unlinked mentions into WikiLinks with a destination preview.</li>
+            <li>Browse daily notes by calendar, configure a daily template, and complete tasks in their original Markdown.</li>
+            <li>A settling graph layout, draggable notes, pointer-centered zoom, and theme fixes.</li>
+          </ul>
+          <p>Users of 0.2.0 and 0.2.1 need to download and install 0.2.2 once. Their older update checker cannot fetch this fix. Windows 0.2.2 enables verified in-app downloads for future releases; macOS updates use the download page.</p>
+        </section>
+        <h2>Version 0.2.1</h2>
         <p className="download-version">Published December 3, 2026 · Windows and macOS</p>
         <section className="download-row">
           <h3>Graph and Markdown improvements</h3>
@@ -44,7 +57,7 @@ export default function ChangelogPage() {
           <h3>Desktop downloads</h3>
           <p>Windows installer, universal macOS DMG and ZIP, and Linux x86-64 archive, with SHA-256 checksums. The Linux package requires glibc 2.44 or newer.</p>
         </section>
-        <p className="download-version">Windows and macOS packages are version 0.2.1. The Linux download remains on version 0.2.0.</p>
+        <p className="download-version">Windows and macOS packages are version 0.2.2. The Linux download remains on version 0.2.0.</p>
         <p className="download-version"><Link href="/download">Download Nodus</Link> · <a href={RELEASE_NOTES_URL}>Full release notes on GitHub</a></p>
       </article>
     </main>

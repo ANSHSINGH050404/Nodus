@@ -1,4 +1,4 @@
-export const RELEASE_VERSION = '0.2.1'
+export const RELEASE_VERSION = '0.2.2'
 export const GITHUB_URL = 'https://github.com/ANSHSINGH050404/Nodus'
 export const INSTALLER_FILENAME = `Nodus-Setup-${RELEASE_VERSION}.exe`
 // Pin the tag and filename together so publishing another release cannot break downloads.
@@ -6,20 +6,20 @@ export const INSTALLER_URL = `${GITHUB_URL}/releases/download/v${RELEASE_VERSION
 export const CHECKSUM_URL = `${INSTALLER_URL}.sha256`
 export const RELEASE_NOTES_URL = `${GITHUB_URL}/releases/tag/v${RELEASE_VERSION}`
 
-const desktopVersion = '0.2.1'
+const desktopVersion = '0.2.2'
 const linuxVersion = '0.2.0'
 const assets = `${GITHUB_URL}/releases/download/v${desktopVersion}`
 export const downloads = [
   {
     platform: 'Windows',
     detail: 'Windows 10 or 11 · x64',
-    instruction: 'Open the installer and follow the setup steps.',
+    instruction: 'Using 0.2.0 or 0.2.1? Download and run this installer once to enable future in-app updates.',
     action: 'Download installer',
     url: INSTALLER_URL,
   },
   {
     platform: 'macOS',
-    detail: 'Version 0.2.1 · Intel and Apple silicon · macOS 11+',
+    detail: 'Version 0.2.2 · Intel and Apple silicon · macOS 11+',
     instruction: 'Open the disk image and drag Nodus into Applications.',
     alternate: `${assets}/Nodus-${desktopVersion}-macOS-universal.zip`,
     action: 'Download DMG',
@@ -37,7 +37,7 @@ export const downloads = [
 export const PLATFORM_DOWNLOADS = [
   {
     platform: 'macOS',
-    architecture: 'Version 0.2.1 · Apple silicon and Intel',
+    architecture: 'Version 0.2.2 · Apple silicon and Intel',
     filename: `Nodus-${desktopVersion}-macOS-universal.dmg`,
     instructions: 'Open the DMG and follow the included installation contents.',
   },
