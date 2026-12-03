@@ -347,7 +347,7 @@ impl NoteEditor {
                     font,
                     color,
                     background_color: if span.style.background {
-                        Some(theme::CODE_BG)
+                        Some(theme::active().code_bg)
                     } else {
                         None
                     },
@@ -617,16 +617,16 @@ impl NoteEditor {
 
 fn role_color(role: Role) -> Hsla {
     match role {
-        Role::Text => theme::FG,
-        Role::Muted => theme::MUTED,
-        Role::Heading => theme::FG,
-        Role::Accent => theme::ACCENT,
-        Role::Link => theme::LINK,
-        Role::WikiLink => theme::WIKILINK,
-        Role::Code => theme::CODE_FG,
-        Role::Quote => theme::MUTED,
-        Role::Success => theme::SUCCESS,
-        Role::Danger => theme::DANGER,
+        Role::Text => theme::active().fg,
+        Role::Muted => theme::active().muted,
+        Role::Heading => theme::active().fg,
+        Role::Accent => theme::active().accent,
+        Role::Link => theme::active().link,
+        Role::WikiLink => theme::active().wikilink,
+        Role::Code => theme::active().code_fg,
+        Role::Quote => theme::active().muted,
+        Role::Success => theme::active().success,
+        Role::Danger => theme::active().danger,
     }
 }
 
@@ -916,7 +916,7 @@ impl Element for EditorTextElement {
             let runs = vec![TextRun {
                 len: number.len(),
                 font,
-                color: theme::DIM,
+                color: theme::active().dim,
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -965,7 +965,7 @@ impl Element for EditorTextElement {
                             point(origin.x + x1, slot.bounds.origin.y),
                             point(origin.x + x2, slot.bounds.origin.y + px(LINE_HEIGHT)),
                         ),
-                        theme::SELECTION,
+                        theme::active().selection,
                     ));
                 }
             }
@@ -980,7 +980,7 @@ impl Element for EditorTextElement {
                             point(origin.x + x1, slot.bounds.origin.y),
                             point(origin.x + x2, slot.bounds.origin.y + px(LINE_HEIGHT)),
                         ),
-                        theme::CODE_BG,
+                        theme::active().code_bg,
                     ));
                 }
             }
@@ -1000,7 +1000,7 @@ impl Element for EditorTextElement {
                             slot.bounds.origin.y + px(LINE_HEIGHT - 4.0),
                         ),
                     ),
-                    theme::ACCENT,
+                    theme::active().accent,
                 ));
             }
 
@@ -1030,7 +1030,7 @@ impl Element for EditorTextElement {
                         prepaint.viewport.origin.y + px(thumb_y + thumb_height),
                     ),
                 ),
-                theme::BORDER_STRONG,
+                theme::active().border_strong,
             ));
         }
     }
@@ -1042,8 +1042,8 @@ impl Render for NoteEditor {
             .id("note-editor")
             .w_full()
             .h_full()
-            .bg(theme::BG)
-            .text_color(theme::FG)
+            .bg(theme::active().bg)
+            .text_color(theme::active().fg)
             .key_context("NodusEditor")
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)

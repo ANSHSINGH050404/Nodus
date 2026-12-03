@@ -292,3 +292,17 @@ pub const STATUS_BAR_HEIGHT: f32 = 24.0;
 pub const INSPECTOR_WIDTH: f32 = 296.0;
 pub const MONO_FONT: &str = "Consolas";
 pub const UI_FONT: &str = ".SystemUIFont";
+
+std::thread_local! {
+    #[allow(clippy::missing_const_for_thread_local)] // Initializer already uses a const block.
+    static ACTIVE_THEME: std::cell::Cell<Theme> = const { std::cell::Cell::new(Theme::dark()) };
+}
+
+/// Current palette on GPUI's UI thread, including legacy renderers.
+pub fn active() -> Theme {
+    ACTIVE_THEME.with(std::cell::Cell::get)
+}
+
+pub fn set_active(theme: Theme) {
+    ACTIVE_THEME.with(|active| active.set(theme));
+}

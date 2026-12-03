@@ -479,7 +479,7 @@ impl Element for FieldTextElement {
         let style = window.text_style();
 
         let (display_text, text_color, is_placeholder) = if content.is_empty() {
-            (field.placeholder.clone(), theme::DIM, true)
+            (field.placeholder.clone(), theme::active().dim, true)
         } else {
             (content, style.color, false)
         };
@@ -541,7 +541,7 @@ impl Element for FieldTextElement {
                             (bounds.bottom() - bounds.top() - px(4.0)).max(px(10.0)),
                         ),
                     ),
-                    theme::ACCENT,
+                    theme::active().accent,
                 )),
             )
         } else {
@@ -557,7 +557,7 @@ impl Element for FieldTextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    theme::SELECTION,
+                    theme::active().selection,
                 )),
                 None,
             )
@@ -611,15 +611,15 @@ impl Render for TextField {
             .px(px(10.0))
             .py(px(6.0))
             .rounded(px(6.0))
-            .bg(theme::SURFACE)
+            .bg(theme::active().surface)
             .border_1()
             .border_color(if focused {
-                theme::ACCENT
+                theme::active().accent
             } else {
-                theme::BORDER_STRONG
+                theme::active().border_strong
             })
             .text_sm()
-            .text_color(theme::FG)
+            .text_color(theme::active().fg)
             .line_height(px(20.0))
             .key_context("NodusTextField")
             .track_focus(&self.focus_handle)

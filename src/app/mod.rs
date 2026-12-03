@@ -2030,6 +2030,7 @@ impl NodusRoot {
             .map(|i| (i + 1) % names.len())
             .unwrap_or(0);
         self.theme = theme::ALL_THEMES[next_index].1;
+        theme::set_active(self.theme);
         self.save_session_state();
         cx.notify();
     }
@@ -3415,9 +3416,9 @@ impl NodusRoot {
         div()
             .h(px(theme::TAB_BAR_HEIGHT))
             .w_full()
-            .bg(theme::SURFACE)
+            .bg(theme::active().surface)
             .border_b_1()
-            .border_color(theme::BORDER)
+            .border_color(theme::active().border)
             .flex()
             .items_center()
             .overflow_hidden()
@@ -3433,8 +3434,12 @@ impl NodusRoot {
                     .h_full()
                     .px(px(12.0))
                     .border_r_1()
-                    .border_color(theme::BORDER)
-                    .bg(if is_active { theme::BG } else { theme::SURFACE })
+                    .border_color(theme::active().border)
+                    .bg(if is_active {
+                        theme::active().bg
+                    } else {
+                        theme::active().surface
+                    })
                     .flex()
                     .items_center()
                     .gap(px(6.0))
@@ -3455,13 +3460,17 @@ impl NodusRoot {
                                 .w(px(6.0))
                                 .h(px(6.0))
                                 .rounded(px(3.0))
-                                .bg(theme::ACCENT),
+                                .bg(theme::active().accent),
                         )
                     })
                     .child(
                         div()
                             .text_xs()
-                            .text_color(if is_active { theme::FG } else { theme::MUTED })
+                            .text_color(if is_active {
+                                theme::active().fg
+                            } else {
+                                theme::active().muted
+                            })
                             .child(title),
                     )
                     .child(
@@ -3473,12 +3482,12 @@ impl NodusRoot {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .hover(|s| s.bg(theme::SURFACE_HOVER))
+                            .hover(|s| s.bg(theme::active().surface_hover))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.close_tab_by_key(&close_key, cx);
                             }))
-                            .child(icon("x", 11.0, theme::DIM)),
+                            .child(icon("x", 11.0, theme::active().dim)),
                     )
             }))
     }
@@ -3503,7 +3512,7 @@ impl NodusRoot {
                 .child(
                     div()
                         .text_xs()
-                        .text_color(theme::MUTED)
+                        .text_color(theme::active().muted)
                         .child(image_tab.name.clone()),
                 )
                 .child(
@@ -3701,9 +3710,9 @@ impl NodusRoot {
                     .w(px(460.0))
                     .p(px(20.0))
                     .rounded(px(10.0))
-                    .bg(theme::SURFACE)
+                    .bg(theme::active().surface)
                     .border_1()
-                    .border_color(theme::BORDER)
+                    .border_color(theme::active().border)
                     .flex()
                     .flex_col()
                     .gap(px(12.0))
@@ -3711,10 +3720,15 @@ impl NodusRoot {
                         div()
                             .text_lg()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme::FG)
+                            .text_color(theme::active().fg)
                             .child(title),
                     )
-                    .child(div().text_sm().text_color(theme::MUTED).child(detail));
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme::active().muted)
+                            .child(detail),
+                    );
 
                 let panel = if scanning {
                     if can_cancel_scan {
@@ -3812,9 +3826,9 @@ impl NodusRoot {
                         .w(px(420.0))
                         .p(px(12.0))
                         .rounded(px(8.0))
-                        .bg(theme::SURFACE)
+                        .bg(theme::active().surface)
                         .border_1()
-                        .border_color(theme::BORDER)
+                        .border_color(theme::active().border)
                         .flex()
                         .flex_col()
                         .gap(px(6.0))
@@ -3822,7 +3836,7 @@ impl NodusRoot {
                             div()
                                 .text_xs()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(theme::MUTED)
+                                .text_color(theme::active().muted)
                                 .child("Recent Workspaces"),
                         )
                         .children(recents.into_iter().enumerate().map(|(idx, path)| {
@@ -3841,12 +3855,12 @@ impl NodusRoot {
                                 .items_center()
                                 .justify_between()
                                 .cursor_pointer()
-                                .hover(|s| s.bg(theme::SURFACE_HOVER))
+                                .hover(|s| s.bg(theme::active().surface_hover))
                                 .on_click(cx.listener(move |this, _, _window, cx| {
                                     this.begin_setup_scan(path.clone(), WorkspaceIntent::Open, cx);
                                 }))
-                                .child(div().text_sm().text_color(theme::FG).child(label))
-                                .child(div().text_xs().text_color(theme::DIM).child(full))
+                                .child(div().text_sm().text_color(theme::active().fg).child(label))
+                                .child(div().text_xs().text_color(theme::active().dim).child(full))
                         })),
                 )
             })
@@ -3898,14 +3912,14 @@ impl NodusRoot {
         div()
             .h(px(theme::STATUS_BAR_HEIGHT))
             .px(px(12.0))
-            .bg(theme::SURFACE)
+            .bg(theme::active().surface)
             .border_t_1()
-            .border_color(theme::BORDER)
+            .border_color(theme::active().border)
             .flex()
             .items_center()
             .justify_between()
             .text_xs()
-            .text_color(theme::DIM)
+            .text_color(theme::active().dim)
             .child(left_text)
             .child(right_text)
     }
@@ -3958,9 +3972,9 @@ impl NodusRoot {
                     .w(px(400.0))
                     .p(px(18.0))
                     .rounded(px(8.0))
-                    .bg(theme::OVERLAY)
+                    .bg(theme::active().overlay)
                     .border_1()
-                    .border_color(theme::BORDER_STRONG)
+                    .border_color(theme::active().border_strong)
                     .flex()
                     .flex_col()
                     .gap(px(12.0))
@@ -3969,16 +3983,16 @@ impl NodusRoot {
                             .flex()
                             .items_center()
                             .gap(px(8.0))
-                            .child(icon("alert-triangle", 16.0, theme::DANGER))
+                            .child(icon("alert-triangle", 16.0, theme::active().danger))
                             .child(
                                 div()
                                     .text_base()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(theme::FG)
+                                    .text_color(theme::active().fg)
                                     .child("Move to Recycle Bin?"),
                             ),
                     )
-                    .child(div().text_sm().text_color(theme::MUTED).child(format!(
+                    .child(div().text_sm().text_color(theme::active().muted).child(format!(
                         "{} '{}' will be moved to the operating system trash.",
                         if is_folder { "Folder" } else { "File" },
                         relative.display()
@@ -4000,10 +4014,10 @@ impl NodusRoot {
                                     .px(px(12.0))
                                     .py(px(6.0))
                                     .rounded(px(6.0))
-                                    .bg(theme::DANGER)
+                                    .bg(theme::active().danger)
                                     .text_sm()
                                     .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(theme::BG)
+                                    .text_color(theme::active().bg)
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.confirm_delete_modal(window, cx);
@@ -4053,9 +4067,9 @@ impl NodusRoot {
                     .w(px(400.0))
                     .p(px(18.0))
                     .rounded(px(8.0))
-                    .bg(theme::OVERLAY)
+                    .bg(theme::active().overlay)
                     .border_1()
-                    .border_color(theme::BORDER_STRONG)
+                    .border_color(theme::active().border_strong)
                     .flex()
                     .flex_col()
                     .gap(px(12.0))
@@ -4064,16 +4078,16 @@ impl NodusRoot {
                             .flex()
                             .items_center()
                             .gap(px(8.0))
-                            .child(icon("clipboard-copy", 16.0, theme::ACCENT))
+                            .child(icon("clipboard-copy", 16.0, theme::active().accent))
                             .child(
                                 div()
                                     .text_base()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(theme::FG)
+                                    .text_color(theme::active().fg)
                                     .child("Import dropped notes?"),
                             ),
                     )
-                    .child(div().text_sm().text_color(theme::MUTED).child(format!(
+                    .child(div().text_sm().text_color(theme::active().muted).child(format!(
                         "Import {to_import} note{}. {} already existed, {} non-Markdown skipped.",
                         if to_import == 1 { "" } else { "s" },
                         skip_existing,
@@ -4096,10 +4110,10 @@ impl NodusRoot {
                                     .px(px(12.0))
                                     .py(px(6.0))
                                     .rounded(px(6.0))
-                                    .bg(theme::ACCENT)
+                                    .bg(theme::active().accent)
                                     .text_sm()
                                     .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(theme::ACCENT_FG)
+                                    .text_color(theme::active().accent_fg)
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.confirm_drop_import(window, cx);
@@ -4113,9 +4127,9 @@ impl NodusRoot {
                     .w(px(400.0))
                     .p(px(18.0))
                     .rounded(px(8.0))
-                    .bg(theme::OVERLAY)
+                    .bg(theme::active().overlay)
                     .border_1()
-                    .border_color(theme::BORDER_STRONG)
+                    .border_color(theme::active().border_strong)
                     .flex()
                     .flex_col()
                     .gap(px(12.0))
@@ -4124,19 +4138,19 @@ impl NodusRoot {
                             .flex()
                             .items_center()
                             .gap(px(8.0))
-                            .child(icon("git-branch", 16.0, theme::ACCENT))
+                            .child(icon("git-branch", 16.0, theme::active().accent))
                             .child(
                                 div()
                                     .text_base()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(theme::FG)
+                                    .text_color(theme::active().fg)
                                     .child("Move item?"),
                             ),
                     )
                     .child(
                         div()
                             .text_sm()
-                            .text_color(theme::MUTED)
+                            .text_color(theme::active().muted)
                             .child("Confirm moving this item into the new folder?"),
                     )
                     .child(
@@ -4156,10 +4170,10 @@ impl NodusRoot {
                                     .px(px(12.0))
                                     .py(px(6.0))
                                     .rounded(px(6.0))
-                                    .bg(theme::ACCENT)
+                                    .bg(theme::active().accent)
                                     .text_sm()
                                     .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(theme::ACCENT_FG)
+                                    .text_color(theme::active().accent_fg)
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.confirm_drag_move(window, cx);
@@ -4180,7 +4194,7 @@ impl NodusRoot {
             .id("modal-backdrop")
             .absolute()
             .inset_0()
-            .bg(theme::BACKDROP)
+            .bg(theme::active().backdrop)
             .flex()
             .items_center()
             .justify_center()
@@ -4206,9 +4220,9 @@ impl NodusRoot {
             .w(px(400.0))
             .p(px(18.0))
             .rounded(px(8.0))
-            .bg(theme::OVERLAY)
+            .bg(theme::active().overlay)
             .border_1()
-            .border_color(theme::BORDER_STRONG)
+            .border_color(theme::active().border_strong)
             .flex()
             .flex_col()
             .gap(px(10.0))
@@ -4216,10 +4230,15 @@ impl NodusRoot {
                 div()
                     .text_base()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme::FG)
+                    .text_color(theme::active().fg)
                     .child(title),
             )
-            .child(div().text_xs().text_color(theme::MUTED).child(subtitle))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme::active().muted)
+                    .child(subtitle),
+            )
             .when_some(self.modal_field.clone(), |el, field| el.child(field))
             .child(
                 div()
@@ -4929,9 +4948,9 @@ impl NodusRoot {
             .w(px(440.0))
             .p(px(16.0))
             .rounded(px(8.0))
-            .bg(theme::OVERLAY)
+            .bg(theme::active().overlay)
             .border_1()
-            .border_color(theme::BORDER_STRONG)
+            .border_color(theme::active().border_strong)
             .flex()
             .flex_col()
             .gap(px(10.0))
@@ -4981,7 +5000,7 @@ impl NodusRoot {
                         .py(px(7.0))
                         .rounded(px(5.0))
                         .bg(if is_current {
-                            theme::ACCENT_SOFT
+                            theme::active().accent_soft
                         } else {
                             theme::SURFACE_2
                         })
@@ -4989,12 +5008,12 @@ impl NodusRoot {
                         .items_center()
                         .justify_between()
                         .cursor_pointer()
-                        .hover(|s| s.bg(theme::SURFACE_HOVER))
+                        .hover(|s| s.bg(theme::active().surface_hover))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.load_workspace_async(path.clone(), false, window, cx);
                         }))
-                        .child(div().text_sm().text_color(theme::FG).child(name))
-                        .child(div().text_xs().text_color(theme::DIM).child(full))
+                        .child(div().text_sm().text_color(theme::active().fg).child(name))
+                        .child(div().text_xs().text_color(theme::active().dim).child(full))
                 }),
             ))
             .into_any_element()
@@ -5026,9 +5045,9 @@ impl NodusRoot {
             .w(px(460.0))
             .p(px(18.0))
             .rounded(px(8.0))
-            .bg(theme::OVERLAY)
+            .bg(theme::active().overlay)
             .border_1()
-            .border_color(theme::BORDER_STRONG)
+            .border_color(theme::active().border_strong)
             .flex()
             .flex_col()
             .gap(px(10.0))
@@ -5062,7 +5081,7 @@ impl NodusRoot {
                             .items_center()
                             .justify_between()
                             .text_sm()
-                            .child(div().text_color(theme::MUTED).child(desc))
+                            .child(div().text_color(theme::active().muted).child(desc))
                             .child(
                                 div()
                                     .px(px(6.0))
@@ -5070,9 +5089,9 @@ impl NodusRoot {
                                     .rounded(px(4.0))
                                     .bg(theme::SURFACE_2)
                                     .border_1()
-                                    .border_color(theme::BORDER)
+                                    .border_color(theme::active().border)
                                     .text_xs()
-                                    .text_color(theme::ACCENT)
+                                    .text_color(theme::active().accent)
                                     .child(keys),
                             )
                     })),
@@ -5090,16 +5109,16 @@ impl NodusRoot {
             .gap(px(6.0))
             .children(self.toasts.iter().map(|toast| {
                 let (border, fg) = match toast.kind {
-                    ToastKind::Info => (theme::BORDER_STRONG, theme::FG),
-                    ToastKind::Success => (theme::SUCCESS, theme::SUCCESS),
-                    ToastKind::Error => (theme::DANGER, theme::DANGER),
+                    ToastKind::Info => (theme::active().border_strong, theme::active().fg),
+                    ToastKind::Success => (theme::active().success, theme::active().success),
+                    ToastKind::Error => (theme::active().danger, theme::active().danger),
                 };
                 div()
                     .max_w(px(360.0))
                     .px(px(12.0))
                     .py(px(8.0))
                     .rounded(px(6.0))
-                    .bg(theme::OVERLAY)
+                    .bg(theme::active().overlay)
                     .border_1()
                     .border_color(border)
                     .text_xs()
@@ -5213,7 +5232,7 @@ fn render_backlinks_panel(backlinks: &[crate::backlinks::Backlink]) -> AnyElemen
         .mt(px(12.0))
         .pt(px(8.0))
         .border_t_1()
-        .border_color(theme::BORDER)
+        .border_color(theme::active().border)
         .flex()
         .flex_col()
         .gap(px(4.0))
@@ -5221,7 +5240,7 @@ fn render_backlinks_panel(backlinks: &[crate::backlinks::Backlink]) -> AnyElemen
             div()
                 .text_xs()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(theme::MUTED)
+                .text_color(theme::active().muted)
                 .child("Backlinks"),
         )
         .children(backlinks.iter().map(render_backlink_row))
@@ -5329,22 +5348,22 @@ fn render_backlink_row(bl: &crate::backlinks::Backlink) -> AnyElement {
         .rounded(px(4.0))
         .bg(theme::SURFACE_2)
         .border_1()
-        .border_color(theme::BORDER)
+        .border_color(theme::active().border)
         .flex()
         .flex_col()
         .gap(px(2.0))
         .cursor_pointer()
-        .hover(|s| s.bg(theme::SURFACE_HOVER))
+        .hover(|s| s.bg(theme::active().surface_hover))
         .child(
             div()
                 .text_sm()
-                .text_color(theme::FG)
+                .text_color(theme::active().fg)
                 .child(bl.source.title()),
         )
         .child(
             div()
                 .text_xs()
-                .text_color(theme::MUTED)
+                .text_color(theme::active().muted)
                 .child(bl.snippet.clone()),
         )
         .into_any_element()

@@ -38,9 +38,9 @@ pub fn render_quick_switcher(root: &NodusRoot) -> AnyElement {
         .w(px(460.0))
         .p(px(16.0))
         .rounded(px(8.0))
-        .bg(theme::OVERLAY)
+        .bg(theme::active().overlay)
         .border_1()
-        .border_color(theme::BORDER_STRONG)
+        .border_color(theme::active().border_strong)
         .flex()
         .flex_col()
         .gap(px(10.0))
@@ -48,7 +48,7 @@ pub fn render_quick_switcher(root: &NodusRoot) -> AnyElement {
             div()
                 .text_base()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(theme::FG)
+                .text_color(theme::active().fg)
                 .child("Quick Switcher"),
         )
         .when_some(root.modal_field.as_ref(), |el, field| {
@@ -73,29 +73,34 @@ pub fn render_quick_switcher(root: &NodusRoot) -> AnyElement {
                         div()
                             .py(px(8.0))
                             .text_xs()
-                            .text_color(theme::MUTED)
+                            .text_color(theme::active().muted)
                             .text_center()
                             .child("No matching notes"),
                     )
                 }),
         )
-        .child(div().text_xs().text_color(theme::MUTED).child(format!(
-            "{} note{} · ↑↓ to navigate · ⏎ to open · Esc to close",
-            matching.len(),
-            if matching.len() == 1 { "" } else { "s" }
-        )))
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme::active().muted)
+                .child(format!(
+                    "{} note{} · ↑↓ to navigate · ⏎ to open · Esc to close",
+                    matching.len(),
+                    if matching.len() == 1 { "" } else { "s" }
+                )),
+        )
         .into_any_element()
 }
 
 /// Render a single row in the quick switcher list.
 fn render_quick_switcher_row(note: &NoteId, _index: usize, selected: bool) -> AnyElement {
     let fg = if selected {
-        theme::ACCENT_FG
+        theme::active().accent_fg
     } else {
-        theme::FG
+        theme::active().fg
     };
     let bg = if selected {
-        theme::ACCENT
+        theme::active().accent
     } else {
         theme::hsla(0.0, 0.0, 0.0, 0.0)
     };
@@ -111,7 +116,7 @@ fn render_quick_switcher_row(note: &NoteId, _index: usize, selected: bool) -> An
         .items_center()
         .justify_between()
         .cursor_pointer()
-        .hover(|s| s.bg(theme::SURFACE_HOVER))
+        .hover(|s| s.bg(theme::active().surface_hover))
         .child(
             div()
                 .flex()
@@ -123,8 +128,8 @@ fn render_quick_switcher_row(note: &NoteId, _index: usize, selected: bool) -> An
         .when(selected, |el| {
             el.child(crate::app::components::badge(
                 "selected",
-                theme::ACCENT_FG,
-                theme::ACCENT_SOFT,
+                theme::active().accent_fg,
+                theme::active().accent_soft,
             ))
         })
         .into_any_element()

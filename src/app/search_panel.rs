@@ -38,9 +38,9 @@ pub fn render_search_panel(root: &NodusRoot, cx: &mut Context<NodusRoot>) -> Any
         .w(px(520.0))
         .p(px(16.0))
         .rounded(px(8.0))
-        .bg(theme::OVERLAY)
+        .bg(theme::active().overlay)
         .border_1()
-        .border_color(theme::BORDER_STRONG)
+        .border_color(theme::active().border_strong)
         .flex()
         .flex_col()
         .gap(px(10.0))
@@ -48,7 +48,7 @@ pub fn render_search_panel(root: &NodusRoot, cx: &mut Context<NodusRoot>) -> Any
             div()
                 .text_base()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(theme::FG)
+                .text_color(theme::active().fg)
                 .child("Search"),
         )
         .when_some(root.modal_field.as_ref(), |el, field| {
@@ -76,7 +76,7 @@ pub fn render_search_panel(root: &NodusRoot, cx: &mut Context<NodusRoot>) -> Any
                         div()
                             .py(px(8.0))
                             .text_xs()
-                            .text_color(theme::MUTED)
+                            .text_color(theme::active().muted)
                             .text_center()
                             .child(if query.is_empty() {
                                 "Type to search notes"
@@ -91,18 +91,23 @@ pub fn render_search_panel(root: &NodusRoot, cx: &mut Context<NodusRoot>) -> Any
         .child(
             div()
                 .text_xs()
-                .text_color(theme::MUTED)
+                .text_color(theme::active().muted)
                 .child("Use \"exact phrases\", title:meeting, path:projects/ or -exclude"),
         )
-        .child(div().text_xs().text_color(theme::MUTED).child(format!(
-            "{} result{} · ↑↓ to navigate · ⏎ to open · Esc to close",
-            root.search_results.len(),
-            if root.search_results.len() == 1 {
-                ""
-            } else {
-                "s"
-            }
-        )))
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme::active().muted)
+                .child(format!(
+                    "{} result{} · ↑↓ to navigate · ⏎ to open · Esc to close",
+                    root.search_results.len(),
+                    if root.search_results.len() == 1 {
+                        ""
+                    } else {
+                        "s"
+                    }
+                )),
+        )
         .into_any_element()
 }
 
@@ -114,12 +119,12 @@ fn render_search_row(
     cx: &mut Context<NodusRoot>,
 ) -> AnyElement {
     let fg = if selected {
-        theme::ACCENT_FG
+        theme::active().accent_fg
     } else {
-        theme::FG
+        theme::active().fg
     };
     let bg = if selected {
-        theme::ACCENT
+        theme::active().accent
     } else {
         theme::hsla(0.0, 0.0, 0.0, 0.0)
     };
@@ -140,7 +145,7 @@ fn render_search_row(
         .flex_col()
         .gap(px(2.0))
         .cursor_pointer()
-        .hover(|s| s.bg(theme::SURFACE_HOVER))
+        .hover(|s| s.bg(theme::active().surface_hover))
         .child(
             div()
                 .flex()
@@ -159,7 +164,7 @@ fn render_search_row(
             el.child(
                 div()
                     .text_xs()
-                    .text_color(theme::MUTED)
+                    .text_color(theme::active().muted)
                     .child(hit.snippet.clone()),
             )
         })
