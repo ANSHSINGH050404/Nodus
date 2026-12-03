@@ -1,5 +1,6 @@
 [package]
 name = "nodus"
+default-run = "nodus"
 version = "0.2.1"
 edition = "2024"
 rust-version = "1.85"
@@ -10,6 +11,7 @@ repository = "https://github.com/nodus-app/nodus"
 [dependencies]
 anyhow = "1"
 ureq = "=3.5.2"
+sha2 = "0.10.9"
 dirs = "7"
 open = "5"
 pulldown-cmark = "0.13"
@@ -34,7 +36,7 @@ opt-level = 2
 
 [target.'cfg(windows)'.dependencies]
 gpui = { version = "0.2.2", default-features = false }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_SystemInformation"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
 gpui = { version = "0.2.2", features = ["font-kit", "x11", "wayland"] }

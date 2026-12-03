@@ -59,6 +59,18 @@ use crate::workspace::{
     delete_entry, modified_time, move_entry, open_external, read_note, rename_entry,
 };
 
+enum UpdateDownload {
+    Idle,
+    Downloading(u8),
+    Ready(std::sync::Arc<update::StagedUpdate>),
+    Installing,
+}
+
+enum UpdateDownloadEvent {
+    Progress(u8),
+    Finished(anyhow::Result<update::StagedUpdate>),
+}
+
 pub struct NodusRoot {
     pub persisted: Mutex<PersistedState>,
     pub runtime: Option<WorkspaceRuntime>,
@@ -139,6 +151,7 @@ pub struct NodusRoot {
     pub pending_drag_target: Option<PathBuf>,
     pub update_available: Option<update::UpdateInfo>,
     pub checking_update: bool,
+    update_download: UpdateDownload,
 }
 
 impl Focusable for NodusRoot {
@@ -266,6 +279,7 @@ impl NodusRoot {
             pending_drag_target: None,
             update_available: None,
             checking_update: false,
+            update_download: UpdateDownload::Idle,
         };
 
         window.set_window_title("Nodus");
@@ -273,6 +287,20 @@ impl NodusRoot {
             root.load_workspace_async(path, false, window, cx);
         }
         root.check_for_updates(cx, false);
+        cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(3600))
+                    .await;
+                if weak
+                    .update(cx, |this, cx| this.check_for_updates(cx, false))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         root
     }
 
@@ -319,7 +347,7 @@ impl NodusRoot {
     }
 
     pub fn check_for_updates(&mut self, cx: &mut Context<Self>, notify: bool) {
-        if self.checking_update {
+        if self.checking_update || !matches!(self.update_download, UpdateDownload::Idle) {
             return;
         }
         self.checking_update = true;
@@ -363,16 +391,147 @@ impl NodusRoot {
         .detach();
     }
 
-    pub fn open_update(&mut self, cx: &mut Context<Self>) {
-        if let Some(info) = &self.update_available {
-            let url = info
-                .installer_url
-                .clone()
-                .unwrap_or_else(|| info.release_url.clone());
-            let _ = open::that(&url);
-        } else {
-            self.check_for_updates(cx, true);
+    fn save_for_update(&mut self, cx: &mut Context<Self>) -> bool {
+        let dirty: Vec<_> = self
+            .open_tabs
+            .iter()
+            .filter_map(|tab| match tab {
+                TabItem::Note(tab)
+                    if tab
+                        .editor
+                        .as_ref()
+                        .is_some_and(|editor| editor.read(cx).is_dirty()) =>
+                {
+                    Some(tab.note.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        for note in dirty {
+            if !self.save_note(&note, cx) {
+                return false;
+            }
         }
+        self.save_session_state();
+        let result = self.persisted.lock().unwrap().save();
+        if let Err(error) = result {
+            self.push_toast(
+                ToastKind::Error,
+                format!("Could not save workspace before update: {error}"),
+                cx,
+            );
+            return false;
+        }
+        true
+    }
+
+    pub fn open_update(&mut self, cx: &mut Context<Self>) {
+        match &self.update_download {
+            UpdateDownload::Downloading(_) | UpdateDownload::Installing => return,
+            UpdateDownload::Ready(_) => {
+                let UpdateDownload::Ready(staged) = &self.update_download else {
+                    return;
+                };
+                let staged = staged.clone();
+                if !self.save_for_update(cx) {
+                    return;
+                }
+                self.update_download = UpdateDownload::Installing;
+                cx.notify();
+                cx.spawn(async move |weak, cx| {
+                    let job = staged.clone();
+                    let result = cx.background_executor().spawn(async move { update::launch_install(&job) }).await;
+                    let _ = weak.update(cx, |this, cx| {
+                        match result {
+                            Ok(()) if this.save_for_update(cx) => cx.quit(),
+                            Ok(()) => {
+                                cx.spawn(async move |weak, cx| {
+                                    let job = staged.clone();
+                                    let result = cx.background_executor().spawn(async move { update::cancel_install(&job) }).await;
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.update_download = UpdateDownload::Ready(staged);
+                                        if let Err(error) = result {
+                                            this.push_toast(ToastKind::Error, format!("Could not cancel update helper: {error}. Keep Nodus open and retry after the helper exits."), cx);
+                                        }
+                                        cx.notify();
+                                    });
+                                }).detach();
+                            }
+                            Err(error) => {
+                                this.update_download = UpdateDownload::Ready(staged);
+                                this.push_toast(ToastKind::Error, format!("Could not start update: {error}"), cx);
+                            }
+                        }
+                        cx.notify();
+                    });
+                }).detach();
+                return;
+            }
+            UpdateDownload::Idle => {}
+        }
+        let Some(info) = self.update_available.clone() else {
+            self.check_for_updates(cx, true);
+            return;
+        };
+        if !cfg!(target_os = "windows") {
+            if let Err(error) = open::that(&info.release_url) {
+                self.push_toast(
+                    ToastKind::Error,
+                    format!("Could not open release downloads: {error}"),
+                    cx,
+                );
+            }
+            return;
+        }
+        self.update_download = UpdateDownload::Downloading(0);
+        cx.notify();
+        cx.spawn(async move |weak, cx| {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            cx.background_executor().spawn(async move {
+                let progress = sender.clone();
+                let result = update::download(&info, move |percent| {
+                    let _ = progress.send(UpdateDownloadEvent::Progress(percent));
+                });
+                let _ = sender.send(UpdateDownloadEvent::Finished(result));
+            }).detach();
+            loop {
+                match receiver.try_recv() {
+                    Ok(UpdateDownloadEvent::Progress(percent)) => {
+                        if weak.update(cx, |this, cx| {
+                            this.update_download = UpdateDownload::Downloading(percent);
+                            cx.notify();
+                        }).is_err() { break; }
+                    }
+                    Ok(UpdateDownloadEvent::Finished(result)) => {
+                        let _ = weak.update(cx, |this, cx| {
+                            match result {
+                                Ok(staged) => {
+                                    this.push_toast(ToastKind::Success, format!("Nodus {} is ready. Click Restart to update.", staged.version()), cx);
+                                    this.update_download = UpdateDownload::Ready(std::sync::Arc::new(staged));
+                                }
+                                Err(error) => {
+                                    this.update_download = UpdateDownload::Idle;
+                                    this.push_toast(ToastKind::Error, format!("Update download failed: {error}. Click the update button to retry."), cx);
+                                }
+                            }
+                            cx.notify();
+                        });
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        cx.background_executor().timer(Duration::from_millis(100)).await;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.update_download = UpdateDownload::Idle;
+                            this.push_toast(ToastKind::Error, "Update download stopped. Please retry.", cx);
+                            cx.notify();
+                        });
+                        break;
+                    }
+                }
+            }
+        }).detach();
     }
 
     pub fn load_workspace_async(
@@ -2990,6 +3149,8 @@ impl NodusRoot {
             .and_then(|t| t.note())
             .is_some_and(|n| n.reading);
 
+        let update_ready = matches!(self.update_download, UpdateDownload::Ready(_));
+
         div()
             .h(px(theme::HEADER_HEIGHT))
             .px(px(10.0))
@@ -3156,11 +3317,16 @@ impl NodusRoot {
                     )
                     .child(
                         div()
-                            .id("hdr-update")
-                            .w(px(26.0))
+                            .id(if update_ready {
+                                "hdr-update-restart"
+                            } else {
+                                "hdr-update"
+                            })
+                            .px(px(8.0))
                             .h(px(26.0))
                             .rounded(px(5.0))
                             .flex()
+                            .gap(px(6.0))
                             .items_center()
                             .justify_center()
                             .when(self.update_available.is_some(), |el| {
@@ -3168,8 +3334,26 @@ impl NodusRoot {
                             })
                             .cursor_pointer()
                             .hover(|s| s.bg(self.theme.surface_hover))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_update(cx);
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if update_ready
+                                    == matches!(this.update_download, UpdateDownload::Ready(_))
+                                {
+                                    this.open_update(cx);
+                                }
+                            }))
+                            .child(div().text_xs().child(match &self.update_download {
+                                UpdateDownload::Downloading(percent) => {
+                                    format!("Downloading {percent}%")
+                                }
+                                UpdateDownload::Ready(_) => "Restart to update".to_string(),
+                                UpdateDownload::Installing => "Preparing restart…".to_string(),
+                                UpdateDownload::Idle if self.checking_update => {
+                                    "Checking…".to_string()
+                                }
+                                UpdateDownload::Idle if self.update_available.is_some() => {
+                                    "Download update".to_string()
+                                }
+                                UpdateDownload::Idle => "Check for updates".to_string(),
                             }))
                             .child(icon(
                                 if self.checking_update {
