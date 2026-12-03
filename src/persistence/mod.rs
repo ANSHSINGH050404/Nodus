@@ -60,6 +60,8 @@ fn default_graph_motion() -> bool {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppState {
+    #[serde(skip)]
+    storage_path: Option<PathBuf>,
     pub last_workspace: Option<PathBuf>,
     pub recent_workspaces: Vec<PathBuf>,
     /// Global graph presentation preferences.
@@ -88,9 +90,12 @@ impl AppState {
     /// is preserved as `state.corrupt.json` instead of being deleted.
     pub fn load_from(path: &Path) -> Self {
         let Ok(contents) = fs::read_to_string(path) else {
-            return Self::default();
+            return Self {
+                storage_path: Some(path.to_path_buf()),
+                ..Self::default()
+            };
         };
-        match serde_json::from_str(&contents) {
+        let mut state: Self = match serde_json::from_str(&contents) {
             Ok(state) => state,
             Err(_) => {
                 let corrupt = path.with_extension("corrupt.json");
@@ -98,12 +103,17 @@ impl AppState {
                 let _ = fs::rename(path, corrupt);
                 Self::default()
             }
-        }
+        };
+        state.storage_path = Some(path.to_path_buf());
+        state
     }
 
     pub fn save(&self) -> Result<()> {
-        let path =
-            Self::default_path().context("this system has no config directory for Nodus state")?;
+        let path = self
+            .storage_path
+            .clone()
+            .or_else(Self::default_path)
+            .context("this system has no config directory for Nodus state")?;
         self.save_to(&path)
     }
 
@@ -225,6 +235,22 @@ mod tests {
         assert!(state.last_workspace.is_none());
         assert!(state.recent_workspaces.is_empty());
         assert!(state.sessions.is_empty());
+    }
+
+    #[test]
+    fn saving_loaded_state_keeps_its_explicit_storage_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("isolated/state.json");
+        let mut state = AppState::load_from(&path);
+        state.graph_sound = true;
+        state.save().unwrap();
+        assert!(AppState::load_from(&path).graph_sound);
+        let json = fs::read_to_string(&path).unwrap();
+        assert!(!json.contains("storage_path"));
+        let mut reloaded = AppState::load_from(&path);
+        reloaded.graph_sound = false;
+        reloaded.save().unwrap();
+        assert!(!AppState::load_from(&path).graph_sound);
     }
 
     #[test]
