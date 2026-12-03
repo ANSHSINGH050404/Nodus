@@ -4,7 +4,9 @@
 use anyhow::{Context, Result, ensure};
 use semver::Version;
 use serde::Deserialize;
-use std::{path::PathBuf, sync::Mutex, time::Duration};
+#[cfg(windows)]
+use std::path::PathBuf;
+use std::{sync::Mutex, time::Duration};
 
 #[path = "update_handoff.rs"]
 mod handoff;
@@ -119,7 +121,9 @@ fn validate_asset_url(url: &str, version: &str, filename: &str) -> Result<()> {
 #[derive(Debug)]
 pub struct StagedUpdate {
     version: String,
+    #[cfg(windows)]
     installer: PathBuf,
+    #[cfg(windows)]
     sha256: String,
     directory: Mutex<Option<tempfile::TempDir>>,
     helper_process: Mutex<Option<std::process::Child>>,
@@ -251,7 +255,9 @@ pub fn download(info: &UpdateInfo, on_progress: impl Fn(u8)) -> Result<StagedUpd
     on_progress(100);
     Ok(StagedUpdate {
         version: info.version.clone(),
+        #[cfg(windows)]
         installer,
+        #[cfg(windows)]
         sha256,
         directory: Mutex::new(Some(directory)),
         helper_process: Mutex::new(None),
