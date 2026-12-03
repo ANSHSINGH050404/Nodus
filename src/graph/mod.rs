@@ -1,12 +1,15 @@
 //! The note graph and a deterministic force-directed layout.
 //!
 //! The graph is derived from resolved WikiLinks. It is a snapshot: rebuild it
-//! after the link index changes. Layout is pure math and runs off the UI thread.
+//! after the link index changes. The interactive view keeps a deterministic,
+//! settling simulation; the pure static layout remains available to callers.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use crate::backlinks::{LinkIndex, LinkResolution};
 use crate::notes::NoteId;
+
+pub mod simulation;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GraphNode {

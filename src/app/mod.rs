@@ -4,6 +4,7 @@ pub mod actions;
 pub mod assets;
 pub mod components;
 pub mod editor;
+mod graph_view;
 pub mod math;
 pub mod quick_switcher;
 pub mod reading;
@@ -104,15 +105,21 @@ pub struct NodusRoot {
     pub graph_open: bool,
     pub graph_local: bool,
     pub graph_cache: Option<crate::graph::Graph>,
-    pub graph_cache_layout: Option<crate::graph::GraphLayout>,
+    graph_simulation: crate::graph::simulation::GraphSimulation,
+    graph_gesture: graph_view::GraphGesture,
+    graph_selected: Option<NoteId>,
+    graph_suppress_click: bool,
+    graph_viewport: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+    graph_focus: FocusHandle,
+    graph_last_tick: Instant,
+    graph_camera_zoom: f32,
+    graph_camera_pan: (f32, f32),
+    graph_total_nodes: usize,
     pub graph_cache_revision: u64,
     pub graph_cache_local: bool,
     pub graph_cache_active: Option<NoteId>,
     pub graph_pan: (f32, f32),
     pub graph_zoom: f32,
-    graph_opened_at: Instant,
-    pub graph_dragging: bool,
-    pub graph_drag_last: Option<(f32, f32)>,
     pub graph_hovered: Option<NoteId>,
     pub graph_depth: usize,
     pub theme: Theme,
@@ -228,15 +235,21 @@ impl NodusRoot {
             graph_open: false,
             graph_local: false,
             graph_cache: None,
-            graph_cache_layout: None,
+            graph_simulation: crate::graph::simulation::GraphSimulation::new(),
+            graph_gesture: graph_view::GraphGesture::Idle,
+            graph_selected: None,
+            graph_suppress_click: false,
+            graph_viewport: Default::default(),
+            graph_focus: cx.focus_handle(),
+            graph_last_tick: Instant::now(),
+            graph_camera_zoom: 1.0,
+            graph_camera_pan: (0.0, 0.0),
+            graph_total_nodes: 0,
             graph_cache_revision: 0,
             graph_cache_local: false,
             graph_cache_active: None,
             graph_pan: (0.0, 0.0),
             graph_zoom: 1.0,
-            graph_opened_at: Instant::now(),
-            graph_dragging: false,
-            graph_drag_last: None,
             graph_hovered: None,
             graph_depth: 2,
             theme: Theme::dark(),
@@ -836,13 +849,15 @@ impl NodusRoot {
         self.file_filter_field
             .update(cx, |field, cx| field.set_text("", false, cx));
         self.graph_cache = None;
-        self.graph_cache_layout = None;
+        self.graph_simulation = crate::graph::simulation::GraphSimulation::new();
+        self.graph_selected = None;
+        self.graph_camera_zoom = 1.0;
+        self.graph_camera_pan = (0.0, 0.0);
         self.graph_cache_revision = 0;
         self.graph_cache_active = None;
         self.graph_pan = (0.0, 0.0);
         self.graph_zoom = 1.0;
-        self.graph_dragging = false;
-        self.graph_drag_last = None;
+        self.graph_gesture = graph_view::GraphGesture::Idle;
         self.graph_hovered = None;
         self.graph_depth = 2;
         self.sidebar_search_field
@@ -3566,338 +3581,6 @@ impl NodusRoot {
             )
             .into_any_element(),
         }
-    }
-
-    fn render_graph_view(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let runtime = self.runtime.as_ref().expect("graph requires a workspace");
-        let rev = runtime.index.links_revision();
-        let active = self.active_note().cloned();
-        let needs_rebuild = self.graph_cache.is_none()
-            || self.graph_cache_revision != rev
-            || self.graph_cache_local != self.graph_local
-            || self.graph_cache_active != active;
-        if needs_rebuild {
-            let mut graph = Graph::build(runtime.index.links());
-            if self.graph_local {
-                if let Some(note) = &active {
-                    graph = graph.local(note, self.graph_depth.clamp(1, 3));
-                }
-            }
-            if graph.nodes.len() > 500 {
-                graph.nodes.truncate(500);
-                let visible: HashSet<_> =
-                    graph.nodes.iter().map(|node| node.note.clone()).collect();
-                graph.edges.retain(|edge| {
-                    visible.contains(&edge.source) && visible.contains(&edge.target)
-                });
-            }
-            let layout = crate::graph::layout(&graph, 900.0, 160);
-            self.graph_opened_at = Instant::now();
-            self.graph_cache = Some(graph);
-            self.graph_cache_layout = Some(layout);
-            self.graph_cache_revision = rev;
-            self.graph_cache_local = self.graph_local;
-            self.graph_cache_active = active;
-        }
-        let graph = self.graph_cache.as_ref().unwrap();
-        let positions = self.graph_cache_layout.as_ref().unwrap().positions.clone();
-        if graph.nodes.is_empty() {
-            return div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_sm()
-                .text_color(theme::MUTED)
-                .child("No linked notes yet. Add [[WikiLinks]] to see them in the graph.");
-        }
-
-        const GRAPH_SIZE: f32 = 900.0;
-        let width = (f32::from(window.bounds().size.width)
-            - if self.sidebar_open {
-                self.sidebar_width
-            } else {
-                0.0
-            })
-        .max(240.0);
-        let height = (f32::from(window.bounds().size.height) - 160.0).max(240.0);
-        let progress = (self.graph_opened_at.elapsed().as_secs_f32() / 0.8).min(1.0);
-        if progress < 1.0 {
-            window.request_animation_frame();
-        }
-        let ease = 1.0 - (1.0 - progress).powi(3);
-        let scale = self.graph_zoom.clamp(0.3, 4.0) * (width.min(height) - 80.0) / GRAPH_SIZE
-            * (0.85 + 0.15 * ease);
-        let pan_x = self.graph_pan.0 + (width - GRAPH_SIZE * scale) * 0.5;
-        let pan_y = self.graph_pan.1 + (height - GRAPH_SIZE * scale) * 0.5;
-        let hovered = self.graph_hovered.clone();
-        let neighbor_set: HashSet<NoteId> = hovered
-            .as_ref()
-            .map(|h| graph.neighbors(h).into_iter().cloned().collect())
-            .unwrap_or_default();
-
-        let edges: Vec<(f32, f32, f32, f32, bool)> = graph
-            .edges
-            .iter()
-            .filter_map(|edge| {
-                let a = positions.get(&edge.source)?;
-                let b = positions.get(&edge.target)?;
-                let hot = hovered
-                    .as_ref()
-                    .map(|h| h == &edge.source || h == &edge.target)
-                    .unwrap_or(false);
-                Some((a.x, a.y, b.x, b.y, hot))
-            })
-            .collect();
-
-        let mut node_elements: Vec<AnyElement> = Vec::new();
-        for (idx, node) in graph.nodes.iter().enumerate() {
-            let Some(pos) = positions.get(&node.note) else {
-                continue;
-            };
-            let sx = pos.x * scale + pan_x;
-            let sy = pos.y * scale + pan_y;
-            let is_active = self.active_note() == Some(&node.note);
-            let is_hovered = hovered.as_ref() == Some(&node.note);
-            let is_neighbor = neighbor_set.contains(&node.note);
-            let dimmed = hovered.is_some() && !is_hovered && !is_neighbor && !is_active;
-            let radius =
-                (4.0 + (node.degree as f32).sqrt() * 1.6).clamp(4.0, 14.0) * scale.max(0.6);
-            let color = if is_active || is_hovered || is_neighbor {
-                theme::ACCENT
-            } else {
-                theme::MUTED
-            };
-            let note = node.note.clone();
-            let note_for_click = note.clone();
-            let title = node.title.clone();
-            let degree = node.degree;
-            let node_el = div()
-                .id(("graph-node", idx))
-                .absolute()
-                .left(px(sx - radius))
-                .top(px(sy - radius))
-                .w(px(radius * 2.0))
-                .h(px(radius * 2.0))
-                .rounded_full()
-                .bg(color)
-                .when(is_active, |el| el.border_2().border_color(theme::ACCENT))
-                .when(dimmed, |el| el.opacity(0.2))
-                .cursor_pointer()
-                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                    if *hovered {
-                        this.graph_hovered = Some(note.clone());
-                    } else if this.graph_hovered.as_ref() == Some(&note) {
-                        this.graph_hovered = None;
-                    }
-                    cx.notify();
-                }))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_note(note_for_click.clone(), true, window, cx)
-                }))
-                .into_any_element();
-            node_elements.push(node_el);
-            if is_hovered {
-                let label_el = div()
-                    .absolute()
-                    .left(px(sx + radius + 4.0))
-                    .top(px(sy - 8.0))
-                    .px(px(6.0))
-                    .py(px(3.0))
-                    .rounded(px(4.0))
-                    .bg(theme::SURFACE_2)
-                    .border_1()
-                    .border_color(theme::BORDER)
-                    .text_xs()
-                    .text_color(theme::FG)
-                    .child(format!("{} · {} links", title, degree))
-                    .into_any_element();
-                node_elements.push(label_el);
-            }
-        }
-
-        let local = self.graph_local;
-        let header = div()
-            .h(px(42.0))
-            .px(px(14.0))
-            .border_b_1()
-            .border_color(theme::BORDER)
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(icon("network", 15.0, theme::ACCENT))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme::FG)
-                            .child(if local { "Local graph" } else { "Graph view" }),
-                    )
-                    .child(div().text_xs().text_color(theme::DIM).child(format!(
-                        "{} notes · {} links · {:.0}%",
-                        graph.nodes.len(),
-                        graph.edges.len(),
-                        self.graph_zoom * 100.0
-                    ))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(6.0))
-                    .child(secondary_button("graph-depth-1", "1", self.theme).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.graph_depth = 1;
-                            this.graph_cache = None;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(secondary_button("graph-depth-2", "2", self.theme).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.graph_depth = 2;
-                            this.graph_cache = None;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(secondary_button("graph-depth-3", "3", self.theme).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.graph_depth = 3;
-                            this.graph_cache = None;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(
-                        secondary_button("graph-local", "Local", self.theme).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.graph_local = true;
-                                this.graph_cache = None;
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(
-                        secondary_button("graph-global", "Global", self.theme).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.graph_local = false;
-                                this.graph_cache = None;
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(
-                        secondary_button("graph-reset", "Reset", self.theme).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.graph_pan = (0.0, 0.0);
-                                this.graph_zoom = 1.0;
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(icon_button("graph-close", "x", false, self.theme).on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.toggle_graph(&ToggleGraph, window, cx)
-                        }),
-                    )),
-            );
-
-        let container = div()
-            .id("graph-canvas")
-            .flex_1()
-            .min_h_0()
-            .relative()
-            .overflow_hidden()
-            .bg(theme::BG)
-            .cursor(if self.graph_dragging {
-                gpui::CursorStyle::ClosedHand
-            } else {
-                gpui::CursorStyle::OpenHand
-            })
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
-                    this.graph_dragging = true;
-                    this.graph_drag_last =
-                        Some((f32::from(ev.position.x), f32::from(ev.position.y)));
-                    cx.notify();
-                }),
-            )
-            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
-                if this.graph_dragging {
-                    if let Some((lx, ly)) = this.graph_drag_last {
-                        let dx = f32::from(ev.position.x) - lx;
-                        let dy = f32::from(ev.position.y) - ly;
-                        this.graph_pan.0 += dx;
-                        this.graph_pan.1 += dy;
-                        this.graph_drag_last =
-                            Some((f32::from(ev.position.x), f32::from(ev.position.y)));
-                        cx.notify();
-                    }
-                }
-            }))
-            .on_mouse_up(
-                gpui::MouseButton::Left,
-                cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| {
-                    this.graph_dragging = false;
-                    this.graph_drag_last = None;
-                    cx.notify();
-                }),
-            )
-            .on_scroll_wheel(cx.listener(|this, ev: &gpui::ScrollWheelEvent, _, cx| {
-                let delta_y = match ev.delta {
-                    gpui::ScrollDelta::Lines(p) => p.y * 24.0,
-                    gpui::ScrollDelta::Pixels(p) => f32::from(p.y),
-                };
-                let factor = (-delta_y * 0.002).exp();
-                let old = this.graph_zoom;
-                let new = (old * factor).clamp(0.3, 4.0);
-                if (new - old).abs() > f32::EPSILON {
-                    let c = GRAPH_SIZE * 0.5;
-                    this.graph_pan.0 = c - (c - this.graph_pan.0) * (new / old);
-                    this.graph_pan.1 = c - (c - this.graph_pan.1) * (new / old);
-                    this.graph_zoom = new;
-                    cx.notify();
-                }
-            }))
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| {
-                        for (x1, y1, x2, y2, hot) in &edges {
-                            let x1 = bounds.origin.x + px(*x1 * scale + pan_x);
-                            let y1 = bounds.origin.y + px(*y1 * scale + pan_y);
-                            let x2 = bounds.origin.x + px(*x2 * scale + pan_x);
-                            let y2 = bounds.origin.y + px(*y2 * scale + pan_y);
-                            let mut path = PathBuilder::stroke(px(1.0));
-                            path.move_to(point(x1, y1));
-                            path.line_to(point(x2, y2));
-                            let color = if *hot { theme::ACCENT } else { theme::BORDER };
-                            if let Ok(path) = path.build() {
-                                window.paint_path(path, color);
-                            }
-                        }
-                    },
-                )
-                .absolute()
-                .size_full(),
-            )
-            .children(node_elements);
-
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .child(header)
-            .child(container)
     }
 
     fn render_split_content(&self, _cx: &mut Context<Self>) -> AnyElement {

@@ -202,6 +202,12 @@ Nodus ships with several themes you can cycle through with `Ctrl/Cmd+T`:
 
 The theme toggle button (palette icon) sits in the header next to the graph view button.
 
+The graph lays out linked notes with a settling animation and stops repainting
+when it is still. Click a note to trace its links, drag a note to arrange the
+graph, or drag empty space to pan. Scroll to zoom around the pointer; use **Fit**
+to frame the current graph. Double-click a note or select it and press Enter to
+open it. Arrow keys move the selection and Escape clears it.
+
 ## Split panes
 
 Open a note in two panes side-by-side (vertical split) or stacked (horizontal split):
