@@ -307,6 +307,25 @@ mod tests {
         );
         assert!(!restored.join(".git").exists());
     }
+    #[cfg(unix)]
+    #[test]
+    fn rejects_linked_files_without_reading_outside_workspace() {
+        use std::os::unix::fs::symlink;
+        let workspace = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        fs::write(external.path().join("Private.md"), "outside").unwrap();
+        symlink(
+            external.path().join("Private.md"),
+            workspace.path().join("Linked.md"),
+        )
+        .unwrap();
+        assert!(create_backup(workspace.path(), external.path()).is_err());
+        assert_eq!(
+            fs::read_to_string(external.path().join("Private.md")).unwrap(),
+            "outside"
+        );
+    }
+
     #[test]
     fn corrupt_payload_and_traversal_are_rejected() {
         let workspace = tempfile::tempdir().unwrap();

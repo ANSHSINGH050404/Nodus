@@ -1,4 +1,4 @@
-use gpui::{App, Application, WindowBounds, WindowOptions, bounds, point, px, size};
+use gpui::{App, AppContext, Application, WindowBounds, WindowOptions, bounds, point, px, size};
 use nodus::{
     NoteId,
     app::{NodusRoot, actions::OpenResume, assets::NodusAssets, state::ModalKind},

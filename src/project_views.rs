@@ -498,6 +498,8 @@ mod edit_tests {
         assert_eq!(edited, source.replace("status: todo", "status: done"));
         assert!(edit_property(source, &revision(source), "complex", Some("value")).is_err());
         assert!(edit_property(&edited, &revision(source), "status", Some("later")).is_err());
+        let duplicate = "---\nstatus: one\nstatus: two\n---\nBody";
+        assert!(edit_property(duplicate, &revision(duplicate), "status", Some("three")).is_err());
     }
     #[test]
     fn adds_updates_and_removes_supported_lists() {
