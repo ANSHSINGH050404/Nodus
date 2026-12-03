@@ -508,6 +508,16 @@ impl NoteEditor {
         self.note_edited(cx);
     }
 
+    fn delete_word_backward(
+        &mut self,
+        _: &EditorDeleteWordBackward,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.buffer.delete_word_backward();
+        self.note_edited(cx);
+    }
+
     fn delete_forward(&mut self, _: &EditorDelete, _window: &mut Window, cx: &mut Context<Self>) {
         self.buffer.delete_forward();
         self.note_edited(cx);
@@ -1066,6 +1076,7 @@ impl Render for NoteEditor {
             .on_action(cx.listener(Self::move_end))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::backspace))
+            .on_action(cx.listener(Self::delete_word_backward))
             .on_action(cx.listener(Self::delete_forward))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))

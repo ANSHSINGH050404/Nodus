@@ -885,7 +885,7 @@ impl NodusRoot {
                     );
                 }
             }
-            crate::workspace::FileKind::Image => self.open_image(&relative, cx),
+            crate::workspace::FileKind::Image => self.open_image(&relative, window, cx),
             _ => self.push_toast(
                 ToastKind::Info,
                 "Open this attachment from the file explorer",

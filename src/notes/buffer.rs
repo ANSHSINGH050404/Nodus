@@ -193,7 +193,7 @@ impl NoteBuffer {
 
     pub fn delete_word_backward(&mut self) {
         if self.has_selection() {
-            self.replace_range(self.selection.clone(), "", EditKind::Delete);
+            self.replace_range(self.selection.clone(), "", EditKind::Replace);
             return;
         }
         let cursor = self.cursor();
@@ -215,7 +215,7 @@ impl NoteBuffer {
             start = previous;
         }
         if start < cursor {
-            self.replace_range(start..cursor, "", EditKind::Delete);
+            self.replace_range(start..cursor, "", EditKind::Replace);
         }
     }
 
@@ -719,6 +719,29 @@ mod tests {
         assert_eq!(buffer.text(), "ab");
         buffer.undo();
         assert_eq!(buffer.text(), "abcd");
+    }
+
+    #[test]
+    fn delete_word_backward_removes_word_and_trailing_space() {
+        let mut buffer = buffer("alpha beta gamma ");
+        buffer.delete_word_backward();
+        assert_eq!(buffer.text(), "alpha beta ");
+        buffer.delete_word_backward();
+        assert_eq!(buffer.text(), "alpha ");
+        buffer.undo();
+        assert_eq!(buffer.text(), "alpha beta ");
+        buffer.undo();
+        assert_eq!(buffer.text(), "alpha beta gamma ");
+        assert!(buffer.redo());
+        assert_eq!(buffer.text(), "alpha beta ");
+    }
+
+    #[test]
+    fn delete_word_backward_removes_selection() {
+        let mut buffer = buffer("hello world");
+        buffer.select(0, 5);
+        buffer.delete_word_backward();
+        assert_eq!(buffer.text(), " world");
     }
 
     #[test]

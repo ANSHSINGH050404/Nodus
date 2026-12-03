@@ -1071,7 +1071,7 @@ impl NodusRoot {
         }
     }
 
-    pub fn open_image(&mut self, relative: &Path, cx: &mut Context<Self>) {
+    pub fn open_image(&mut self, relative: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Some(runtime) = &self.runtime else {
             return;
         };
@@ -1089,6 +1089,7 @@ impl NodusRoot {
             }));
         }
         self.active_tab = Some(key);
+        self.focus_active_editor(window, cx);
         cx.notify();
     }
 
@@ -1115,7 +1116,7 @@ impl NodusRoot {
                 }
             }
             FileKind::Image => {
-                self.open_image(relative, cx);
+                self.open_image(relative, window, cx);
             }
             FileKind::Other => {
                 if let Some(runtime) = &self.runtime {
@@ -3895,6 +3896,9 @@ impl NodusRoot {
         };
 
         let right_text: SharedString = match self.active_tab_item() {
+            Some(TabItem::Note(nt)) if nt.reading => {
+                "Reading view · read-only · Ctrl/Cmd+E to edit".into()
+            }
             Some(TabItem::Note(nt)) => {
                 let editor = nt.editor.as_ref().map(|e| e.read(cx));
                 let (cursor, dirty) = editor
@@ -5079,6 +5083,8 @@ impl NodusRoot {
                 "Workspace Health, Project Board, History, Templates",
             ),
             ("Ctrl/Cmd + F / H", "Find / Replace in Note"),
+            ("Ctrl/Cmd + Backspace", "Delete Previous Word"),
+            ("Ctrl/Cmd + Z / Shift + Z", "Undo / Redo"),
             ("Ctrl/Cmd + E", "Toggle Reading / Source Mode"),
             ("Ctrl/Cmd + B", "Toggle Sidebar"),
             ("Ctrl/Cmd + G", "Toggle Graph View"),
@@ -5250,6 +5256,11 @@ fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("end", EditorMoveEnd, Some("NodusEditor")),
         KeyBinding::new("secondary-a", EditorSelectAll, Some("NodusEditor")),
         KeyBinding::new("backspace", EditorBackspace, Some("NodusEditor")),
+        KeyBinding::new(
+            "secondary-backspace",
+            EditorDeleteWordBackward,
+            Some("NodusEditor"),
+        ),
         KeyBinding::new("delete", EditorDelete, Some("NodusEditor")),
         KeyBinding::new("secondary-c", EditorCopy, Some("NodusEditor")),
         KeyBinding::new("secondary-v", EditorPaste, Some("NodusEditor")),

@@ -89,6 +89,7 @@ actions!(
         EditorMoveEnd,
         EditorSelectAll,
         EditorBackspace,
+        EditorDeleteWordBackward,
         EditorDelete,
         EditorCopy,
         EditorPaste,
