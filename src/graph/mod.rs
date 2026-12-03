@@ -323,16 +323,23 @@ fn force_layout(graph: &Graph, size: f32, iterations: u32) -> Vec<Point> {
         }
 
         for (point, displacement) in points.iter_mut().zip(&displacement) {
-            let dx = displacement.x + (center - point.x) * 0.02;
-            let dy = displacement.y + (center - point.y) * 0.02;
+            let dx = displacement.x + (center - point.x) * 1.8;
+            let dy = displacement.y + (center - point.y) * 1.8;
             let length = (dx * dx + dy * dy).sqrt();
             if length > 0.0001 {
                 let step = length.min(temperature);
-                point.x = (point.x + dx / length * step).clamp(margin, size - margin);
-                point.y = (point.y + dy / length * step).clamp(margin, size - margin);
+                point.x += dx / length * step;
+                point.y += dy / length * step;
             }
         }
         temperature *= 0.96;
+    }
+    let extent = points.iter().fold(1.0_f32, |extent, p| {
+        extent.max((p.x - center).abs()).max((p.y - center).abs())
+    });
+    for point in &mut points {
+        point.x = center + (point.x - center) * (center - margin) / extent;
+        point.y = center + (point.y - center) * (center - margin) / extent;
     }
     points
 }

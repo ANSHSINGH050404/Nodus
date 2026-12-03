@@ -98,6 +98,7 @@ pub struct NodusRoot {
     pub graph_cache_active: Option<NoteId>,
     pub graph_pan: (f32, f32),
     pub graph_zoom: f32,
+    graph_opened_at: Instant,
     pub graph_dragging: bool,
     pub graph_drag_last: Option<(f32, f32)>,
     pub graph_hovered: Option<NoteId>,
@@ -220,6 +221,7 @@ impl NodusRoot {
             graph_cache_active: None,
             graph_pan: (0.0, 0.0),
             graph_zoom: 1.0,
+            graph_opened_at: Instant::now(),
             graph_dragging: false,
             graph_drag_last: None,
             graph_hovered: None,
@@ -2943,7 +2945,7 @@ impl Render for NodusRoot {
                     .when(self.sidebar_open, |el| {
                         el.child(render_sidebar(self, window, cx))
                     })
-                    .child(self.render_main_area(cx)),
+                    .child(self.render_main_area(window, cx)),
             )
             .child(self.render_status_bar(cx))
             .when_some(self.modal.clone(), |el, modal| {
@@ -3182,7 +3184,11 @@ impl NodusRoot {
             )
     }
 
-    fn render_main_area(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_main_area(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         div()
             .flex_1()
             .min_w_0()
@@ -3193,7 +3199,7 @@ impl NodusRoot {
             .when(!self.open_tabs.is_empty(), |el| {
                 el.child(self.render_tab_bar(cx))
             })
-            .child(self.render_active_content(cx))
+            .child(self.render_active_content(window, cx))
     }
 
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3269,12 +3275,12 @@ impl NodusRoot {
             }))
     }
 
-    fn render_active_content(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_active_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.runtime.is_none() {
             return self.render_welcome_screen(cx).into_any_element();
         }
         if self.graph_open {
-            return self.render_graph_view(cx).into_any_element();
+            return self.render_graph_view(window, cx).into_any_element();
         }
         match self.active_tab_item() {
             Some(TabItem::Image(image_tab)) => div()
@@ -3369,7 +3375,11 @@ impl NodusRoot {
         }
     }
 
-    fn render_graph_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_graph_view(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let runtime = self.runtime.as_ref().expect("graph requires a workspace");
         let rev = runtime.index.links_revision();
         let active = self.active_note().cloned();
@@ -3392,7 +3402,8 @@ impl NodusRoot {
                     visible.contains(&edge.source) && visible.contains(&edge.target)
                 });
             }
-            let layout = crate::graph::layout(&graph, 620.0, 100);
+            let layout = crate::graph::layout(&graph, 900.0, 160);
+            self.graph_opened_at = Instant::now();
             self.graph_cache = Some(graph);
             self.graph_cache_layout = Some(layout);
             self.graph_cache_revision = rev;
@@ -3412,9 +3423,24 @@ impl NodusRoot {
                 .child("No linked notes yet. Add [[WikiLinks]] to see them in the graph.");
         }
 
-        const GRAPH_SIZE: f32 = 620.0;
-        let scale = self.graph_zoom.clamp(0.3, 4.0);
-        let (pan_x, pan_y) = self.graph_pan;
+        const GRAPH_SIZE: f32 = 900.0;
+        let width = (f32::from(window.bounds().size.width)
+            - if self.sidebar_open {
+                self.sidebar_width
+            } else {
+                0.0
+            })
+        .max(240.0);
+        let height = (f32::from(window.bounds().size.height) - 160.0).max(240.0);
+        let progress = (self.graph_opened_at.elapsed().as_secs_f32() / 0.8).min(1.0);
+        if progress < 1.0 {
+            window.request_animation_frame();
+        }
+        let ease = 1.0 - (1.0 - progress).powi(3);
+        let scale = self.graph_zoom.clamp(0.3, 4.0) * (width.min(height) - 80.0) / GRAPH_SIZE
+            * (0.85 + 0.15 * ease);
+        let pan_x = self.graph_pan.0 + (width - GRAPH_SIZE * scale) * 0.5;
+        let pan_y = self.graph_pan.1 + (height - GRAPH_SIZE * scale) * 0.5;
         let hovered = self.graph_hovered.clone();
         let neighbor_set: HashSet<NoteId> = hovered
             .as_ref()
@@ -3636,7 +3662,7 @@ impl NodusRoot {
                     gpui::ScrollDelta::Lines(p) => p.y * 24.0,
                     gpui::ScrollDelta::Pixels(p) => f32::from(p.y),
                 };
-                let factor = if delta_y < 0.0 { 1.12 } else { 0.89 };
+                let factor = (-delta_y * 0.002).exp();
                 let old = this.graph_zoom;
                 let new = (old * factor).clamp(0.3, 4.0);
                 if (new - old).abs() > f32::EPSILON {
