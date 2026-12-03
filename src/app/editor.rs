@@ -224,6 +224,13 @@ impl NoteEditor {
         self.clamp_scroll();
     }
 
+    pub fn reveal_line(&mut self, line: usize) {
+        let line = line.min(self.buffer.line_count().saturating_sub(1));
+        self.buffer
+            .set_cursor(self.buffer.offset_for_line_col(line, 0));
+        self.scroll_to_line(line);
+    }
+
     pub fn content_width(&self) -> f32 {
         self.content_width
     }

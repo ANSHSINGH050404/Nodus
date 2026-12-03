@@ -396,6 +396,9 @@ pub struct Toast {
 
 #[derive(Clone, Debug)]
 pub enum ModalKind {
+    Resume {
+        brief: crate::resume::ResumeBrief,
+    },
     Settings,
     Bookmarks,
     Backups,

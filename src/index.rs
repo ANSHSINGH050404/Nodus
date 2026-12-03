@@ -45,6 +45,11 @@ impl NoteIndex {
         }
     }
 
+    /// Indexed source text, without triggering a disk read or search rebuild.
+    pub fn note_texts(&self) -> &[(NoteId, String)] {
+        &self.note_texts
+    }
+
     pub fn note_count(&self) -> usize {
         self.links.note_count()
     }

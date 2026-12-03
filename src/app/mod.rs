@@ -16,6 +16,7 @@ pub mod quick_switcher;
 pub mod reading;
 mod recovery_view;
 mod rename_view;
+mod resume_view;
 pub mod search_panel;
 mod settings_view;
 pub mod sidebar;
@@ -113,6 +114,7 @@ pub struct NodusRoot {
     pub scanning: bool,
     pub workspace_setup: WorkspaceSetup,
     pub setup_request: u64,
+    pub previous_session: SessionState,
     pub open_tabs: Vec<TabItem>,
     pub active_tab: Option<TabKey>,
     pub history: NavigationHistory,
@@ -282,6 +284,7 @@ impl NodusRoot {
             scanning: false,
             workspace_setup: WorkspaceSetup::Welcome,
             setup_request: 0,
+            previous_session: SessionState::default(),
             open_tabs: Vec::new(),
             active_tab: None,
             history: NavigationHistory::new(),
@@ -913,6 +916,7 @@ impl NodusRoot {
             s
         };
 
+        self.previous_session = session.clone();
         self.open_tabs.clear();
         self.reading_callouts.clear();
         self.live_preview = session.live_preview;
@@ -3139,6 +3143,7 @@ impl Render for NodusRoot {
             .on_action(cx.listener(Self::open_quick_capture))
             .on_action(cx.listener(Self::open_vault_health))
             .on_action(cx.listener(Self::open_project_board))
+            .on_action(cx.listener(Self::open_resume))
             .on_action(cx.listener(Self::open_note_history))
             .on_action(cx.listener(Self::open_template_picker))
             .on_action(cx.listener(Self::open_developer_workspace))
@@ -4135,6 +4140,7 @@ impl NodusRoot {
                 ModalKind::MentionDestination { note, mention } => self.render_mention_destination(&note, &mention, cx),
                 ModalKind::Settings => self.render_settings(cx),
                 ModalKind::Bookmarks => self.render_bookmarks(cx),
+                ModalKind::Resume { brief } => self.render_resume(&brief, cx),
                 ModalKind::Backups => self.render_backups(cx),
                 ModalKind::BackupRestorePreview { preview } => self.render_backup_restore_preview(&preview, cx),
                 ModalKind::Properties { note } => self.render_properties(&note, cx),
@@ -4940,6 +4946,11 @@ impl NodusRoot {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(self.theme.fg)
                     .child("Commands"),
+            )
+            .child(
+                secondary_button("command-resume", "Resume my thinking", self.theme).on_click(
+                    cx.listener(|this, _, window, cx| this.open_resume(&OpenResume, window, cx)),
+                ),
             )
             .child(
                 secondary_button("command-settings", "Settings and Preferences", self.theme)
