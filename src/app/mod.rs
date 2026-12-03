@@ -3,11 +3,14 @@
 pub mod actions;
 pub mod assets;
 pub mod components;
+mod daily_view;
 pub mod editor;
 mod graph_view;
+mod link_discovery;
 pub mod math;
 pub mod quick_switcher;
 pub mod reading;
+mod recovery_view;
 pub mod search_panel;
 pub mod sidebar;
 pub mod state;
@@ -57,7 +60,7 @@ use crate::update;
 use crate::vault_health::{VaultHealthReport, analyze_vault};
 use crate::workspace::{
     FileKind, Workspace, atomic_write, create_folder, create_note, create_note_with_contents,
-    delete_entry, modified_time, move_entry, open_external, read_note, rename_entry,
+    modified_time, move_entry, open_external, read_note, rename_entry,
 };
 
 enum UpdateDownload {
@@ -74,6 +77,19 @@ enum UpdateDownloadEvent {
 
 pub struct NodusRoot {
     pub persisted: Mutex<PersistedState>,
+    recovery_journal: std::sync::mpsc::Sender<recovery_view::RecoveryJournalJob>,
+    pub link_mentions: Vec<crate::backlinks::UnlinkedMention>,
+    pub link_mentions_pending: bool,
+    pub link_mentions_generation: u64,
+    pub daily_loading: bool,
+    pub daily_generation: u64,
+    pub daily_date: String,
+    pub daily_preferences: crate::daily_notes::DailyPreferences,
+    pub daily_tasks: Vec<crate::daily_notes::DailyTask>,
+    pub daily_calendar_year: i32,
+    pub daily_calendar_month: u32,
+    pub daily_folder_field: Entity<TextField>,
+    pub daily_template_field: Entity<TextField>,
     pub runtime: Option<WorkspaceRuntime>,
     pub scanning: bool,
     pub workspace_setup: WorkspaceSetup,
@@ -202,7 +218,23 @@ impl NodusRoot {
                 }
             },
         );
+        let daily_preferences = persisted.daily_preferences.clone();
+        let daily_folder_field = cx.new(|cx| TextField::new("Daily note folder", cx));
+        let daily_template_field = cx.new(|cx| TextField::new("Daily template", cx));
         let mut root = Self {
+            recovery_journal: recovery_view::start_journal_worker(),
+            link_mentions: Vec::new(),
+            link_mentions_pending: false,
+            link_mentions_generation: 0,
+            daily_loading: false,
+            daily_generation: 0,
+            daily_date: local_date_string(),
+            daily_preferences,
+            daily_tasks: Vec::new(),
+            daily_calendar_year: 0,
+            daily_calendar_month: 0,
+            daily_folder_field,
+            daily_template_field,
             persisted: Mutex::new(persisted),
             runtime: None,
             scanning: false,
@@ -609,11 +641,12 @@ impl NodusRoot {
                 match result {
                     Ok(runtime) => {
                         this.apply_loaded_workspace(runtime, cx);
-                        let _ = window_handle.update(cx, |_, window, _| {
+                        let _ = window_handle.update(cx, |_, window, cx| {
                             if let Some(rt) = &this.runtime {
                                 window
                                     .set_window_title(&format!("{} — Nodus", rt.workspace.name()));
                             }
+                            this.focus_active_editor(window, cx);
                         });
                     }
                     Err(err) => {
@@ -743,8 +776,9 @@ impl NodusRoot {
                                 }
                                 this.workspace_setup = WorkspaceSetup::Welcome;
                                 this.apply_loaded_workspace(runtime, cx);
-                                let _ = window_handle.update(cx, |_, window, _| {
-                                    window.set_window_title("Welcome — Nodus")
+                                let _ = window_handle.update(cx, |_, window, cx| {
+                                    window.set_window_title("Welcome — Nodus");
+                                    this.focus_active_editor(window, cx);
                                 });
                             }
                             Ok(None) => this.begin_setup_scan(setup_path, WorkspaceIntent::Open, cx),
@@ -810,8 +844,10 @@ impl NodusRoot {
                         }
                         if let Some(runtime) = &this.runtime {
                             let title = format!("{} — Nodus", runtime.workspace.name());
-                            let _ = window_handle
-                                .update(cx, |_, window, _| window.set_window_title(&title));
+                            let _ = window_handle.update(cx, |_, window, cx| {
+                                window.set_window_title(&title);
+                                this.focus_active_editor(window, cx);
+                            });
                         }
                         cx.notify();
                     });
@@ -866,6 +902,7 @@ impl NodusRoot {
         self.backlinks_open = session.backlinks_open;
         self.graph_open = session.graph_open;
         self.runtime = Some(runtime);
+        self.notify_recovery_available(cx);
         self.rebuild_tree_rows();
 
         let tabs_to_open = std::mem::take(&mut session.tabs);
@@ -926,11 +963,23 @@ impl NodusRoot {
         let _ = persisted.save();
     }
 
+    /// Focus the active note's editor, or the root view while reading so
+    /// navigation and undo actions still receive keyboard input.
+    fn focus_active_editor(&self, window: &mut Window, cx: &mut App) {
+        let target = self
+            .active_tab_item()
+            .and_then(|tab| tab.note())
+            .filter(|note| !note.reading)
+            .and_then(|note| note.editor.as_ref())
+            .map(|editor| editor.read(cx).focus_handle(cx));
+        window.focus(target.as_ref().unwrap_or(&self.focus_handle));
+    }
+
     pub fn open_note(
         &mut self,
         note: NoteId,
         record_history: bool,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.active_note() != Some(&note) {
@@ -941,6 +990,7 @@ impl NodusRoot {
             .and_then(|t| t.note())
             .is_some_and(|n| n.reading);
         self.open_note_internal(note, default_reading, record_history, cx);
+        self.focus_active_editor(window, cx);
         self.save_session_state();
         cx.notify();
     }
@@ -1073,7 +1123,7 @@ impl NodusRoot {
         cx.notify();
     }
 
-    pub fn close_tab_by_key(&mut self, key: &TabKey, cx: &mut Context<Self>) {
+    pub fn close_tab_by_key(&mut self, key: &TabKey, window: &mut Window, cx: &mut Context<Self>) {
         let Some(idx) = self.open_tabs.iter().position(|t| &t.key() == key) else {
             return;
         };
@@ -1091,6 +1141,7 @@ impl NodusRoot {
                 self.active_tab = Some(self.open_tabs[next_idx].key());
             }
         }
+        self.focus_active_editor(window, cx);
         self.save_session_state();
         cx.notify();
     }
@@ -1404,34 +1455,7 @@ impl NodusRoot {
         let Some(ModalKind::DeleteConfirm { relative, .. }) = self.modal.clone() else {
             return;
         };
-        let Some(runtime) = &self.runtime else {
-            return;
-        };
-        let root = runtime.workspace.root().to_path_buf();
-        match delete_entry(&root, &relative) {
-            Ok(()) => {
-                self.open_tabs.retain(|tab| match tab.key() {
-                    TabKey::Note(id) => !id.as_path().starts_with(&relative),
-                    TabKey::Image(path) => !path.starts_with(&relative),
-                });
-                if let Some(active) = &self.active_tab {
-                    if !self.open_tabs.iter().any(|t| &t.key() == active) {
-                        self.active_tab = self.open_tabs.last().map(TabItem::key);
-                    }
-                }
-                if let Some(note_id) = NoteId::parse(&relative) {
-                    self.history.remove_note(&note_id);
-                }
-                if self.selected_entry.as_ref() == Some(&relative) {
-                    self.selected_entry = None;
-                }
-                self.dismiss_modal(window, cx);
-                self.refresh_workspace_sync(cx);
-                self.save_session_state();
-                self.push_toast(ToastKind::Success, "Moved to recycle bin", cx);
-            }
-            Err(err) => self.push_toast(ToastKind::Error, err.to_string(), cx),
-        }
+        self.trash_workspace_entry(relative, window, cx);
     }
 
     pub fn refresh_workspace_sync(&mut self, cx: &mut Context<Self>) {
@@ -1573,6 +1597,7 @@ impl NodusRoot {
     }
 
     fn schedule_autosave(&mut self, note: NoteId, cx: &mut Context<Self>) {
+        self.journal_draft(note.clone(), cx);
         let Some(tab) = self.open_tabs.iter_mut().find_map(|tab| match tab {
             TabItem::Note(tab) if tab.note == note => Some(tab),
             _ => None,
@@ -1715,6 +1740,7 @@ impl NodusRoot {
             tab.last_edit_at = None;
         }
         editor.update(cx, |editor, _| editor.mark_saved());
+        self.clear_journal_draft(note);
         cx.notify();
         true
     }
@@ -1938,13 +1964,13 @@ impl NodusRoot {
         cx.notify();
     }
 
-    pub fn close_active_tab(&mut self, _: &CloseTab, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn close_active_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(key) = self.active_tab.clone() {
-            self.close_tab_by_key(&key, cx);
+            self.close_tab_by_key(&key, window, cx);
         }
     }
 
-    pub fn next_tab(&mut self, _: &NextTab, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
         if self.open_tabs.len() <= 1 {
             return;
         }
@@ -1953,12 +1979,13 @@ impl NodusRoot {
         {
             let next = (idx + 1) % self.open_tabs.len();
             self.active_tab = Some(self.open_tabs[next].key());
+            self.focus_active_editor(window, cx);
             self.save_session_state();
             cx.notify();
         }
     }
 
-    pub fn prev_tab(&mut self, _: &PrevTab, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
         if self.open_tabs.len() <= 1 {
             return;
         }
@@ -1971,6 +1998,7 @@ impl NodusRoot {
                 idx - 1
             };
             self.active_tab = Some(self.open_tabs[prev].key());
+            self.focus_active_editor(window, cx);
             self.save_session_state();
             cx.notify();
         }
@@ -2452,7 +2480,7 @@ impl NodusRoot {
     pub fn toggle_reading(
         &mut self,
         _: &ToggleReading,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(tab) = self.active_tab_item_mut()
@@ -2462,6 +2490,7 @@ impl NodusRoot {
             if !note_tab.reading {
                 self.apply_live_preview(false, cx);
             }
+            self.focus_active_editor(window, cx);
             self.save_session_state();
             cx.notify();
         }
@@ -2490,47 +2519,13 @@ impl NodusRoot {
             tab.reading = false;
         }
         self.apply_live_preview(enabled, cx);
-        if let Some(editor) = self
-            .active_tab_item()
-            .and_then(|tab| tab.note())
-            .and_then(|tab| tab.editor.as_ref())
-        {
-            window.focus(&editor.read(cx).focus_handle(cx));
-        }
+        self.focus_active_editor(window, cx);
         self.save_session_state();
         cx.notify();
     }
 
     pub fn open_daily_note(&mut self, _: &DailyNote, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(runtime) = &self.runtime else {
-            return;
-        };
-        let root = runtime.workspace.root().to_path_buf();
-        let date = local_date_string();
-        let note =
-            NoteId::parse(format!("Daily/{date}.md")).expect("generated daily note path is valid");
-        if !note.to_absolute(&root).exists() {
-            if !root.join("Daily").is_dir() {
-                if let Err(error) = create_folder(&root, Path::new(""), "Daily") {
-                    self.push_toast(
-                        ToastKind::Error,
-                        format!("Could not create Daily folder: {error}"),
-                        cx,
-                    );
-                    return;
-                }
-            }
-            if let Err(error) = create_note_with_contents(&root, Path::new("Daily"), &date, "") {
-                self.push_toast(
-                    ToastKind::Error,
-                    format!("Could not create daily note: {error}"),
-                    cx,
-                );
-                return;
-            }
-            self.refresh_workspace_sync(cx);
-        }
-        self.open_note(note, true, window, cx);
+        self.open_daily_date(local_date_string(), window, cx);
     }
 
     pub fn show_command_palette(
@@ -3029,11 +3024,12 @@ impl NodusRoot {
     pub fn focus_primary_action(
         &mut self,
         _: &crate::app::actions::FocusPrimary,
-        _window: &mut gpui::Window,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(key) = &self.split_primary {
             self.active_tab = Some(key.clone());
+            self.focus_active_editor(window, cx);
             cx.notify();
         }
     }
@@ -3042,11 +3038,12 @@ impl NodusRoot {
     pub fn focus_secondary_action(
         &mut self,
         _: &crate::app::actions::FocusSecondary,
-        _window: &mut gpui::Window,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(key) = &self.split_secondary {
             self.active_tab = Some(key.clone());
+            self.focus_active_editor(window, cx);
             cx.notify();
         }
     }
@@ -3445,12 +3442,13 @@ impl NodusRoot {
                     .gap(px(6.0))
                     .cursor_pointer()
                     .hover(|s| if is_active { s } else { s.bg(theme::SURFACE_2) })
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.active_tab = Some(select_key.clone());
                         if let Some(note) = select_key.note() {
                             this.selected_entry = Some(note.as_path().to_path_buf());
                             this.history.visit(note.clone());
                         }
+                        this.focus_active_editor(window, cx);
                         this.save_session_state();
                         cx.notify();
                     }))
@@ -3483,9 +3481,9 @@ impl NodusRoot {
                             .items_center()
                             .justify_center()
                             .hover(|s| s.bg(theme::active().surface_hover))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.close_tab_by_key(&close_key, cx);
+                                this.close_tab_by_key(&close_key, window, cx);
                             }))
                             .child(icon("x", 11.0, theme::active().dim)),
                     )
@@ -3563,7 +3561,8 @@ impl NodusRoot {
                             .map(|_| rt.index.links().backlinks(&note_tab.note).to_vec())
                     })
                     .unwrap_or_default();
-                let show_backlinks = self.backlinks_open && !backlinks.is_empty();
+                let show_backlinks = self.backlinks_open;
+                let discovery_note = note_tab.note.clone();
                 div()
                     .flex_1()
                     .min_h_0()
@@ -3571,7 +3570,18 @@ impl NodusRoot {
                     .flex_col()
                     .child(content)
                     .when(show_backlinks, |el| {
-                        el.child(render_backlinks_panel(&backlinks))
+                        el.child(
+                            secondary_button(
+                                "open-link-discovery",
+                                format!("{} backlinks · Discover mentions", backlinks.len()),
+                                self.theme,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.show_link_discovery(discovery_note.clone(), window, cx)
+                                },
+                            )),
+                        )
                     })
                     .into_any_element()
             }
@@ -3993,7 +4003,7 @@ impl NodusRoot {
                             ),
                     )
                     .child(div().text_sm().text_color(theme::active().muted).child(format!(
-                        "{} '{}' will be moved to the operating system trash.",
+                        "{} '{}' will be kept in Nodus Recovery and Trash until explicitly removed.",
                         if is_folder { "Folder" } else { "File" },
                         relative.display()
                     )))
@@ -4026,6 +4036,11 @@ impl NodusRoot {
                             ),
                     )
                     .into_any_element(),
+                ModalKind::Recovery { drafts, trash } => self.render_recovery(drafts, trash, cx),
+                ModalKind::RecoveryPreview { draft, local_text, disk_text, base_text } => self.render_recovery_preview(draft, local_text, disk_text, base_text, cx),
+                ModalKind::DailyNotes => self.render_daily_notes(cx),
+                ModalKind::LinkDiscovery { note } => self.render_link_discovery(&note, cx),
+                ModalKind::MentionDestination { note, mention } => self.render_mention_destination(&note, &mention, cx),
                 ModalKind::WorkspaceSwitcher => self.render_workspace_switcher(cx),
                 ModalKind::QuickSwitcher => render_quick_switcher(self),
                 ModalKind::SearchPanel => render_search_panel(self, cx),
@@ -4834,6 +4849,30 @@ impl NodusRoot {
                 ),
             )
             .child(
+                secondary_button("command-recovery", "Recovery and Trash", self.theme)
+                    .on_click(cx.listener(|this, _, window, cx| this.show_recovery(window, cx))),
+            )
+            .child(
+                secondary_button(
+                    "command-daily-calendar",
+                    "Daily Notes and Tasks",
+                    self.theme,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.show_daily_notes(window, cx))),
+            )
+            .child(
+                secondary_button(
+                    "command-link-discovery",
+                    "Backlinks and Unlinked Mentions",
+                    self.theme,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if let Some(note) = this.active_note().cloned() {
+                        this.show_link_discovery(note, window, cx);
+                    }
+                })),
+            )
+            .child(
                 secondary_button("command-daily-note", "Open today's daily note", self.theme)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.modal = None;
@@ -5227,26 +5266,6 @@ fn bind_default_keys(cx: &mut App) {
     ]);
 }
 
-fn render_backlinks_panel(backlinks: &[crate::backlinks::Backlink]) -> AnyElement {
-    div()
-        .mt(px(12.0))
-        .pt(px(8.0))
-        .border_t_1()
-        .border_color(theme::active().border)
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(
-            div()
-                .text_xs()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(theme::active().muted)
-                .child("Backlinks"),
-        )
-        .children(backlinks.iter().map(render_backlink_row))
-        .into_any_element()
-}
-
 #[cfg(windows)]
 fn local_date_string() -> String {
     let mut local: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { std::mem::zeroed() };
@@ -5339,32 +5358,4 @@ fn load_extensions() -> TemplateCatalog {
             TemplateCatalog::default()
         }
     }
-}
-
-fn render_backlink_row(bl: &crate::backlinks::Backlink) -> AnyElement {
-    div()
-        .px(px(8.0))
-        .py(px(4.0))
-        .rounded(px(4.0))
-        .bg(theme::SURFACE_2)
-        .border_1()
-        .border_color(theme::active().border)
-        .flex()
-        .flex_col()
-        .gap(px(2.0))
-        .cursor_pointer()
-        .hover(|s| s.bg(theme::active().surface_hover))
-        .child(
-            div()
-                .text_sm()
-                .text_color(theme::active().fg)
-                .child(bl.source.title()),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme::active().muted)
-                .child(bl.snippet.clone()),
-        )
-        .into_any_element()
 }

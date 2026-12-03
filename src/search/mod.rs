@@ -31,6 +31,7 @@ struct Document {
     title_lower: String,
     text: String,
     text_lower: String,
+    tags: Vec<String>,
 }
 
 impl Document {
@@ -40,6 +41,7 @@ impl Document {
             title_lower: title.to_lowercase(),
             text: text.to_string(),
             text_lower: text.to_lowercase(),
+            tags: crate::tags::extract_tags(text),
         }
     }
 
@@ -188,6 +190,8 @@ struct SearchQuery {
     excluded_terms: Vec<String>,
     title_terms: Vec<String>,
     path_terms: Vec<String>,
+    tags: Vec<String>,
+    excluded_tags: Vec<String>,
 }
 
 impl SearchQuery {
@@ -212,6 +216,20 @@ impl SearchQuery {
 
     fn push_token(&mut self, token: &str) {
         let token = token.to_lowercase();
+        if let Some(value) = token.strip_prefix("-tag:") {
+            let value = value.trim_start_matches('#');
+            if !value.is_empty() {
+                self.excluded_tags.push(value.to_string());
+            }
+            return;
+        }
+        if let Some(value) = token.strip_prefix("tag:") {
+            let value = value.trim_start_matches('#');
+            if !value.is_empty() {
+                self.tags.push(value.to_string());
+            }
+            return;
+        }
         let (target, value) = if let Some(value) = token.strip_prefix('-') {
             (&mut self.excluded_terms, value)
         } else if let Some(value) = token.strip_prefix("title:") {
@@ -234,15 +252,20 @@ impl SearchQuery {
             && self.excluded_terms.is_empty()
             && self.title_terms.is_empty()
             && self.path_terms.is_empty()
+            && self.tags.is_empty()
+            && self.excluded_tags.is_empty()
     }
 
     fn matches_filters(&self, note: &NoteId, doc: &Document) -> bool {
-        self.excluded_terms.iter().all(|term| {
-            !doc.title_lower.contains(term.as_str()) && !doc.text_lower.contains(term.as_str())
-        }) && self
-            .title_terms
-            .iter()
-            .all(|term| doc.title_lower.contains(term.as_str()))
+        self.tags.iter().all(|tag| doc.tags.contains(tag))
+            && self.excluded_tags.iter().all(|tag| !doc.tags.contains(tag))
+            && self.excluded_terms.iter().all(|term| {
+                !doc.title_lower.contains(term.as_str()) && !doc.text_lower.contains(term.as_str())
+            })
+            && self
+                .title_terms
+                .iter()
+                .all(|term| doc.title_lower.contains(term.as_str()))
             && (self.path_terms.is_empty() || {
                 let path = note.key();
                 self.path_terms
@@ -324,6 +347,21 @@ mod tests {
             index.insert(note, &title, text);
         }
         index
+    }
+
+    #[test]
+    fn tag_filters_use_semantic_tags_and_support_exclusion() {
+        let mut index = index(&[
+            ("A.md", "---\ntags: [work]\n---\n#active"),
+            ("B.md", "work in prose `#work`"),
+            ("C.md", "#work #archive"),
+        ]);
+        let hits = index.search("tag:work -tag:archive", 10);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].note, note("A.md"));
+        assert_eq!(index.search("tag:#WORK", 10).len(), 2);
+        index.insert(note("A.md"), "A", "no tags");
+        assert_eq!(index.search("tag:work -tag:archive", 10).len(), 0);
     }
 
     #[test]

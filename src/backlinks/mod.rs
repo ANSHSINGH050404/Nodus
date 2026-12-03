@@ -9,6 +9,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::markdown::extract_wikilinks;
 use crate::notes::NoteId;
 
+mod mentions;
+pub use mentions::{UnlinkedMention, link_mention};
+
 /// The result of resolving a WikiLink target.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkResolution {
@@ -49,7 +52,7 @@ pub struct Backlink {
     pub target: String,
     pub heading: Option<String>,
     pub label: Option<String>,
-    /// The source line, trimmed and shortened for display.
+    /// Context from the source paragraph, trimmed and shortened for display.
     pub snippet: String,
 }
 
@@ -75,6 +78,7 @@ struct StoredLink {
 
 #[derive(Clone, Debug, Default)]
 struct SourceDoc {
+    text: String,
     links: Vec<StoredLink>,
 }
 
@@ -107,6 +111,27 @@ impl LinkIndex {
         }
         index.rebuild_edges();
         index
+    }
+
+    /// Plain-text mentions of the target title, with all possible destinations.
+    pub fn unlinked_mentions(&self, target: &NoteId) -> Vec<UnlinkedMention> {
+        let title = target.title();
+        let mut candidates = self
+            .by_stem
+            .get(&title.to_lowercase())
+            .cloned()
+            .unwrap_or_default();
+        candidates.sort();
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+        self.docs
+            .iter()
+            .filter(|(note, _)| *note != target)
+            .flat_map(|(source, doc)| {
+                mentions::find_mentions(source, &doc.text, &title, &candidates)
+            })
+            .collect()
     }
 
     pub fn note_count(&self) -> usize {
@@ -344,13 +369,11 @@ fn extract_doc(text: &str) -> SourceDoc {
         .collect();
     let lines: Vec<&str> = text.lines().collect();
     SourceDoc {
+        text: text.to_string(),
         links: links
             .into_iter()
             .map(|link| {
-                let snippet = lines
-                    .get(link.line)
-                    .map(|line| shorten(line.trim(), 180))
-                    .unwrap_or_default();
+                let snippet = paragraph_context(&lines, link.line);
                 StoredLink {
                     target: link.target,
                     heading: link.heading,
@@ -362,6 +385,21 @@ fn extract_doc(text: &str) -> SourceDoc {
             })
             .collect(),
     }
+}
+
+fn paragraph_context(lines: &[&str], line: usize) -> String {
+    if line >= lines.len() {
+        return String::new();
+    }
+    let mut start = line;
+    while start > 0 && line - start < 2 && !lines[start - 1].trim().is_empty() {
+        start -= 1;
+    }
+    let mut end = line + 1;
+    while end < lines.len() && end - line < 3 && !lines[end].trim().is_empty() {
+        end += 1;
+    }
+    shorten(&lines[start..end].join(" "), 400)
 }
 
 fn resolution_from(notes: &[NoteId]) -> LinkResolution {
@@ -433,6 +471,18 @@ mod tests {
                 .iter()
                 .map(|(path, text)| (note(path), text.to_string())),
         )
+    }
+
+    #[test]
+    fn unlinked_mentions_require_choice_even_when_root_path_matches_title() {
+        let index = index(&[
+            ("Plan.md", "root"),
+            ("Folder/Plan.md", "nested"),
+            ("Source.md", "Plan ahead"),
+        ]);
+        let mentions = index.unlinked_mentions(&note("Plan.md"));
+        assert_eq!(mentions.len(), 1);
+        assert_eq!(mentions[0].candidates.len(), 2);
     }
 
     #[test]

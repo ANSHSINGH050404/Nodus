@@ -302,3 +302,15 @@ behavior, gaps, and the role of this tool.
 MIT. Bundled fonts are licensed under the SIL Open Font License; see
 `assets/fonts/`. Math renderer and font notices are in `resources/licenses/`
 and are included in the Windows installer.
+
+## Recovery, connections, and daily notes (0.2.2)
+
+Open the command palette with Ctrl/Cmd+Shift+P:
+
+- **Recovery and Trash** previews unsaved drafts alongside current disk contents and restores a separate recovered note. Deleted workspace entries remain recoverable until explicitly removed. Recovery storage is local to this device, outside the workspace; it is not a cloud backup.
+- **Backlinks and Unlinked Mentions** opens source context, navigates to the source line, and previews a WikiLink before applying it. Duplicate titles require choosing the destination. Save source edits and refresh before linking.
+- **Daily Notes and Tasks** provides a calendar, folder and template settings, and incomplete tasks from daily notes. Templates support `{{date}}`, `{{title}}`, and `\n` for a new line. Completing a task edits the original Markdown and preserves its history. Ctrl/Cmd+D opens today's note.
+
+Workspace search supports `tag:work`, `-tag:archive`, `path:Projects/`, `title:meeting`, quoted phrases, and excluded terms. Title, Folder, and Tag buttons insert filters. Queries use the open workspace only.
+
+Users upgrading from 0.2.0 or 0.2.1 must download and install 0.2.2 once because those versions have a broken update transport. Windows 0.2.2 supports verified in-app downloads and restart for future releases. macOS upgrades use release downloads.

@@ -96,3 +96,19 @@ _Avoid_: Sync
 The state where a note changed on disk while its tab also has unsaved edits.
 Nodus never resolves a conflict silently.
 _Avoid_: Merge, overwrite
+
+**Recovery draft**:
+A durable copy of unsaved note changes that can be recovered after Nodus closes unexpectedly.
+_Avoid_: Autosave, history version
+
+**Trash entry**:
+A deleted workspace entry retained for recovery until the user explicitly removes its retained copy.
+_Avoid_: History version, draft
+
+**Unlinked mention**:
+An occurrence of a note title in another note that is not already a link and can be converted into a WikiLink after choosing its destination.
+_Avoid_: Backlink, unresolved link
+
+**Daily note**:
+A note associated with one local calendar date, created in the configured daily-note folder using the daily template.
+_Avoid_: Journal entry, diary file

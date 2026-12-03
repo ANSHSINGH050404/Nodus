@@ -3,7 +3,8 @@
 //! Uses the workspace's SearchIndex to find notes matching the query,
 //! ranked by title relevance and body frequency.
 
-use gpui::{AnyElement, Context, Window, div, prelude::*, px};
+use crate::app::components::secondary_button;
+use gpui::{AnyElement, Context, HighlightStyle, StyledText, Window, div, prelude::*, px};
 
 use crate::app::theme;
 use crate::app::{NodusRoot, TextFieldEvent, assets::icon, text_field::TextField};
@@ -55,6 +56,44 @@ pub fn render_search_panel(root: &NodusRoot, cx: &mut Context<NodusRoot>) -> Any
             el.child(field.clone())
         })
         .child(
+            div().flex().flex_wrap().gap(px(6.0)).children(
+                [
+                    ("filter-title", "Title", "title:"),
+                    ("filter-folder", "Folder", "path:"),
+                    ("filter-tag", "Tag", "tag:"),
+                    ("filter-clear", "Clear", ""),
+                ]
+                .into_iter()
+                .map(|(id, label, operator)| {
+                    secondary_button(id, label, root.theme).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            let query = if operator.is_empty() {
+                                String::new()
+                            } else {
+                                format!(
+                                    "{}{}{}",
+                                    this.search_query,
+                                    if this.search_query.is_empty() {
+                                        ""
+                                    } else {
+                                        " "
+                                    },
+                                    operator
+                                )
+                            };
+                            if let Some(field) = &this.modal_field {
+                                field.update(cx, |field, cx| {
+                                    field.set_text(query.clone(), false, cx);
+                                    cx.emit(TextFieldEvent::Changed(query));
+                                });
+                                field.read(cx).focus(window);
+                            }
+                        },
+                    ))
+                }),
+            ),
+        )
+        .child(
             div()
                 .id("workspace-search-results")
                 .overflow_y_scroll()
@@ -89,10 +128,9 @@ pub fn render_search_panel(root: &NodusRoot, cx: &mut Context<NodusRoot>) -> Any
                 }),
         )
         .child(
-            div()
-                .text_xs()
-                .text_color(theme::active().muted)
-                .child("Use \"exact phrases\", title:meeting, path:projects/ or -exclude"),
+            div().text_xs().text_color(theme::active().muted).child(
+                "Use \"exact phrases\", title:meeting, path:projects/, tag:work or -exclude",
+            ),
         )
         .child(
             div()
@@ -161,12 +199,17 @@ fn render_search_row(
                 ),
         )
         .when(!hit.snippet.is_empty(), |el| {
-            el.child(
-                div()
-                    .text_xs()
-                    .text_color(theme::active().muted)
-                    .child(hit.snippet.clone()),
-            )
+            el.child(div().text_xs().text_color(theme::active().muted).child(
+                StyledText::new(hit.snippet.clone()).with_highlights(
+                    (!hit.match_range.is_empty()).then_some((
+                        hit.match_range.clone(),
+                        HighlightStyle {
+                            background_color: Some(theme::active().match_bg),
+                            ..Default::default()
+                        },
+                    )),
+                ),
+            ))
         })
         .child(
             div()
@@ -228,15 +271,45 @@ impl NodusRoot {
                         {
                             return; // superseded by a newer keystroke
                         }
-                        if let Some(rt) = &mut this.runtime {
-                            this.search_results = rt.index.search(&query, 50);
-                        } else {
-                            this.search_results.clear();
-                        }
-                        this.search_selected = 0;
-                        this.search_scroll.scroll_to_item(0);
-                        this.search_pending = false;
-                        cx.notify();
+                        let Some(runtime) = &this.runtime else {
+                            this.search_pending = false;
+                            cx.notify();
+                            return;
+                        };
+                        let mut snapshot = runtime.index.clone();
+                        let revision = runtime.index.links_revision();
+                        let workspace = runtime.workspace.root().to_path_buf();
+                        cx.spawn(async move |weak, cx| {
+                            let hits = cx
+                                .background_executor()
+                                .spawn(async move { snapshot.search(&query, 50) })
+                                .await;
+                            let _ = weak.update(cx, |this, cx| {
+                                if this.search_request_id != request_id
+                                    || !matches!(
+                                        this.modal,
+                                        Some(crate::app::state::ModalKind::SearchPanel)
+                                    )
+                                {
+                                    return;
+                                }
+                                if this.runtime.as_ref().is_none_or(|runtime| {
+                                    runtime.workspace.root() != workspace
+                                        || runtime.index.links_revision() != revision
+                                }) {
+                                    this.search_pending = false;
+                                    this.search_results.clear();
+                                    cx.notify();
+                                    return;
+                                }
+                                this.search_results = hits;
+                                this.search_selected = 0;
+                                this.search_scroll.scroll_to_item(0);
+                                this.search_pending = false;
+                                cx.notify();
+                            });
+                        })
+                        .detach();
                     });
                 })
                 .detach();

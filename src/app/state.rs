@@ -396,6 +396,24 @@ pub struct Toast {
 
 #[derive(Clone, Debug)]
 pub enum ModalKind {
+    Recovery {
+        drafts: Vec<crate::recovery::DraftInfo>,
+        trash: Vec<crate::recovery::TrashInfo>,
+    },
+    RecoveryPreview {
+        draft: crate::recovery::DraftInfo,
+        local_text: String,
+        disk_text: String,
+        base_text: String,
+    },
+    DailyNotes,
+    LinkDiscovery {
+        note: NoteId,
+    },
+    MentionDestination {
+        note: NoteId,
+        mention: crate::backlinks::UnlinkedMention,
+    },
     CreateWorkspaceName {
         parent: PathBuf,
     },
