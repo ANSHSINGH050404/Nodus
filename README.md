@@ -226,6 +226,17 @@ a toast with how many notes were imported and refreshes the workspace index.
 - Markdown files on disk as the source of truth
 - An in-memory index for links and full-text search
 
+## Updates
+
+Nodus checks GitHub Releases at startup. The update button checks again or opens
+the download for a newer release. Installation is manual. A failed check shows
+an error instead of reporting that the installed version is current.
+
+Versions 0.2.0 and 0.2.1 shipped without a working update HTTP client. Users of
+those versions must download the next installer from the website manually to
+receive the corrected checker. Publishing a release cannot repair an updater
+already installed on a user's computer.
+
 ## Build
 
 Windows (MinGW toolchain, which is what this repository is developed against):

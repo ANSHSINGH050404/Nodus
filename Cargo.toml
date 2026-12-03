@@ -9,6 +9,7 @@ repository = "https://github.com/nodus-app/nodus"
 
 [dependencies]
 anyhow = "1"
+ureq = "=3.5.2"
 dirs = "7"
 open = "5"
 pulldown-cmark = "0.13"

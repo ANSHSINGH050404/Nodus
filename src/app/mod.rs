@@ -325,15 +325,24 @@ impl NodusRoot {
         self.checking_update = true;
         cx.notify();
 
-        let http = cx.http_client();
         cx.spawn(async move |weak, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { update::check(http).await })
+                .spawn(async move { update::check() })
                 .await;
 
             let _ = weak.update(cx, |this, cx| {
                 this.checking_update = false;
+                let result = match result {
+                    Ok(result) => result,
+                    Err(error) => {
+                        if notify {
+                            this.push_toast(ToastKind::Error, format!("Could not check for updates: {error}. Try again or visit the download page."), cx);
+                        }
+                        cx.notify();
+                        return;
+                    }
+                };
                 let had_update = result.is_some();
                 this.update_available = result;
 
