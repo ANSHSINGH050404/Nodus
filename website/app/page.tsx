@@ -482,8 +482,8 @@ export default function Home() {
             <span>
               <a href={CHECKSUM_URL}>Verify checksum</a>
               <i>·</i>
-              <a href={RELEASE_NOTES_URL} target="_blank" rel="noreferrer">
-                Release notes <ArrowUpRight size={11} aria-hidden="true" />
+              <a href="/changelog">
+                Changelog <ArrowUpRight size={11} aria-hidden="true" />
               </a>
             </span>
           </div>
@@ -537,8 +537,8 @@ export default function Home() {
             <a href={GITHUB_URL} target="_blank" rel="noreferrer">
               GitHub <ArrowUpRight size={11} aria-hidden="true" />
             </a>
-            <a href={RELEASE_NOTES_URL} target="_blank" rel="noreferrer">
-              Release notes <ArrowUpRight size={11} aria-hidden="true" />
+            <a href="/changelog">
+              Changelog <ArrowUpRight size={11} aria-hidden="true" />
             </a>
           </nav>
           <div className="footer-legal">

@@ -9,7 +9,7 @@ export default function DownloadPage() {
     <main className="download-page">
       <Link className="brand" href="/" aria-label="Nodus home">← Nodus</Link>
       <h1>Download <em>Nodus.</em></h1>
-      <p className="download-version">Version {RELEASE_VERSION} · <a href={RELEASE_NOTES_URL}>Release notes</a></p>
+      <p className="download-version">Version {RELEASE_VERSION} · <Link href="/changelog">Changelog</Link> · <a href={RELEASE_NOTES_URL}>Release notes</a></p>
       <DownloadButton installer />
       <h2 id="platforms">All desktop downloads</h2>
       {downloads.map(({ platform, detail, url, action, instruction, alternate }) => (
