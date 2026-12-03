@@ -62,6 +62,8 @@ fn default_graph_motion() -> bool {
 pub struct AppState {
     #[serde(skip)]
     storage_path: Option<PathBuf>,
+    pub preferences: crate::preferences::Preferences,
+    pub bookmarks: BTreeMap<String, Vec<crate::preferences::Bookmark>>,
     pub daily_preferences: crate::daily_notes::DailyPreferences,
     pub last_workspace: Option<PathBuf>,
     pub recent_workspaces: Vec<PathBuf>,

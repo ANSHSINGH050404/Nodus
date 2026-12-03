@@ -28,12 +28,11 @@ pub enum EditorEvent {
 
 impl EventEmitter<EditorEvent> for NoteEditor {}
 
-const FONT_SIZE: f32 = 15.0;
-const LINE_HEIGHT: f32 = 24.0;
+const DEFAULT_FONT_SIZE: f32 = 15.0;
 const GUTTER_WIDTH: f32 = 30.0;
-const TEXT_X: f32 = GUTTER_WIDTH;
 
 pub struct NoteEditor {
+    font_size: f32,
     live_preview: bool,
     reading_document: OnceCell<Rc<crate::markdown::reading::ReadingDocument>>,
     focus_handle: FocusHandle,
@@ -61,8 +60,9 @@ impl NoteEditor {
     pub fn new(text: impl Into<String>, cx: &mut Context<Self>) -> Self {
         let buffer = NoteBuffer::new(text);
         let (highlighted, line_offsets) = Self::analyze(buffer.text());
-        let content_height = buffer.line_count() as f32 * LINE_HEIGHT;
+        let content_height = buffer.line_count() as f32 * DEFAULT_FONT_SIZE * 1.6;
         Self {
+            font_size: DEFAULT_FONT_SIZE,
             live_preview: false,
             reading_document: OnceCell::new(),
             focus_handle: cx.focus_handle(),
@@ -78,6 +78,31 @@ impl NoteEditor {
             drag_selecting: false,
             drag_start: None,
         }
+    }
+
+    pub fn set_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
+        let size = if size.is_finite() {
+            size.clamp(12.0, 28.0)
+        } else {
+            DEFAULT_FONT_SIZE
+        };
+        if (self.font_size - size).abs() > f32::EPSILON {
+            let first_visible_line = self.scroll_y / self.line_height();
+            self.font_size = size;
+            self.scroll_y = first_visible_line * self.line_height();
+            self.content_height = self.buffer.line_count() as f32 * self.line_height();
+            self.shapes_dirty = true;
+            cx.notify();
+        }
+    }
+
+    fn line_height(&self) -> f32 {
+        self.font_size * 1.6
+    }
+
+    fn text_x(&self) -> f32 {
+        let digits = self.buffer.line_count().max(1).ilog10() + 1;
+        GUTTER_WIDTH.max((digits + 2) as f32 * self.font_size * 0.65)
     }
 
     pub fn text(&self) -> &str {
@@ -158,7 +183,7 @@ impl NoteEditor {
         let (highlighted, line_offsets) = Self::analyze(self.buffer.text());
         self.highlighted = highlighted;
         self.line_offsets = line_offsets;
-        self.content_height = self.buffer.line_count() as f32 * LINE_HEIGHT;
+        self.content_height = self.buffer.line_count() as f32 * self.line_height();
         self.shapes_dirty = true;
         let len = self.buffer.text().len();
         self.buffer
@@ -195,7 +220,7 @@ impl NoteEditor {
 
     /// Scroll so the given line is at the top of the viewport.
     pub fn scroll_to_line(&mut self, line: usize) {
-        self.scroll_y = (line as f32) * LINE_HEIGHT;
+        self.scroll_y = (line as f32) * self.line_height();
         self.clamp_scroll();
     }
 
@@ -262,8 +287,8 @@ impl NoteEditor {
     /// Map a window point to a utf-8 byte offset into the buffer.
     fn byte_for_point(&self, window: &mut Window, position: Point<Pixels>) -> usize {
         let position = position - self.viewport_origin;
-        let line = if LINE_HEIGHT > 0.0 {
-            ((position.y.to_f64() as f32 + self.scroll_y) / LINE_HEIGHT).floor() as usize
+        let line = if self.line_height() > 0.0 {
+            ((position.y.to_f64() as f32 + self.scroll_y) / self.line_height()).floor() as usize
         } else {
             0
         }
@@ -275,11 +300,13 @@ impl NoteEditor {
         let base_color = base_style.color;
         let hl = projection.highlighted.clone();
         let runs = Self::build_runs(&line_text, &hl, base_font, base_color, window);
-        let shaped =
-            window
-                .text_system()
-                .shape_line(line_text.clone().into(), px(FONT_SIZE), &runs, None);
-        let x = px(position.x.to_f64() as f32 - TEXT_X).max(px(0.0));
+        let shaped = window.text_system().shape_line(
+            line_text.clone().into(),
+            px(self.font_size),
+            &runs,
+            None,
+        );
+        let x = px(position.x.to_f64() as f32 - self.text_x()).max(px(0.0));
         let byte = shaped.closest_index_for_x(x).min(line_text.len());
         *self.line_offsets.get(line).unwrap_or(&0) + projection.display_to_source(byte)
     }
@@ -291,18 +318,18 @@ impl NoteEditor {
         let base_style = window.text_style();
         let base_font = base_style.font();
         let base_color = base_style.color;
-        let mut width = GUTTER_WIDTH;
+        let mut width = self.text_x();
         for (index, hl) in self.highlighted.iter().enumerate() {
             let line_text: String = self.line_text(index).to_string();
             let runs = Self::build_runs(&line_text, hl, base_font.clone(), base_color, window);
             let line =
                 window
                     .text_system()
-                    .shape_line(line_text.into(), px(FONT_SIZE), &runs, None);
-            width = width.max(line.width.to_f64() as f32 + TEXT_X);
+                    .shape_line(line_text.into(), px(self.font_size), &runs, None);
+            width = width.max(line.width.to_f64() as f32 + self.text_x());
         }
         self.content_width = width;
-        self.content_height = self.buffer.line_count() as f32 * LINE_HEIGHT;
+        self.content_height = self.buffer.line_count() as f32 * self.line_height();
         self.shapes_dirty = false;
     }
 
@@ -380,7 +407,7 @@ impl NoteEditor {
         let (highlighted, line_offsets) = Self::analyze(text);
         self.highlighted = highlighted;
         self.line_offsets = line_offsets;
-        self.content_height = self.buffer.line_count() as f32 * LINE_HEIGHT;
+        self.content_height = self.buffer.line_count() as f32 * self.line_height();
         self.shapes_dirty = true;
         cx.notify();
         cx.emit(EditorEvent::Edited);
@@ -732,19 +759,25 @@ impl EntityInputHandler for NoteEditor {
         let base_color = base_style.color;
         let hl = projection.highlighted.clone();
         let runs = Self::build_runs(&line_text, &hl, base_font, base_color, window);
-        let shaped =
-            window
-                .text_system()
-                .shape_line(line_text.clone().into(), px(FONT_SIZE), &runs, None);
+        let shaped = window.text_system().shape_line(
+            line_text.clone().into(),
+            px(self.font_size),
+            &runs,
+            None,
+        );
         let line_start = *self.line_offsets.get(line).unwrap_or(&0);
         let start_in = range.start.saturating_sub(line_start);
         let end_in = range.end.saturating_sub(line_start);
         let x1 = shaped.x_for_index(projection.source_to_display(start_in).min(shaped.len()));
         let x2 = shaped.x_for_index(projection.source_to_display(end_in).min(shaped.len()));
-        let top = bounds.origin.y.to_f64() as f32 + (line as f32 * LINE_HEIGHT) - self.scroll_y;
+        let top =
+            bounds.origin.y.to_f64() as f32 + (line as f32 * self.line_height()) - self.scroll_y;
         Some(Bounds::from_corners(
-            point(bounds.origin.x + px(TEXT_X) + x1, px(top)),
-            point(bounds.origin.x + px(TEXT_X) + x2, px(top + LINE_HEIGHT)),
+            point(bounds.origin.x + px(self.text_x()) + x1, px(top)),
+            point(
+                bounds.origin.x + px(self.text_x()) + x2,
+                px(top + self.line_height()),
+            ),
         ))
     }
 
@@ -828,16 +861,17 @@ impl Element for EditorTextElement {
             let scroll_y = editor.scroll_y;
             let viewport = bounds;
             let line_count = editor.buffer.line_count();
-            let content_height = line_count as f32 * LINE_HEIGHT;
+            let content_height = line_count as f32 * editor.line_height();
 
-            let first = if LINE_HEIGHT > 0.0 {
-                (scroll_y / LINE_HEIGHT).floor() as usize
+            let first = if editor.line_height() > 0.0 {
+                (scroll_y / editor.line_height()).floor() as usize
             } else {
                 0
             }
             .min(line_count.saturating_sub(1));
-            let last = if LINE_HEIGHT > 0.0 {
-                ((scroll_y + viewport.size.height.to_f64() as f32) / LINE_HEIGHT).ceil() as usize
+            let last = if editor.line_height() > 0.0 {
+                ((scroll_y + viewport.size.height.to_f64() as f32) / editor.line_height()).ceil()
+                    as usize
                     + 1
             } else {
                 line_count
@@ -850,22 +884,24 @@ impl Element for EditorTextElement {
             let _text = editor.buffer.text();
 
             let mut slots = Vec::with_capacity(last.saturating_sub(first));
-            let mut y = first as f32 * LINE_HEIGHT - scroll_y;
+            let mut y = first as f32 * editor.line_height() - scroll_y;
             for index in first..last {
                 let projection = editor.projection(index);
                 let line_text = projection.text.clone();
                 let hl = projection.highlighted.clone();
                 let runs =
                     NoteEditor::build_runs(&line_text, &hl, base_font.clone(), base_color, window);
-                let line =
-                    window
-                        .text_system()
-                        .shape_line(line_text.into(), px(FONT_SIZE), &runs, None);
+                let line = window.text_system().shape_line(
+                    line_text.into(),
+                    px(editor.font_size),
+                    &runs,
+                    None,
+                );
                 let slot_bounds = Bounds::from_corners(
                     point(viewport.origin.x, viewport.origin.y + px(y)),
                     point(
                         viewport.origin.x + viewport.size.width,
-                        viewport.origin.y + px(y + LINE_HEIGHT),
+                        viewport.origin.y + px(y + editor.line_height()),
                     ),
                 );
                 slots.push(EditorSlot {
@@ -874,7 +910,7 @@ impl Element for EditorTextElement {
                     line,
                     projection,
                 });
-                y += LINE_HEIGHT;
+                y += editor.line_height();
             }
 
             EditorPrepaint {
@@ -896,6 +932,9 @@ impl Element for EditorTextElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let font_size = self.editor.read(cx).font_size;
+        let line_height = self.editor.read(cx).line_height();
+        let text_x = self.editor.read(cx).text_x();
         let focus_handle = self.editor.read(cx).focus_handle.clone();
         window.handle_input(
             &focus_handle,
@@ -934,10 +973,10 @@ impl Element for EditorTextElement {
             let number_line =
                 window
                     .text_system()
-                    .shape_line(number.clone().into(), px(FONT_SIZE), &runs, None);
+                    .shape_line(number.clone().into(), px(font_size), &runs, None);
             let _ = number_line.paint(
                 point(prepaint.viewport.origin.x + px(6.0), slot.bounds.origin.y),
-                px(LINE_HEIGHT),
+                px(line_height),
                 window,
                 cx,
             );
@@ -945,7 +984,7 @@ impl Element for EditorTextElement {
 
         for slot in &prepaint.slots {
             let origin = point(
-                prepaint.viewport.origin.x + px(TEXT_X),
+                prepaint.viewport.origin.x + px(text_x),
                 slot.bounds.origin.y,
             );
             let hl = &slot.projection.highlighted;
@@ -973,7 +1012,7 @@ impl Element for EditorTextElement {
                     window.paint_quad(fill(
                         Bounds::from_corners(
                             point(origin.x + x1, slot.bounds.origin.y),
-                            point(origin.x + x2, slot.bounds.origin.y + px(LINE_HEIGHT)),
+                            point(origin.x + x2, slot.bounds.origin.y + px(line_height)),
                         ),
                         theme::active().selection,
                     ));
@@ -988,7 +1027,7 @@ impl Element for EditorTextElement {
                     window.paint_quad(fill(
                         Bounds::from_corners(
                             point(origin.x + x1, slot.bounds.origin.y),
-                            point(origin.x + x2, slot.bounds.origin.y + px(LINE_HEIGHT)),
+                            point(origin.x + x2, slot.bounds.origin.y + px(line_height)),
                         ),
                         theme::active().code_bg,
                     ));
@@ -1007,14 +1046,14 @@ impl Element for EditorTextElement {
                         point(origin.x + cx_, slot.bounds.origin.y + px(2.0)),
                         point(
                             origin.x + cx_ + px(1.5),
-                            slot.bounds.origin.y + px(LINE_HEIGHT - 4.0),
+                            slot.bounds.origin.y + px(line_height - 4.0),
                         ),
                     ),
                     theme::active().accent,
                 ));
             }
 
-            let _ = slot.line.paint(origin, px(LINE_HEIGHT), window, cx);
+            let _ = slot.line.paint(origin, px(line_height), window, cx);
         }
 
         // Scrollbar thumb.
@@ -1088,7 +1127,7 @@ impl Render for NoteEditor {
             .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
                 let delta = match ev.delta {
                     ScrollDelta::Pixels(p) => p.y.to_f64() as f32,
-                    ScrollDelta::Lines(l) => l.y * LINE_HEIGHT,
+                    ScrollDelta::Lines(l) => l.y * this.line_height(),
                 };
                 this.scroll_y = (this.scroll_y + delta).clamp(0.0, this.content_height);
                 cx.notify();

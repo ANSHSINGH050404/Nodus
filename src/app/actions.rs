@@ -6,6 +6,8 @@ actions!(
     nodus,
     [
         NewNote,
+        OpenSettings,
+        OpenBookmarks,
         NewFolder,
         OpenWorkspace,
         CreateWorkspace,

@@ -2,16 +2,22 @@
 
 pub mod actions;
 pub mod assets;
+mod backup_view;
+mod bookmarks_view;
 pub mod components;
 mod daily_view;
 pub mod editor;
 mod graph_view;
+mod hover_preview;
 mod link_discovery;
 pub mod math;
+mod properties_view;
 pub mod quick_switcher;
 pub mod reading;
 mod recovery_view;
+mod rename_view;
 pub mod search_panel;
+mod settings_view;
 pub mod sidebar;
 pub mod state;
 pub mod tags;
@@ -77,6 +83,19 @@ enum UpdateDownloadEvent {
 
 pub struct NodusRoot {
     pub persisted: Mutex<PersistedState>,
+    pub preferences: crate::preferences::Preferences,
+    pub settings_font_field: Entity<TextField>,
+    pub backup_busy: bool,
+    pub backup_generation: u64,
+    pub property_generation: u64,
+    pub backup_last_path: Option<PathBuf>,
+    pub rename_busy: bool,
+    pub rename_generation: u64,
+    pub property_note: Option<NoteId>,
+    pub property_source: String,
+    pub property_key_field: Entity<TextField>,
+    pub property_value_field: Entity<TextField>,
+    pub property_busy: bool,
     recovery_journal: std::sync::mpsc::Sender<recovery_view::RecoveryJournalJob>,
     pub link_mentions: Vec<crate::backlinks::UnlinkedMention>,
     pub link_mentions_pending: bool,
@@ -221,7 +240,30 @@ impl NodusRoot {
         let daily_preferences = persisted.daily_preferences.clone();
         let daily_folder_field = cx.new(|cx| TextField::new("Daily note folder", cx));
         let daily_template_field = cx.new(|cx| TextField::new("Daily template", cx));
+        let preferences = persisted.preferences.clone().normalized();
+        let settings_font_field = cx.new(|cx| TextField::new("Editor font size", cx));
+        let property_key_field = cx.new(|cx| TextField::new("Property name", cx));
+        let property_value_field = cx.new(|cx| TextField::new("Property value", cx));
+        let initial_theme = theme::ALL_THEMES
+            .iter()
+            .find(|(name, _)| *name == preferences.theme_name)
+            .map(|(_, theme)| *theme)
+            .unwrap_or_else(Theme::dark);
+        theme::set_active(initial_theme);
         let mut root = Self {
+            preferences,
+            settings_font_field,
+            backup_busy: false,
+            backup_generation: 0,
+            property_generation: 0,
+            backup_last_path: None,
+            rename_busy: false,
+            rename_generation: 0,
+            property_note: None,
+            property_source: String::new(),
+            property_key_field,
+            property_value_field,
+            property_busy: false,
             recovery_journal: recovery_view::start_journal_worker(),
             link_mentions: Vec::new(),
             link_mentions_pending: false,
@@ -284,7 +326,7 @@ impl NodusRoot {
             graph_zoom: 1.0,
             graph_hovered: None,
             graph_depth: 2,
-            theme: Theme::dark(),
+            theme: initial_theme,
             split_active: false,
             split_vertical: true,
             split_primary: None,
@@ -901,6 +943,14 @@ impl NodusRoot {
         self.sidebar_width = session.sidebar_width;
         self.backlinks_open = session.backlinks_open;
         self.graph_open = session.graph_open;
+        self.rename_generation = self.rename_generation.wrapping_add(1);
+        self.rename_busy = false;
+        self.backup_generation = self.backup_generation.wrapping_add(1);
+        self.property_generation = self.property_generation.wrapping_add(1);
+        self.backup_busy = false;
+        self.backup_last_path = None;
+        self.property_note = None;
+        self.property_busy = false;
         self.daily_generation = self.daily_generation.wrapping_add(1);
         self.daily_loading = false;
         self.daily_tasks.clear();
@@ -1033,6 +1083,7 @@ impl NodusRoot {
                 let editor = cx.new(|cx| {
                     let mut editor = NoteEditor::new(text, cx);
                     editor.set_live_preview(self.live_preview, cx);
+                    editor.set_font_size(self.preferences.font_size, cx);
                     editor
                 });
                 let edited_note = note.clone();
@@ -1366,6 +1417,12 @@ impl NodusRoot {
                 cx.notify();
             }
             return;
+        }
+        if let ModalKind::RenameEntry { relative, .. } = &modal {
+            if let Some(note) = NoteId::parse(relative).filter(|note| note.is_markdown()) {
+                self.show_note_rename(note, value.trim().to_string(), window, cx);
+                return;
+            }
         }
         let Some(runtime) = &mut self.runtime else {
             return;
@@ -2064,8 +2121,9 @@ impl NodusRoot {
             .position(|n| *n == current)
             .map(|i| (i + 1) % names.len())
             .unwrap_or(0);
-        self.theme = theme::ALL_THEMES[next_index].1;
-        theme::set_active(self.theme);
+        let mut preferences = self.preferences.clone();
+        preferences.theme_name = names[next_index].to_string();
+        self.apply_preferences(preferences, cx);
         self.save_session_state();
         cx.notify();
     }
@@ -2157,6 +2215,14 @@ impl NodusRoot {
             None => return,
         };
 
+        if let Some(note) = NoteId::parse(&source).filter(|note| note.is_markdown()) {
+            if let Some(name) = source.file_name() {
+                if let Some(destination) = NoteId::parse(target.join(name)) {
+                    self.show_note_move(note, destination, window, cx);
+                    return;
+                }
+            }
+        }
         let Some(runtime) = &mut self.runtime else {
             return;
         };
@@ -3104,6 +3170,12 @@ impl Render for NodusRoot {
             .on_key_down(cx.listener(Self::wiki_link_picker_key))
             .on_action(cx.listener(Self::sync_vault))
             .on_action(cx.listener(Self::show_shortcuts))
+            .on_action(
+                cx.listener(|this, _: &OpenSettings, window, cx| this.show_settings(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &OpenBookmarks, window, cx| this.show_bookmarks(window, cx)),
+            )
             .on_action(cx.listener(Self::dismiss_overlay_action))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 if this.resizing_sidebar {
@@ -3326,6 +3398,16 @@ impl NodusRoot {
                             cx.listener(|this, _, window, cx| {
                                 this.toggle_graph(&ToggleGraph, window, cx);
                             }),
+                        ),
+                    )
+                    .child(
+                        secondary_button("hdr-settings", "Settings", self.theme).on_click(
+                            cx.listener(|this, _, window, cx| this.show_settings(window, cx)),
+                        ),
+                    )
+                    .child(
+                        secondary_button("hdr-bookmarks", "Bookmarks", self.theme).on_click(
+                            cx.listener(|this, _, window, cx| this.show_bookmarks(window, cx)),
                         ),
                     )
                     .child(
@@ -4051,6 +4133,12 @@ impl NodusRoot {
                 ModalKind::DailyNotes => self.render_daily_notes(cx),
                 ModalKind::LinkDiscovery { note } => self.render_link_discovery(&note, cx),
                 ModalKind::MentionDestination { note, mention } => self.render_mention_destination(&note, &mention, cx),
+                ModalKind::Settings => self.render_settings(cx),
+                ModalKind::Bookmarks => self.render_bookmarks(cx),
+                ModalKind::Backups => self.render_backups(cx),
+                ModalKind::BackupRestorePreview { preview } => self.render_backup_restore_preview(&preview, cx),
+                ModalKind::Properties { note } => self.render_properties(&note, cx),
+                ModalKind::RenamePreview { plan } => self.render_rename_preview(plan, cx),
                 ModalKind::WorkspaceSwitcher => self.render_workspace_switcher(cx),
                 ModalKind::QuickSwitcher => render_quick_switcher(self),
                 ModalKind::SearchPanel => render_search_panel(self, cx),
@@ -4832,6 +4920,9 @@ impl NodusRoot {
 
     fn render_command_palette(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
+            .id("command-palette")
+            .max_h(px(600.0))
+            .overflow_y_scroll()
             .w(px(420.0))
             .p(px(14.0))
             .rounded(px(9.0))
@@ -4849,6 +4940,30 @@ impl NodusRoot {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(self.theme.fg)
                     .child("Commands"),
+            )
+            .child(
+                secondary_button("command-settings", "Settings and Preferences", self.theme)
+                    .on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))),
+            )
+            .child(
+                secondary_button(
+                    "command-bookmarks",
+                    "Bookmarks and Saved Searches",
+                    self.theme,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.show_bookmarks(window, cx))),
+            )
+            .child(
+                secondary_button("command-backups", "Workspace Backups", self.theme)
+                    .on_click(cx.listener(|this, _, window, cx| this.show_backups(window, cx))),
+            )
+            .child(
+                secondary_button("command-properties", "Edit Note Properties", self.theme)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if let Some(note) = this.active_note().cloned() {
+                            this.show_properties(note, window, cx);
+                        }
+                    })),
             )
             .child(
                 secondary_button("command-new-note", "Create a new note", self.theme).on_click(
@@ -5204,6 +5319,8 @@ fn bind_default_keys(cx: &mut App) {
 
     cx.bind_keys([
         KeyBinding::new("secondary-o", OpenWorkspace, None),
+        KeyBinding::new("secondary-,", OpenSettings, None),
+        KeyBinding::new("secondary-shift-m", OpenBookmarks, None),
         KeyBinding::new("secondary-n", NewNote, None),
         KeyBinding::new("secondary-shift-n", NewFolder, None),
         KeyBinding::new("secondary-s", Save, None),

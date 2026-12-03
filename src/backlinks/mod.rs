@@ -147,6 +147,10 @@ impl LinkIndex {
         self.docs.keys()
     }
 
+    pub fn source(&self, note: &NoteId) -> Option<&str> {
+        self.docs.get(note).map(|doc| doc.text.as_str())
+    }
+
     pub fn contains(&self, note: &NoteId) -> bool {
         self.docs.contains_key(note)
     }

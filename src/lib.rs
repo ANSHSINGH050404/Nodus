@@ -21,3 +21,7 @@ pub use index::NoteIndex;
 pub use notes::{NoteBuffer, NoteId};
 pub use workspace::{FileKind, FileNode, Workspace};
 pub mod daily_notes;
+
+pub mod backup;
+pub mod note_rename;
+pub mod preferences;

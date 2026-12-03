@@ -4,7 +4,8 @@
 //! YAML parser. Only top-level `key: value` pairs, inline scalar lists, and
 //! indented `- item` lists are recognized. Nested mappings, quoted YAML escape
 //! processing, aliases, block scalars, and malformed lines are ignored. The
-//! Markdown source is only read and is never rewritten here.
+//! Projection leaves source untouched. The conservative property editor changes
+//! only supported targeted entries and preserves unrelated source bytes.
 
 use crate::notes::NoteId;
 use std::cmp::Ordering;
@@ -349,5 +350,170 @@ mod tests {
             vec!["Alpha", "Zeta"]
         );
         assert!(!board.columns.contains_key("done"));
+    }
+}
+
+/// A conservative source edit for one top-level property. Unrelated YAML and
+/// Markdown remain byte-for-byte unchanged; unsupported target values are refused.
+pub fn edit_property(
+    markdown: &str,
+    expected_revision: &[u8; 32],
+    key: &str,
+    value: Option<&str>,
+) -> anyhow::Result<String> {
+    use anyhow::{bail, ensure};
+    use sha2::{Digest, Sha256};
+    ensure!(
+        <[u8; 32]>::from(Sha256::digest(markdown.as_bytes())) == *expected_revision,
+        "This note changed. Reload properties before editing"
+    );
+    ensure!(
+        valid_key(key) && !key.contains(['\r', '\n']),
+        "Use a simple property name"
+    );
+    if let Some(value) = value {
+        ensure!(
+            !value.contains(['\r', '\n']) && valid_edit_value(value),
+            "Use text, a number, true/false, or a simple [list]"
+        );
+    }
+    let bom = if markdown.starts_with('\u{feff}') {
+        3
+    } else {
+        0
+    };
+    let source = &markdown[bom..];
+    let newline = if source.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let lines: Vec<_> = source.split_inclusive('\n').collect();
+    if lines
+        .first()
+        .is_none_or(|line| line.trim_end_matches(['\r', '\n']) != "---")
+    {
+        let Some(value) = value else {
+            return Ok(markdown.into());
+        };
+        return Ok(format!(
+            "{}---{newline}{key}: {value}{newline}---{newline}{source}",
+            &markdown[..bom]
+        ));
+    }
+    let close = lines
+        .iter()
+        .skip(1)
+        .position(|line| line.trim_end_matches(['\r', '\n']) == "---")
+        .map(|i| i + 1)
+        .ok_or_else(|| anyhow::anyhow!("Frontmatter is not closed; fix it in Source mode"))?;
+    let mut offset = lines[0].len() + bom;
+    let mut target = None;
+    for index in 1..close {
+        let line = lines[index];
+        let raw = line.trim_end_matches(['\r', '\n']);
+        if !raw.starts_with([' ', '\t'])
+            && raw
+                .split_once(':')
+                .is_some_and(|(found, _)| found.trim() == key)
+        {
+            ensure!(
+                target.is_none(),
+                "Duplicate property names must be resolved in Source mode"
+            );
+            let raw_value = raw.split_once(':').unwrap().1.trim();
+            let mut end = offset + line.len();
+            let mut combined = String::from(line);
+            for next in lines.iter().take(close).skip(index + 1) {
+                if next.starts_with([' ', '\t']) {
+                    combined.push_str(next);
+                    end += next.len();
+                } else {
+                    break;
+                }
+            }
+            ensure!(
+                raw_value.is_empty() || valid_edit_value(raw_value),
+                "This property's YAML syntax is not supported; edit it in Source mode"
+            );
+            if raw_value.is_empty() {
+                for nested in combined.lines().skip(1) {
+                    ensure!(
+                        nested.trim().starts_with("- ")
+                            && valid_edit_value(nested.trim().trim_start_matches('-').trim()),
+                        "Nested or complex properties must be edited in Source mode"
+                    );
+                }
+            } else {
+                ensure!(
+                    combined.lines().count() == 1,
+                    "Complex property values must be edited in Source mode"
+                );
+            }
+            target = Some(offset..end);
+        }
+        offset += line.len();
+    }
+    let mut updated = markdown.to_owned();
+    if let Some(range) = target {
+        let replacement = value
+            .map(|value| format!("{key}: {value}{newline}"))
+            .unwrap_or_default();
+        updated.replace_range(range, &replacement);
+    } else if let Some(value) = value {
+        updated.insert_str(offset, &format!("{key}: {value}{newline}"));
+    } else {
+        bail!("This property does not exist");
+    }
+    Ok(updated)
+}
+fn valid_edit_value(value: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty()
+        || value.contains('#')
+        || value.contains(['&', '*', '!', '|', '>', '{', '}'])
+    {
+        return false;
+    }
+    if let Some(values) = parse_inline_list(value) {
+        return values.iter().all(|v| !matches!(v, PropertyValue::List(_)));
+    }
+    if value.contains(':') || value.contains("\\") {
+        return false;
+    }
+    parse_scalar(value).is_some()
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    fn revision(source: &str) -> [u8; 32] {
+        Sha256::digest(source.as_bytes()).into()
+    }
+    #[test]
+    fn preserves_unrelated_yaml_comments_and_markdown() {
+        let source = "\u{feff}---\r\n# comment\r\nstatus: todo\r\ncomplex:\r\n  nested: keep\r\n---\r\n# Body\r\n";
+        let edited = edit_property(source, &revision(source), "status", Some("done")).unwrap();
+        assert_eq!(edited, source.replace("status: todo", "status: done"));
+        assert!(edit_property(source, &revision(source), "complex", Some("value")).is_err());
+        assert!(edit_property(&edited, &revision(source), "status", Some("later")).is_err());
+    }
+    #[test]
+    fn adds_updates_and_removes_supported_lists() {
+        let source = "# Text\n";
+        let added =
+            edit_property(source, &revision(source), "tags", Some("[work, personal]")).unwrap();
+        assert_eq!(
+            parse_properties(&added)["tags"],
+            PropertyValue::List(vec![
+                PropertyValue::Text("work".into()),
+                PropertyValue::Text("personal".into())
+            ])
+        );
+        let removed = edit_property(&added, &revision(&added), "tags", None).unwrap();
+        assert!(removed.ends_with(source));
+        assert!(!removed.contains("tags:"));
+        assert!(edit_property(source, &revision(source), "bad\nkey", Some("x")).is_err());
     }
 }

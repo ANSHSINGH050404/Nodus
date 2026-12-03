@@ -396,6 +396,18 @@ pub struct Toast {
 
 #[derive(Clone, Debug)]
 pub enum ModalKind {
+    Settings,
+    Bookmarks,
+    Backups,
+    BackupRestorePreview {
+        preview: crate::backup::BackupPreview,
+    },
+    Properties {
+        note: NoteId,
+    },
+    RenamePreview {
+        plan: crate::note_rename::RenamePlan,
+    },
     Recovery {
         drafts: Vec<crate::recovery::DraftInfo>,
         trash: Vec<crate::recovery::TrashInfo>,
