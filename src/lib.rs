@@ -25,5 +25,6 @@ pub mod daily_notes;
 pub mod backup;
 pub mod note_rename;
 pub mod preferences;
+mod process;
 
 pub mod resume;

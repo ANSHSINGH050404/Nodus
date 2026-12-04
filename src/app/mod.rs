@@ -27,7 +27,6 @@ pub mod theme;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -1644,9 +1643,9 @@ impl NodusRoot {
         cx.notify();
         cx.spawn(async move |weak, cx| {
             let result = cx.background_executor().spawn(async move {
-                let pull = Command::new("git").args(["-C"]).arg(&root).args(["pull", "--rebase"]).env("GIT_TERMINAL_PROMPT", "0").output()?;
+                let pull = crate::process::background_command("git").args(["-C"]).arg(&root).args(["pull", "--rebase"]).env("GIT_TERMINAL_PROMPT", "0").output()?;
                 if !pull.status.success() { anyhow::bail!("pull failed"); }
-                let push = Command::new("git").args(["-C"]).arg(&root).args(["push"]).env("GIT_TERMINAL_PROMPT", "0").output()?;
+                let push = crate::process::background_command("git").args(["-C"]).arg(&root).args(["push"]).env("GIT_TERMINAL_PROMPT", "0").output()?;
                 if !push.status.success() { anyhow::bail!("push failed"); }
                 Ok::<(), anyhow::Error>(())
             }).await;

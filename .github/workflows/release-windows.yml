@@ -55,6 +55,16 @@ jobs:
       - name: Build release binary
         run: cargo build --locked --release --target x86_64-pc-windows-msvc
 
+      - name: Verify application does not open a console
+        shell: pwsh
+        run: |
+          $binary = [System.IO.File]::ReadAllBytes('target/x86_64-pc-windows-msvc/release/nodus.exe')
+          $peOffset = [BitConverter]::ToInt32($binary, 0x3c)
+          $subsystem = [BitConverter]::ToUInt16($binary, $peOffset + 24 + 68)
+          if ($subsystem -ne 2) {
+            throw "Nodus must use the Windows GUI subsystem (2); got $subsystem"
+          }
+
       - name: Upload unsigned application for SignPath
         if: env.SIGNPATH_CONFIGURED == 'true'
         id: upload-unsigned-app
