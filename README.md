@@ -342,3 +342,8 @@ open its source line. Open editors contribute unsaved text. Use `Decision: ... b
 and completed tasks are excluded. Each section shows up to eight entries from up
 to twelve working notes and six connected notes. This feature runs locally
 without AI or a network service and never generates claims.
+
+Resume builds context on a background executor. Unsaved WikiLinks and backlinks
+from every working note contribute connected notes. Completed task items, including
+their continuation paragraphs and nested content, are excluded. If notes change
+while a brief is being built, choose **Refresh context** to read them again.

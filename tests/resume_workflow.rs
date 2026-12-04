@@ -168,7 +168,7 @@ fn unsaved_buffers_replace_indexed_text_and_closed_notes_use_index() {
         &session,
         &[(
             a,
-            "- [x] Stale task\nDecision: Unsaved choice\n[[B]]".into(),
+            "- [x] Stale task\n\nDecision: Unsaved choice\n[[B]]".into(),
         )],
     );
     assert_eq!(

@@ -1,9 +1,11 @@
 //! Source-backed context for returning to a workspace. No generated claims.
 
+use crate::backlinks::LinkIndex;
 use crate::persistence::SessionState;
 use crate::{NoteId, NoteIndex};
-use pulldown_cmark::{Event, Parser, Tag};
-use std::collections::BTreeSet;
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResumeKind {
@@ -34,13 +36,25 @@ pub fn build_brief(
     session: &SessionState,
     overrides: &[(NoteId, String)],
 ) -> ResumeBrief {
-    let source = |note: &NoteId| {
-        overrides
+    let mut sources: BTreeMap<_, _> = index.note_texts().iter().cloned().collect();
+    for (note, text) in overrides {
+        sources.insert(note.clone(), Arc::from(text.as_str()));
+    }
+    build_from_sources(sources, session)
+}
+
+/// Immutable, shared source snapshots can be projected on a background executor.
+/// Rebuild relationships from the same text as the evidence, including unsaved edits.
+pub fn build_from_sources(
+    sources: BTreeMap<NoteId, Arc<str>>,
+    session: &SessionState,
+) -> ResumeBrief {
+    let links = LinkIndex::build(
+        sources
             .iter()
-            .chain(index.note_texts())
-            .find(|(id, _)| id == note)
-    };
-    let exists = |note: &NoteId| source(note).is_some();
+            .map(|(note, text)| (note.clone(), text.to_string())),
+    );
+    let exists = |note: &NoteId| sources.contains_key(note);
     let focus = session
         .active
         .as_ref()
@@ -57,19 +71,14 @@ pub fn build_brief(
         }
     }
     let mut related = BTreeSet::new();
-    if let Some(focus) = &focus {
+    for note in &context {
         related.extend(
-            index
-                .outgoing(focus)
+            links
+                .outgoing(note)
                 .iter()
                 .filter_map(|link| link.resolution.note().cloned()),
         );
-        related.extend(
-            index
-                .backlinks(focus)
-                .iter()
-                .map(|link| link.source.clone()),
-        );
+        related.extend(links.backlinks(note).iter().map(|link| link.source.clone()));
     }
     let related: Vec<_> = related
         .into_iter()
@@ -79,18 +88,11 @@ pub fn build_brief(
     let mut items = Vec::new();
     let mut counts = [0; 3];
     for note in context.iter().chain(related.iter()) {
-        if let Some((_, text)) = source(note) {
-            for item in extract_items(note, text) {
-                let slot = match item.kind {
-                    ResumeKind::Decision => 0,
-                    ResumeKind::Question => 1,
-                    ResumeKind::Task => 2,
-                };
-                if counts[slot] < 8 {
-                    counts[slot] += 1;
-                    items.push(item);
-                }
-            }
+        if let Some(text) = sources.get(note) {
+            items.extend(extract_limited(note, text, &mut counts, 8));
+        }
+        if counts.iter().all(|count| *count == 8) {
+            break;
         }
     }
     ResumeBrief {
@@ -102,15 +104,45 @@ pub fn build_brief(
 }
 
 pub fn extract_items(note: &NoteId, markdown: &str) -> Vec<ResumeItem> {
+    extract_limited(note, markdown, &mut [0; 3], usize::MAX)
+}
+
+fn extract_limited(
+    note: &NoteId,
+    markdown: &str,
+    counts: &mut [usize; 3],
+    limit: usize,
+) -> Vec<ResumeItem> {
     let mut excluded = Vec::new();
-    for (event, range) in Parser::new(markdown).into_offset_iter() {
-        if matches!(
-            event,
-            Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock | Tag::BlockQuote(_))
-        ) {
-            excluded.push(range);
+    let mut item_ranges = Vec::new();
+    for (event, range) in Parser::new_ext(markdown, Options::ENABLE_TASKLISTS).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock | Tag::BlockQuote(_)) => {
+                excluded.push(range)
+            }
+            Event::Start(Tag::Item) => item_ranges.push(range),
+            Event::End(TagEnd::Item) => {
+                item_ranges.pop();
+            }
+            Event::TaskListMarker(true) => {
+                if let Some(range) = item_ranges.last() {
+                    excluded.push(range.clone());
+                }
+            }
+            _ => {}
         }
     }
+    // Collapse nested exclusions once, then advance a cursor while scanning lines.
+    excluded.sort_by_key(|range| range.start);
+    let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
+    for range in excluded {
+        if let Some(last) = merged.last_mut().filter(|last| last.end >= range.start) {
+            last.end = last.end.max(range.end);
+        } else {
+            merged.push(range);
+        }
+    }
+    let mut exclusion = 0;
     let chunks: Vec<_> = markdown.split_inclusive('\n').collect();
     let lines: Vec<_> = chunks
         .iter()
@@ -137,8 +169,13 @@ pub fn extract_items(note: &NoteId, markdown: &str) -> Vec<ResumeItem> {
     for (line, raw) in lines.iter().enumerate() {
         let start = offset;
         offset += chunks[line].len();
+        while exclusion < merged.len() && merged[exclusion].end <= start {
+            exclusion += 1;
+        }
         if frontmatter_end.is_some_and(|end| line <= end)
-            || excluded.iter().any(|r| r.start < offset && r.end > start)
+            || merged
+                .get(exclusion)
+                .is_some_and(|range| range.start < offset)
         {
             continue;
         }
@@ -193,12 +230,24 @@ pub fn extract_items(note: &NoteId, markdown: &str) -> Vec<ResumeItem> {
             section
         };
         if let Some(kind) = kind {
+            let slot = match kind {
+                ResumeKind::Decision => 0,
+                ResumeKind::Question => 1,
+                ResumeKind::Task => 2,
+            };
+            if counts[slot] >= limit {
+                continue;
+            }
+            counts[slot] += 1;
             items.push(ResumeItem {
                 note: note.clone(),
                 line,
                 text: text.strip_prefix("[ ] ").unwrap_or(text).to_string(),
                 kind,
             });
+            if counts.iter().all(|count| *count >= limit) {
+                break;
+            }
         }
     }
     items

@@ -1,5 +1,5 @@
 use super::*;
-use crate::resume::{ResumeBrief, ResumeKind, build_brief};
+use crate::resume::{ResumeBrief, ResumeKind, build_from_sources};
 
 impl NodusRoot {
     pub fn open_resume(&mut self, _: &OpenResume, window: &mut Window, cx: &mut Context<Self>) {
@@ -11,12 +11,19 @@ impl NodusRoot {
             );
             return;
         };
-        let mut texts = Vec::new();
-        for tab in &self.open_tabs {
-            if let Some(tab) = tab.note() {
-                if let Some(editor) = &tab.editor {
-                    let text = editor.read(cx).text().to_owned();
-                    texts.push((tab.note.clone(), text));
+        let root = runtime.workspace.root().to_path_buf();
+        let index_revision = runtime.index.links_revision();
+        // Indexed source snapshots share text rather than copying the workspace.
+        let mut sources: std::collections::BTreeMap<_, _> =
+            runtime.index.note_texts().iter().cloned().collect();
+        let mut revisions = Vec::new();
+        for tab in self.open_tabs.iter().filter_map(TabItem::note) {
+            if let Some(editor) = &tab.editor {
+                let editor = editor.read(cx);
+                revisions.push((tab.note.clone(), editor.revision()));
+                // Unsaved non-working notes may also change backlink relationships.
+                if editor.is_dirty() {
+                    sources.insert(tab.note.clone(), std::sync::Arc::from(editor.text()));
                 }
             }
         }
@@ -30,12 +37,32 @@ impl NodusRoot {
                 .collect();
             session.active = self.active_note().cloned();
         }
-        let brief = build_brief(&runtime.index, &session, &texts);
-        self.modal = Some(ModalKind::Resume { brief });
+        self.resume_request = self.resume_request.wrapping_add(1);
+        let request = self.resume_request;
+        self.modal = Some(ModalKind::ResumeLoading { request });
         self.modal_field = None;
         self.modal_subscription = None;
         window.focus(&self.focus_handle);
         cx.notify();
+        cx.spawn(async move |weak, cx| {
+            let brief = cx.background_executor().spawn(async move {
+                build_from_sources(sources, &session)
+            }).await;
+            let _ = weak.update(cx, |this, cx| {
+                // Never replace a dismissed/newer panel or a different workspace.
+                if !matches!(this.modal, Some(ModalKind::ResumeLoading { request: active }) if active == request)
+                    || this.runtime.as_ref().is_none_or(|runtime| runtime.workspace.root() != root) {
+                    return;
+                }
+                let current_revisions: Vec<_> = this.open_tabs.iter().filter_map(TabItem::note)
+                    .filter_map(|tab| tab.editor.as_ref().map(|editor| (tab.note.clone(), editor.read(cx).revision())))
+                    .collect();
+                let unchanged = this.runtime.as_ref().is_some_and(|runtime| runtime.index.links_revision() == index_revision)
+                    && current_revisions == revisions;
+                this.modal = Some(if unchanged { ModalKind::Resume { brief } } else { ModalKind::ResumeChanged });
+                cx.notify();
+            });
+        }).detach();
     }
 
     fn resume_source(
