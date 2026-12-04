@@ -11,6 +11,17 @@ export default function ChangelogPage() {
       <article>
         <h2>Version {RELEASE_VERSION}</h2>
         <section className="download-row">
+          <h3>Resume your thinking</h3>
+          <ul>
+            <li>Return to saved working notes with decisions, open questions, and next steps backed by exact source lines.</li>
+            <li>Include unsaved WikiLinks and backlinks across working notes, then restore tabs without losing current edits.</li>
+            <li>Build context in the background, refresh when notes change, and exclude completed tasks and their nested content.</li>
+            <li>Windows starts without opening an extra terminal window, including background Git commands.</li>
+          </ul>
+          <p>Windows users on 0.2.2 or 0.2.3 can check for updates in Nodus, download, then restart to install. Users on 0.2.0 or 0.2.1 need a manual installation once.</p>
+        </section>
+        <h2>Version 0.2.3</h2>
+        <section className="download-row">
           <h3>Make your workspace your own</h3>
           <ul>
             <li>Settings with persistent themes, editor font size, shortcuts, recovery, and updates.</li>
@@ -71,7 +82,7 @@ export default function ChangelogPage() {
           <h3>Desktop downloads</h3>
           <p>Windows installer, universal macOS DMG and ZIP, and Linux x86-64 archive, with SHA-256 checksums. The Linux package requires glibc 2.44 or newer.</p>
         </section>
-        <p className="download-version">Windows and macOS packages are version 0.2.3. The Linux download remains on version 0.2.0.</p>
+        <p className="download-version">Windows and macOS packages are version 0.2.4. The Linux download remains on version 0.2.0.</p>
         <p className="download-version"><Link href="/download">Download Nodus</Link> · <a href={RELEASE_NOTES_URL}>Full release notes on GitHub</a></p>
       </article>
     </main>
