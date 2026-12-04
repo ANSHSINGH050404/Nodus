@@ -507,21 +507,64 @@ impl ReadingRenderer<'_, '_, '_> {
         let id = self.id();
         let styled = StyledText::new(text).with_runs(runs);
         let root_entity = self.root_entity.clone();
+        let preview_root = root_entity.clone();
+        let preview_targets = targets.clone();
+        let preview_ranges = ranges.clone();
+        let preview_note = note.clone();
         div()
-            .child(InteractiveText::new(("reading-text", id), styled).on_click(
-                ranges,
-                move |index, window, cx| {
-                    if let Some((wiki, target)) = targets.get(index) {
-                        root_entity.update(cx, |this, cx| {
-                            if *wiki {
-                                this.open_reading_wikilink(&note, target, window, cx)
+            .child(
+                InteractiveText::new(("reading-text", id), styled)
+                    .tooltip(move |index, _, cx| {
+                        let target = preview_ranges
+                            .iter()
+                            .position(|range| range.contains(&index))?;
+                        let (wiki, target) = preview_targets.get(target)?;
+                        let root = preview_root.read(cx);
+                        let runtime = root.runtime.as_ref()?;
+                        let note = if *wiki {
+                            let target = target.split('#').next().unwrap_or(target);
+                            if target.trim().is_empty() {
+                                preview_note.clone()
                             } else {
-                                this.open_reading_link(&note, target, window, cx)
+                                match runtime.index.resolve(target) {
+                                    crate::backlinks::LinkResolution::Note(note) => note,
+                                    _ => return None,
+                                }
                             }
-                        });
-                    }
-                },
-            ))
+                        } else {
+                            NoteId::parse(local_target(&preview_note, target)?)?
+                        };
+                        let body = if let Some(editor) =
+                            root.editor_for_tab_key(&crate::app::state::TabKey::Note(note.clone()))
+                        {
+                            super::hover_preview::preview_excerpt(editor.read(cx).text())
+                        } else {
+                            super::hover_preview::preview_excerpt(
+                                runtime.index.links().source(&note)?,
+                            )
+                        };
+                        let theme = root.theme;
+                        Some(
+                            cx.new(|_| super::hover_preview::NotePreview {
+                                title: note.to_string(),
+                                body,
+                                theme,
+                            })
+                            .into(),
+                        )
+                    })
+                    .on_click(ranges, move |index, window, cx| {
+                        if let Some((wiki, target)) = targets.get(index) {
+                            root_entity.update(cx, |this, cx| {
+                                if *wiki {
+                                    this.open_reading_wikilink(&note, target, window, cx)
+                                } else {
+                                    this.open_reading_link(&note, target, window, cx)
+                                }
+                            });
+                        }
+                    }),
+            )
             .into_any_element()
     }
 }

@@ -166,7 +166,39 @@ jobs:
           if (-not $fxc) { throw "fxc.exe was not found in the Windows SDK" }
           "$(Split-Path $fxc.FullName)" >> $env:GITHUB_PATH
       - name: Build release binary
-        run: cargo build --locked --release --target x86_64-pc-windows-msvc
+        run: cargo build --locked --release --bins --target x86_64-pc-windows-msvc
+      - name: Package development installer
+        shell: pwsh
+        run: |
+          $versionMatch = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version\s*=\s*"([^"]+)"')
+          if (-not $versionMatch.Success) { throw 'Package version was not found' }
+          $version = $versionMatch.Groups[1].Value
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          & $iscc "/DAppVersion=$version" installer/nodus.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Development installer packaging failed' }
+          $installer = "dist/Nodus-Development-Setup-$version.exe"
+          Move-Item -LiteralPath "dist/Nodus-Setup-$version.exe" -Destination $installer
+          $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  Nodus-Development-Setup-$version.exe" | Set-Content -LiteralPath "$installer.sha256" -Encoding ascii
+          'Unsigned development installer. This is not a signed stable release. Windows may warn about an unknown publisher.' | Set-Content dist/DEVELOPMENT-BUILD.txt
+          ./installer/verify-install.ps1 -Installer $installer
+      - name: Upload verified development installer
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: nodus-windows-development
+          path: |
+            dist/Nodus-Development-Setup-*.exe
+            dist/Nodus-Development-Setup-*.exe.sha256
+            dist/DEVELOPMENT-BUILD.txt
+          if-no-files-found: error
+          retention-days: 14
+      - name: Retain development installer smoke logs
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: windows-development-install-logs
+          path: ${{ runner.temp }}/nodus-install-smoke/**/*.log
+          if-no-files-found: ignore
 
   build-macos:
     name: Build and package (macOS)

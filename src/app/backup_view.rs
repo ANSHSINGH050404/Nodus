@@ -97,6 +97,10 @@ impl NodusRoot {
         if self.backup_busy {
             return;
         }
+        let current_workspace = self
+            .runtime
+            .as_ref()
+            .map(|runtime| runtime.workspace.root().to_path_buf());
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -122,14 +126,22 @@ impl NodusRoot {
                     return;
                 }
                 let checked = source.clone();
+                let compared_workspace = current_workspace.clone();
                 let result = cx
                     .background_executor()
-                    .spawn(async move { crate::backup::verify_backup(&checked) })
+                    .spawn(async move {
+                        if let Some(current) = current_workspace {
+                            let preview = crate::backup::preview_backup(&checked, &current)?;
+                            Ok((preview.manifest, Some((preview.missing, preview.changed))))
+                        } else {
+                            crate::backup::verify_backup(&checked).map(|manifest| (manifest, None))
+                        }
+                    })
                     .await;
                 let _ = weak.update(cx, |this, cx| {
                     this.backup_busy = false;
                     match result {
-                        Ok(manifest) => {
+                        Ok((manifest, comparison)) => {
                             this.backup_status = "Backup verified. Restore into a separate folder to keep existing notes safe.".into();
                             if !matches!(this.modal, Some(ModalKind::Backups)) { return; }
                             this.modal = Some(ModalKind::BackupPreview {
@@ -137,6 +149,7 @@ impl NodusRoot {
                                 name: manifest.workspace_name,
                                 files: manifest.files.len(),
                                 bytes: manifest.files.iter().map(|file| file.bytes).sum(),
+                                comparison: if this.runtime.as_ref().map(|runtime| runtime.workspace.root().to_path_buf()) == compared_workspace { comparison } else { None },
                             });
                         }
                         Err(error) => {
@@ -230,7 +243,7 @@ impl NodusRoot {
         div().w(px(540.0)).p(px(18.0)).rounded(px(8.0)).bg(self.theme.overlay)
             .border_1().border_color(self.theme.border_strong).flex().flex_col().gap(px(12.0))
             .child(div().text_base().child("Workspace Backups"))
-            .child(div().text_sm().child("Backups include notes, attachments, and empty folders. Git metadata is excluded. Save a copy on another disk or device to protect against drive loss. Restores create a separate workspace."))
+            .child(div().text_sm().child("Backups include notes, attachments, and empty folders. Hidden files, Git metadata, node_modules, and target are excluded. Save a copy on another disk or device to protect against drive loss. Restores create a separate workspace."))
             .when(!self.backup_status.is_empty(), |el| el.child(div().text_sm().child(self.backup_status.clone())))
             .when(!self.backup_busy, |el| el.child(
                 primary_button("create-workspace-backup", "Create backup", self.theme)
@@ -251,11 +264,13 @@ impl NodusRoot {
         name: String,
         files: usize,
         bytes: u64,
+        comparison: Option<(usize, usize)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         div().w(px(500.0)).p(px(18.0)).rounded(px(8.0)).bg(self.theme.overlay).flex().flex_col().gap(px(12.0))
             .child(div().text_base().child("Restore verified backup?"))
             .child(div().text_sm().child(format!("{name}: {files} files, {bytes} bytes. Source: {}", source.display())))
+            .when_some(comparison, |el, (missing, changed)| el.child(div().text_sm().child(format!("Compared with the current workspace: {missing} missing files, {changed} changed files."))))
             .child(div().text_sm().child("Choose a destination parent folder. Nodus creates a new recovered workspace and leaves your current workspace unchanged. The backup is verified again during restoration."))
             .child(primary_button("confirm-backup-restore", "Choose destination", self.theme).on_click(cx.listener(move |this, _, window, cx| this.restore_backup_to_new_folder(source.clone(), window, cx))))
             .child(secondary_button("cancel-backup-restore", "Cancel", self.theme).on_click(cx.listener(|this, _, window, cx| this.show_backups(window, cx))))

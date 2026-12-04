@@ -3,16 +3,22 @@
 pub mod actions;
 pub mod assets;
 mod backup_view;
+mod bookmarks_view;
 pub mod components;
 mod daily_view;
 pub mod editor;
 mod graph_view;
+mod hover_preview;
 mod link_discovery;
 pub mod math;
+mod properties_view;
 pub mod quick_switcher;
 pub mod reading;
 mod recovery_view;
+mod rename_view;
+mod resume_view;
 pub mod search_panel;
+mod settings_view;
 pub mod sidebar;
 pub mod state;
 pub mod tags;
@@ -78,6 +84,17 @@ enum UpdateDownloadEvent {
 
 pub struct NodusRoot {
     pub persisted: Mutex<PersistedState>,
+    pub preferences: crate::preferences::Preferences,
+    pub settings_font_field: Entity<TextField>,
+    pub backup_busy: bool,
+    pub property_generation: u64,
+    pub rename_busy: bool,
+    pub rename_generation: u64,
+    pub property_note: Option<NoteId>,
+    pub property_source: String,
+    pub property_key_field: Entity<TextField>,
+    pub property_value_field: Entity<TextField>,
+    pub property_busy: bool,
     recovery_journal: std::sync::mpsc::Sender<recovery_view::RecoveryJournalJob>,
     pub link_mentions: Vec<crate::backlinks::UnlinkedMention>,
     pub link_mentions_pending: bool,
@@ -92,13 +109,14 @@ pub struct NodusRoot {
     pub daily_folder_field: Entity<TextField>,
     pub daily_template_field: Entity<TextField>,
     pub runtime: Option<WorkspaceRuntime>,
-    backup_busy: bool,
     backup_status: String,
     backup_result: Option<PathBuf>,
     pub scanning: bool,
     load_request: u64,
     pub workspace_setup: WorkspaceSetup,
     pub setup_request: u64,
+    pub previous_session: SessionState,
+    pub resume_request: u64,
     pub open_tabs: Vec<TabItem>,
     pub active_tab: Option<TabKey>,
     pub history: NavigationHistory,
@@ -223,7 +241,28 @@ impl NodusRoot {
         let daily_preferences = persisted.daily_preferences.clone();
         let daily_folder_field = cx.new(|cx| TextField::new("Daily note folder", cx));
         let daily_template_field = cx.new(|cx| TextField::new("Daily template", cx));
+        let preferences = persisted.preferences.clone().normalized();
+        let settings_font_field = cx.new(|cx| TextField::new("Editor font size", cx));
+        let property_key_field = cx.new(|cx| TextField::new("Property name", cx));
+        let property_value_field = cx.new(|cx| TextField::new("Property value", cx));
+        let initial_theme = theme::ALL_THEMES
+            .iter()
+            .find(|(name, _)| *name == preferences.theme_name)
+            .map(|(_, theme)| *theme)
+            .unwrap_or_else(Theme::dark);
+        theme::set_active(initial_theme);
         let mut root = Self {
+            preferences,
+            settings_font_field,
+            backup_busy: false,
+            property_generation: 0,
+            rename_busy: false,
+            rename_generation: 0,
+            property_note: None,
+            property_source: String::new(),
+            property_key_field,
+            property_value_field,
+            property_busy: false,
             recovery_journal: recovery_view::start_journal_worker(),
             link_mentions: Vec::new(),
             link_mentions_pending: false,
@@ -239,13 +278,14 @@ impl NodusRoot {
             daily_template_field,
             persisted: Mutex::new(persisted),
             runtime: None,
-            backup_busy: false,
             backup_status: String::new(),
             backup_result: None,
             scanning: false,
             load_request: 0,
             workspace_setup: WorkspaceSetup::Welcome,
             setup_request: 0,
+            previous_session: SessionState::default(),
+            resume_request: 0,
             open_tabs: Vec::new(),
             active_tab: None,
             history: NavigationHistory::new(),
@@ -291,7 +331,7 @@ impl NodusRoot {
             graph_zoom: 1.0,
             graph_hovered: None,
             graph_depth: 2,
-            theme: Theme::dark(),
+            theme: initial_theme,
             split_active: false,
             split_vertical: true,
             split_primary: None,
@@ -967,6 +1007,7 @@ impl NodusRoot {
             s
         };
 
+        self.previous_session = session.clone();
         self.open_tabs.clear();
         self.reading_callouts.clear();
         self.live_preview = session.live_preview;
@@ -998,6 +1039,11 @@ impl NodusRoot {
         self.sidebar_width = session.sidebar_width;
         self.backlinks_open = session.backlinks_open;
         self.graph_open = session.graph_open;
+        self.rename_generation = self.rename_generation.wrapping_add(1);
+        self.rename_busy = false;
+        self.property_generation = self.property_generation.wrapping_add(1);
+        self.property_note = None;
+        self.property_busy = false;
         self.daily_generation = self.daily_generation.wrapping_add(1);
         self.daily_loading = false;
         self.daily_tasks.clear();
@@ -1131,6 +1177,7 @@ impl NodusRoot {
                 let editor = cx.new(|cx| {
                     let mut editor = NoteEditor::new(text, cx);
                     editor.set_live_preview(self.live_preview, cx);
+                    editor.set_font_size(self.preferences.font_size, cx);
                     editor
                 });
                 let edited_note = note.clone();
@@ -1469,6 +1516,21 @@ impl NodusRoot {
         if matches!(modal, ModalKind::RenameEntry { .. }) && !self.save_all_for_backup(cx) {
             return;
         }
+        if let ModalKind::RenameEntry { relative, .. } = &modal {
+            if let Some(note) = NoteId::parse(relative).filter(|note| note.is_markdown()) {
+                self.show_note_rename(note, value.trim().to_string(), window, cx);
+                return;
+            }
+        }
+        if let ModalKind::RenameEntry { relative, .. } = &modal {
+            if self.open_tabs.iter().any(|tab| {
+                tab.note()
+                    .is_some_and(|tab| tab.note.as_path().starts_with(relative))
+            }) {
+                self.push_toast(ToastKind::Error, "Close notes inside this folder before renaming it. Folder operations do not rewrite WikiLinks.", cx);
+                return;
+            }
+        }
         let Some(runtime) = &mut self.runtime else {
             return;
         };
@@ -1532,6 +1594,7 @@ impl NodusRoot {
                 }
                 match rename_entry(&root, &relative, new_name) {
                     Ok(new_rel) => {
+                        self.remap_closed_paths(&relative, &new_rel, cx);
                         self.remap_open_entries(&relative, &new_rel, cx);
                         self.selected_entry = Some(new_rel);
                         self.dismiss_modal(window, cx);
@@ -2170,8 +2233,9 @@ impl NodusRoot {
             .position(|n| *n == current)
             .map(|i| (i + 1) % names.len())
             .unwrap_or(0);
-        self.theme = theme::ALL_THEMES[next_index].1;
-        theme::set_active(self.theme);
+        let mut preferences = self.preferences.clone();
+        preferences.theme_name = names[next_index].to_string();
+        self.apply_preferences(preferences, cx);
         self.save_session_state();
         cx.notify();
     }
@@ -2244,6 +2308,48 @@ impl NodusRoot {
         self.execute_drag_move(window, cx);
         self.modal = None;
         cx.notify();
+    }
+
+    fn remap_closed_paths(&mut self, old: &Path, new: &Path, cx: &mut Context<Self>) {
+        let Some(runtime) = &self.runtime else {
+            return;
+        };
+        let remapped: Vec<_> = runtime
+            .index
+            .links()
+            .notes()
+            .filter_map(|note| {
+                let suffix = note.as_path().strip_prefix(old).ok()?;
+                Some((note.clone(), NoteId::parse(new.join(suffix))?))
+            })
+            .collect();
+        let key = crate::persistence::workspace_key(runtime.workspace.root());
+        for (old, new) in remapped {
+            self.history.rename_note(&old, &new);
+        }
+        let result = self
+            .persisted
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Bookmarks lock unavailable"))
+            .and_then(|mut state| {
+                let mut changed = false;
+                if let Some(bookmarks) = state.bookmarks.get_mut(&key) {
+                    for bookmark in bookmarks {
+                        changed |= bookmark.rename_prefix(old, new);
+                    }
+                }
+                if changed {
+                    state.save()?;
+                }
+                Ok(())
+            });
+        if let Err(error) = result {
+            self.push_toast(
+                ToastKind::Error,
+                format!("Folder moved; could not update bookmarks: {error}"),
+                cx,
+            );
+        }
     }
 
     /// Cancel a drag-and-drop move (user clicked Cancel in the dialog).
@@ -2322,6 +2428,21 @@ impl NodusRoot {
             None => return,
         };
 
+        if let Some(note) = NoteId::parse(&source).filter(|note| note.is_markdown()) {
+            if let Some(name) = source.file_name() {
+                if let Some(destination) = NoteId::parse(target.join(name)) {
+                    self.show_note_move(note, destination, window, cx);
+                    return;
+                }
+            }
+        }
+        if self.open_tabs.iter().any(|tab| {
+            tab.note()
+                .is_some_and(|tab| tab.note.as_path().starts_with(&source))
+        }) {
+            self.push_toast(ToastKind::Error, "Close notes inside this folder before moving it. Folder operations do not rewrite WikiLinks.", cx);
+            return;
+        }
         let Some(runtime) = &mut self.runtime else {
             return;
         };
@@ -2334,6 +2455,7 @@ impl NodusRoot {
                 if let Ok(ws) = runtime.workspace.refresh() {
                     runtime.workspace = ws;
                 }
+                self.remap_closed_paths(&source, &new_relative, cx);
                 self.remap_open_entries(&source, &new_relative, cx);
                 self.refresh_workspace_sync(cx);
                 self.save_session_state();
@@ -3240,6 +3362,7 @@ impl Render for NodusRoot {
             .on_action(cx.listener(Self::open_quick_capture))
             .on_action(cx.listener(Self::open_vault_health))
             .on_action(cx.listener(Self::open_project_board))
+            .on_action(cx.listener(Self::open_resume))
             .on_action(cx.listener(Self::open_note_history))
             .on_action(cx.listener(Self::open_template_picker))
             .on_action(cx.listener(Self::open_developer_workspace))
@@ -3271,6 +3394,12 @@ impl Render for NodusRoot {
             .on_key_down(cx.listener(Self::wiki_link_picker_key))
             .on_action(cx.listener(Self::sync_vault))
             .on_action(cx.listener(Self::show_shortcuts))
+            .on_action(
+                cx.listener(|this, _: &OpenSettings, window, cx| this.show_settings(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &OpenBookmarks, window, cx| this.show_bookmarks(window, cx)),
+            )
             .on_action(cx.listener(Self::dismiss_overlay_action))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 if this.resizing_sidebar {
@@ -3493,6 +3622,16 @@ impl NodusRoot {
                             cx.listener(|this, _, window, cx| {
                                 this.toggle_graph(&ToggleGraph, window, cx);
                             }),
+                        ),
+                    )
+                    .child(
+                        secondary_button("hdr-settings", "Settings", self.theme).on_click(
+                            cx.listener(|this, _, window, cx| this.show_settings(window, cx)),
+                        ),
+                    )
+                    .child(
+                        secondary_button("hdr-bookmarks", "Bookmarks", self.theme).on_click(
+                            cx.listener(|this, _, window, cx| this.show_bookmarks(window, cx)),
                         ),
                     )
                     .child(
@@ -4115,7 +4254,7 @@ impl NodusRoot {
         let content: AnyElement =
             match modal {
                 ModalKind::Backups => self.render_backups(cx),
-                ModalKind::BackupPreview { source, name, files, bytes } => self.render_backup_preview(source, name, files, bytes, cx),
+                ModalKind::BackupPreview { source, name, files, bytes, comparison } => self.render_backup_preview(source, name, files, bytes, comparison, cx),
                 ModalKind::NewNote { parent } => self.render_prompt_dialog(
                     "New Note",
                     format!(
@@ -4148,9 +4287,13 @@ impl NodusRoot {
                     "Continue",
                     cx,
                 ),
-                ModalKind::RenameEntry { current_name, .. } => self.render_prompt_dialog(
+                ModalKind::RenameEntry { current_name, relative } => self.render_prompt_dialog(
                     "Rename",
-                    format!("Renaming '{current_name}'. Incoming links are not rewritten. Review links after renaming."),
+                    if NoteId::parse(relative).is_some_and(|note| note.is_markdown()) {
+                        format!("Renaming '{current_name}'. Continue to preview incoming WikiLink updates.")
+                    } else {
+                        format!("Renaming '{current_name}'. Folder and attachment links are not rewritten.")
+                    },
                     "Rename",
                     cx,
                 ),
@@ -4220,6 +4363,13 @@ impl NodusRoot {
                 ModalKind::DailyNotes => self.render_daily_notes(cx),
                 ModalKind::LinkDiscovery { note } => self.render_link_discovery(&note, cx),
                 ModalKind::MentionDestination { note, mention } => self.render_mention_destination(&note, &mention, cx),
+                ModalKind::Settings => self.render_settings(cx),
+                ModalKind::Bookmarks => self.render_bookmarks(cx),
+                ModalKind::ResumeLoading { .. } => self.panel_shell("Resume my thinking", "Reading your working context…".into(), cx).child(div().text_sm().child("You can close this panel while your notes are being read.")).into_any_element(),
+                ModalKind::ResumeChanged => self.panel_shell("Resume my thinking", "Your notes changed while reading context".into(), cx).child(secondary_button("resume-retry", "Refresh context", self.theme).on_click(cx.listener(|this, _, window, cx| this.open_resume(&OpenResume, window, cx)))).into_any_element(),
+                ModalKind::Resume { brief } => self.render_resume(&brief, cx),
+                ModalKind::Properties { note } => self.render_properties(&note, cx),
+                ModalKind::RenamePreview { plan } => self.render_rename_preview(plan, cx),
                 ModalKind::WorkspaceSwitcher => self.render_workspace_switcher(cx),
                 ModalKind::QuickSwitcher => render_quick_switcher(self, cx),
                 ModalKind::SearchPanel => render_search_panel(self, cx),
@@ -4345,7 +4495,11 @@ impl NodusRoot {
                         div()
                             .text_sm()
                             .text_color(theme::active().muted)
-                            .child("Links to this item and relative Markdown or image links are not rewritten. Review them after moving. Save open notes before continuing."),
+                            .child(if self.pending_drag_source.as_ref().and_then(NoteId::parse).is_some_and(|note| note.is_markdown()) {
+                                "Continue to preview WikiLink updates. Relative Markdown and image paths are not rewritten."
+                            } else {
+                                "Links to this item and relative Markdown or image links are not rewritten. Review them after moving. Save open notes before continuing."
+                            }),
                     )
                     .child(
                         div()
@@ -5001,7 +5155,7 @@ impl NodusRoot {
 
     fn render_command_palette(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
-            .id("command-list")
+            .id("command-palette")
             .max_h(px(620.0))
             .overflow_y_scroll()
             .w(px(420.0))
@@ -5023,16 +5177,41 @@ impl NodusRoot {
                     .child("Commands"),
             )
             .child(
+                secondary_button("command-resume", "Resume my thinking", self.theme).on_click(
+                    cx.listener(|this, _, window, cx| this.open_resume(&OpenResume, window, cx)),
+                ),
+            )
+            .child(
+                secondary_button("command-settings", "Settings and Preferences", self.theme)
+                    .on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))),
+            )
+            .child(
+                secondary_button(
+                    "command-bookmarks",
+                    "Bookmarks and Saved Searches",
+                    self.theme,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.show_bookmarks(window, cx))),
+            )
+            .child(
+                secondary_button("command-backups", "Workspace Backups", self.theme)
+                    .on_click(cx.listener(|this, _, window, cx| this.show_backups(window, cx))),
+            )
+            .child(
+                secondary_button("command-properties", "Edit Note Properties", self.theme)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if let Some(note) = this.active_note().cloned() {
+                            this.show_properties(note, window, cx);
+                        }
+                    })),
+            )
+            .child(
                 secondary_button("command-new-note", "Create a new note", self.theme).on_click(
                     cx.listener(|this, _, window, cx| {
                         this.dismiss_modal(window, cx);
                         this.open_new_note_modal(&NewNote, window, cx);
                     }),
                 ),
-            )
-            .child(
-                secondary_button("command-backups", "Workspace Backups", self.theme)
-                    .on_click(cx.listener(|this, _, window, cx| this.show_backups(window, cx))),
             )
             .child(
                 secondary_button("command-report", "Report a problem", self.theme).on_click(
@@ -5415,6 +5594,8 @@ fn bind_default_keys(cx: &mut App) {
 
     cx.bind_keys([
         KeyBinding::new("secondary-o", OpenWorkspace, None),
+        KeyBinding::new("secondary-,", OpenSettings, None),
+        KeyBinding::new("secondary-shift-m", OpenBookmarks, None),
         KeyBinding::new("secondary-n", NewNote, None),
         KeyBinding::new("secondary-shift-n", NewFolder, None),
         KeyBinding::new("secondary-s", Save, None),

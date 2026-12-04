@@ -6,6 +6,8 @@ actions!(
     nodus,
     [
         NewNote,
+        OpenSettings,
+        OpenBookmarks,
         NewFolder,
         OpenWorkspace,
         CreateWorkspace,
@@ -18,6 +20,7 @@ actions!(
         OpenHistory,
         OpenVaultHealth,
         OpenProjectBoard,
+        OpenResume,
         OpenTemplatePicker,
         OpenDeveloperWorkspace,
         CaptureCodeRange,

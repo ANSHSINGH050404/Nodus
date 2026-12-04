@@ -426,6 +426,22 @@ pub enum ModalKind {
         name: String,
         files: usize,
         bytes: u64,
+        comparison: Option<(usize, usize)>,
+    },
+    ResumeLoading {
+        request: u64,
+    },
+    ResumeChanged,
+    Resume {
+        brief: crate::resume::ResumeBrief,
+    },
+    Settings,
+    Bookmarks,
+    Properties {
+        note: NoteId,
+    },
+    RenamePreview {
+        plan: crate::note_rename::RenamePlan,
     },
     Recovery {
         drafts: Vec<crate::recovery::DraftInfo>,

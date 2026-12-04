@@ -30,9 +30,7 @@ signature does not guarantee that SmartScreen immediately trusts a new publisher
 Windows builds are Authenticode-signed and macOS builds use Developer ID
 signing plus Apple notarization. New tagged releases fail if required credentials
 or signature checks are missing. See
-[docs/code-signing.md](docs/code-signing.md) for the signing policy and
-[docs/macos.md](docs/macos.md) for macOS certificate, notarization, and
-verification steps.
+[RELEASING.md](RELEASING.md) for signing setup, packaging, and publication.
 
 ## First launch
 
@@ -43,15 +41,14 @@ creates the folder and an editable `Welcome.md` note. Opening an existing
 Workspace leaves its files unchanged.
 
 Report problems through [GitHub Issues](https://github.com/ANSHSINGH050404/Nodus/issues/new/choose).
-Use [private security reporting](SECURITY.md) for vulnerabilities. See
-[local storage and privacy](docs/local-data.md) before sharing diagnostics or
-moving sensitive workspaces.
+Use [private security reporting](SECURITY.md) for vulnerabilities. Recovery
+copies, history, backups, and session state stay on your device and are not
+encrypted by Nodus. Review diagnostics before sharing them in a public issue.
 
 ## Launch hardening in this checkout
 
 The changes described here are not yet a new published desktop version.
-See [launch verification](docs/launch-readiness.md) for checks, remaining
-platform validation, and signing setup requirements.
+See [release preparation](RELEASING.md) for checks and signing setup requirements.
 
 Quick Switcher supports pointer selection, arrow keys, and workspace-relative
 paths. Only one Nodus process under the same OS user can hold a workspace for editing. Content hashes
@@ -61,7 +58,8 @@ editors and sync tools do not participate in the Nodus lock.
 Open **Workspace Backups** in the command palette, then choose **Create backup**
 or **Verify and restore a backup**. Choose a destination outside the workspace for a backup. Snapshots
 include saved notes, attachments, and empty folders, with a checksum for each
-file. They exclude `.git` and reject symbolic links and non-portable paths.
+file. They exclude hidden application data, Git metadata, `node_modules`, and
+`target`, and reject symbolic links and non-portable paths.
 Restoring verifies the snapshot and creates a separate `Nodus-Recovered-*`
 folder. Open that folder and review its files before replacing any working
 workspace. Backups are unencrypted. Store a copy on another disk or device to
@@ -296,11 +294,11 @@ xcode-select --install
 cargo run
 ```
 
-To build a `Nodus.app` bundle, DMG, and ZIP, see [docs/macos.md](docs/macos.md).
+To build a `Nodus.app` bundle, DMG, and ZIP, see [RELEASING.md](RELEASING.md).
 The macOS packaging script signs and notarizes when the Developer ID
 credentials are configured.
 
-Linux is supported by the codebase and CI; see `docs/architecture.md` for the
+Linux is supported by the codebase and CI; see `.github/workflows/ci.yml` for the
 system dependencies and platform notes.
 
 ## Development tooling and compatibility
@@ -311,9 +309,8 @@ CLI and configure its MCP server and workflow skill for Codex. Run
 the newly installed skill and MCP server.
 
 Nodus is already Rust; this tool does not migrate the GPUI application or
-automatically add Obsidian features. See the
-[Obsidian compatibility checklist](docs/obsidian-compatibility.md) for current
-behavior, gaps, and the role of this tool.
+automatically add Obsidian features. The reading and editing sections above
+describe the supported Markdown behavior and current limits.
 
 ## Design principles
 
@@ -339,3 +336,36 @@ Open the command palette with Ctrl/Cmd+Shift+P:
 Workspace search supports `tag:work`, `-tag:archive`, `path:Projects/`, `title:meeting`, quoted phrases, and excluded terms. Title, Folder, and Tag buttons insert filters. Queries use the open workspace only.
 
 Users upgrading from 0.2.0 or 0.2.1 must download and install 0.2.2 once because those versions have a broken update transport. Windows 0.2.2 supports verified in-app downloads and restart for future releases. macOS upgrades use release downloads.
+
+## Settings and workspace tools (0.2.3)
+
+Open **Settings** from the header or Ctrl/Cmd+, to change the persisted theme and Source/Live Preview font size, reach daily-note settings, view shortcuts, inspect recovery, and check for updates.
+
+Open **Bookmarks** from the header or Ctrl/Cmd+Shift+M to save the active note, selected folder, or current workspace search. Bookmarks are stored per workspace.
+
+Renaming or moving a Markdown note opens a preview of incoming WikiLink changes. Confirm to apply the checked changes and preserve note history. Relative Markdown/image paths are not rewritten by this operation; review them when moving notes between folders. Folder operations retain their existing behavior.
+
+In Reading mode, hover over a resolved WikiLink or local Markdown note link to read a bounded note excerpt without navigating. Open unsaved target notes use their editor text.
+
+The command palette also provides **Workspace Backups** and **Edit Note Properties**. Backups include notes and attachments, verify checksums, and restore into a new recovered workspace. Store backups on another device or disk for protection against drive loss. The property editor supports simple top-level frontmatter values; complex YAML stays available in Source mode and is rejected rather than rewritten.
+
+## Resume my thinking
+
+Choose **Resume my thinking** in the command palette (Ctrl/Cmd+Shift+P) to pick
+up the session saved before opening this workspace. With no saved session,
+Nodus uses your currently open notes. **Restore working context** reopens the
+saved notes and focuses the last active note while keeping current tabs and edits.
+
+The panel shows exact source text for decisions, open questions, and next steps
+from working notes and their resolved WikiLinks/backlinks. Click an entry to
+open its source line. Open editors contribute unsaved text. Use `Decision: ... because ...`,
+`Question: ...`, `Next: ...`, unchecked Markdown tasks, or the headings `Decisions`,
+`Open questions`, and `Next steps`. Code blocks, frontmatter, quoted lines,
+and completed tasks are excluded. Each section shows up to eight entries from up
+to twelve working notes and six connected notes. This feature runs locally
+without AI or a network service and never generates claims.
+
+Resume builds context on a background executor. Unsaved WikiLinks and backlinks
+from every working note contribute connected notes. Completed task items, including
+their continuation paragraphs and nested content, are excluded. If notes change
+while a brief is being built, choose **Refresh context** to read them again.

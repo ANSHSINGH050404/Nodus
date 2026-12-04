@@ -1,0 +1,30 @@
+name: Windows upgrade smoke
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Target draft or published release version
+        required: true
+        default: '0.2.4'
+permissions:
+  contents: write
+jobs:
+  upgrade:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify production helper and installers
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NODUS_UPGRADE_SMOKE_HOSTED: ${{ runner.environment }}
+          NODUS_TARGET_VERSION: ${{ inputs.version }}
+        run: ./installer/verify-upgrade.ps1
+      - name: Upload upgrade logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-upgrade-smoke-logs
+          path: ${{ runner.temp }}/nodus-upgrade-smoke/**/*.log
+          if-no-files-found: ignore

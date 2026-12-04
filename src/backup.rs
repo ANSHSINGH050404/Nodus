@@ -15,6 +15,7 @@ const MAX_MANIFEST: u64 = 32 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BackupFile {
+    #[serde(rename = "relative", alias = "path")]
     pub path: String,
     pub bytes: u64,
     pub sha256: String,
@@ -22,13 +23,32 @@ pub struct BackupFile {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BackupManifest {
+    #[serde(rename = "version", alias = "format")]
     pub format: u32,
+    #[serde(default)]
+    pub created_at: u64,
+    #[serde(default = "default_workspace_name")]
     pub workspace_name: String,
     pub files: Vec<BackupFile>,
+    #[serde(default)]
     pub directories: Vec<String>,
 }
 
+fn default_workspace_name() -> String {
+    "Recovered workspace".into()
+}
+
+#[derive(Clone, Debug)]
+pub struct BackupPreview {
+    pub backup: PathBuf,
+    pub manifest: BackupManifest,
+    pub missing: usize,
+    pub changed: usize,
+}
+
 pub fn create_backup(workspace: &Path, destination_parent: &Path) -> Result<PathBuf> {
+    reject_link(workspace)?;
+    reject_link(destination_parent)?;
     let workspace = fs::canonicalize(workspace).context("could not resolve workspace")?;
     let destination =
         fs::canonicalize(destination_parent).context("could not resolve backup destination")?;
@@ -42,6 +62,9 @@ pub fn create_backup(workspace: &Path, destination_parent: &Path) -> Result<Path
     fs::create_dir(&payload)?;
     let mut manifest = BackupManifest {
         format: 1,
+        created_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs(),
         workspace_name: workspace
             .file_name()
             .unwrap_or_default()
@@ -75,7 +98,11 @@ fn snapshot_tree(
     let mut entries = fs::read_dir(root.join(relative))?.collect::<std::io::Result<Vec<_>>>()?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
-        if entry.file_name() == ".git" {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with('.') || matches!(name, "node_modules" | "target"))
+        {
             continue;
         }
         if manifest.files.len() + manifest.directories.len() >= MAX_FILES {
@@ -88,9 +115,7 @@ fn snapshot_tree(
             .replace('\\', "/");
         validate_relative(&portable)?;
         let metadata = fs::symlink_metadata(entry.path())?;
-        if metadata.file_type().is_symlink() {
-            bail!("backup does not follow symbolic links: {portable}");
-        }
+        reject_link(&entry.path())?;
         if metadata.is_dir() {
             fs::create_dir(payload.join(&path))?;
             manifest.directories.push(portable);
@@ -101,6 +126,8 @@ fn snapshot_tree(
             if bytes != metadata.len()
                 || after.len() != metadata.len()
                 || after.modified()? != metadata.modified()?
+                || hash_reader(fs::File::open(entry.path())?, std::io::sink())?
+                    != (bytes, sha256.clone())
             {
                 bail!("workspace changed during backup; retry after saving: {portable}");
             }
@@ -161,6 +188,7 @@ pub fn verify_backup(backup: &Path) -> Result<BackupManifest> {
 
 pub fn restore_backup(backup: &Path, destination_parent: &Path) -> Result<PathBuf> {
     let manifest = verify_backup(backup)?;
+    reject_link(destination_parent)?;
     let destination =
         fs::canonicalize(destination_parent).context("could not resolve restore destination")?;
     let backup_root = fs::canonicalize(backup)?;
@@ -215,16 +243,56 @@ fn validate_relative(path: &str) -> Result<()> {
 fn checked_path(root: &Path, relative: &str) -> Result<PathBuf> {
     validate_relative(relative)?;
     let mut path = root.to_path_buf();
-    if fs::symlink_metadata(&path)?.file_type().is_symlink() {
-        bail!("backup root cannot be a symbolic link");
-    }
+    reject_link(&path)?;
     for part in relative.split('/') {
         path.push(part);
-        if fs::symlink_metadata(&path)?.file_type().is_symlink() {
-            bail!("symbolic links are not allowed in backups");
-        }
+        reject_link(&path)?;
     }
     Ok(path)
+}
+
+fn reject_link(path: &Path) -> Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() {
+        bail!("symbolic links are not allowed in backups");
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            bail!("linked folders are not allowed in backups");
+        }
+    }
+    Ok(())
+}
+
+pub fn preview_backup(backup: &Path, current_workspace: &Path) -> Result<BackupPreview> {
+    let manifest = verify_backup(backup)?;
+    let current = fs::canonicalize(current_workspace)?;
+    let mut missing = 0;
+    let mut changed = 0;
+    for file in &manifest.files {
+        let path = current.join(&file.path);
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => missing += 1,
+            Err(error) => return Err(error.into()),
+            Ok(_) => {
+                let path = checked_path(&current, &file.path)?;
+                if !path.is_file()
+                    || hash_reader(fs::File::open(path)?, std::io::sink())?
+                        != (file.bytes, file.sha256.clone())
+                {
+                    changed += 1;
+                }
+            }
+        }
+    }
+    Ok(BackupPreview {
+        backup: backup.to_path_buf(),
+        manifest,
+        missing,
+        changed,
+    })
 }
 
 fn copy_and_hash(source: &Path, destination: &Path) -> Result<(u64, String)> {
