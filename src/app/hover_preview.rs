@@ -33,6 +33,7 @@ impl Render for NotePreview {
     }
 }
 pub(super) fn preview_excerpt(source: &str) -> String {
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut body = source;
     if source
         .lines()
@@ -71,6 +72,10 @@ mod tests {
             "# Read this"
         );
         assert_eq!(preview_excerpt(""), "This note is empty.");
+        assert_eq!(
+            preview_excerpt("\u{feff}---\nkey: hidden\n---\nVisible"),
+            "Visible"
+        );
         let text = preview_excerpt(&"é".repeat(700));
         assert_eq!(text.chars().count(), 603);
     }

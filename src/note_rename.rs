@@ -51,6 +51,10 @@ pub fn build_plan_to(
     new: &NoteId,
 ) -> Result<RenamePlan> {
     ensure!(
+        !new.to_string().contains(['#', '[', ']', '|']),
+        "The destination contains WikiLink delimiters; choose a different note name or folder"
+    );
+    ensure!(
         old.is_markdown() && new.is_markdown(),
         "Only Markdown notes support linked renaming and moving"
     );
@@ -314,6 +318,20 @@ mod tests {
         }
         (root, LinkIndex::build(indexed))
     }
+    #[test]
+    fn rejects_destinations_that_cannot_be_represented_as_wikilinks() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("A.md"), "original").unwrap();
+        let index = LinkIndex::build([(note("A.md"), "original".into())]);
+        for name in ["Release #1.md", "[Release].md", "Folder#1/A.md"] {
+            assert!(build_plan_to(root.path(), &index, &note("A.md"), &note(name)).is_err());
+        }
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("A.md")).unwrap(),
+            "original"
+        );
+    }
+
     #[test]
     fn moving_between_folders_updates_self_and_incoming_links_only() {
         let (root, index) = fixture(&[

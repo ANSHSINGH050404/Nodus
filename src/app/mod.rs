@@ -1427,6 +1427,15 @@ impl NodusRoot {
                 return;
             }
         }
+        if let ModalKind::RenameEntry { relative, .. } = &modal {
+            if self.open_tabs.iter().any(|tab| {
+                tab.note()
+                    .is_some_and(|tab| tab.note.as_path().starts_with(relative))
+            }) {
+                self.push_toast(ToastKind::Error, "Close notes inside this folder before renaming it. Folder operations do not rewrite WikiLinks.", cx);
+                return;
+            }
+        }
         let Some(runtime) = &mut self.runtime else {
             return;
         };
@@ -1490,6 +1499,7 @@ impl NodusRoot {
                 }
                 match rename_entry(&root, &relative, new_name) {
                     Ok(new_rel) => {
+                        self.remap_closed_paths(&relative, &new_rel, cx);
                         let old_note = NoteId::parse(&relative);
                         let new_note = NoteId::parse(&new_rel);
                         if let (Some(old_id), Some(new_id)) = (old_note, new_note) {
@@ -2198,6 +2208,48 @@ impl NodusRoot {
         cx.notify();
     }
 
+    fn remap_closed_paths(&mut self, old: &Path, new: &Path, cx: &mut Context<Self>) {
+        let Some(runtime) = &self.runtime else {
+            return;
+        };
+        let remapped: Vec<_> = runtime
+            .index
+            .links()
+            .notes()
+            .filter_map(|note| {
+                let suffix = note.as_path().strip_prefix(old).ok()?;
+                Some((note.clone(), NoteId::parse(new.join(suffix))?))
+            })
+            .collect();
+        let key = crate::persistence::workspace_key(runtime.workspace.root());
+        for (old, new) in remapped {
+            self.history.rename_note(&old, &new);
+        }
+        let result = self
+            .persisted
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Bookmarks lock unavailable"))
+            .and_then(|mut state| {
+                let mut changed = false;
+                if let Some(bookmarks) = state.bookmarks.get_mut(&key) {
+                    for bookmark in bookmarks {
+                        changed |= bookmark.rename_prefix(old, new);
+                    }
+                }
+                if changed {
+                    state.save()?;
+                }
+                Ok(())
+            });
+        if let Err(error) = result {
+            self.push_toast(
+                ToastKind::Error,
+                format!("Folder moved; could not update bookmarks: {error}"),
+                cx,
+            );
+        }
+    }
+
     /// Cancel a drag-and-drop move (user clicked Cancel in the dialog).
     pub fn cancel_drag_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pending_drag_source = None;
@@ -2226,6 +2278,13 @@ impl NodusRoot {
                 }
             }
         }
+        if self.open_tabs.iter().any(|tab| {
+            tab.note()
+                .is_some_and(|tab| tab.note.as_path().starts_with(&source))
+        }) {
+            self.push_toast(ToastKind::Error, "Close notes inside this folder before moving it. Folder operations do not rewrite WikiLinks.", cx);
+            return;
+        }
         let Some(runtime) = &mut self.runtime else {
             return;
         };
@@ -2239,6 +2298,7 @@ impl NodusRoot {
                 if let Ok(ws) = runtime.workspace.refresh() {
                     runtime.workspace = ws;
                 }
+                self.remap_closed_paths(&source, &new_relative, cx);
                 self.refresh_workspace_sync(cx);
                 self.push_toast(
                     ToastKind::Success,
