@@ -10,6 +10,20 @@ export default function ChangelogPage() {
       <h1>What’s new in <em>Nodus.</em></h1>
       <article>
         <h2>Version {RELEASE_VERSION}</h2>
+        <section className="download-row">
+          <h3>Make your workspace your own</h3>
+          <ul>
+            <li>Settings with persistent themes, editor font size, shortcuts, recovery, and updates.</li>
+            <li>Bookmarks for notes, folders, and saved searches.</li>
+            <li>Preview note renames and moves before updating incoming WikiLinks.</li>
+            <li>Hover over note links in Reading mode to see a preview.</li>
+            <li>Back up notes and attachments, verify their integrity, and restore a separate recovered workspace.</li>
+            <li>Edit simple frontmatter properties while preserving unrelated source content.</li>
+            <li>Editor keyboard focus and word deletion fixes.</li>
+          </ul>
+          <p>Windows 0.2.2 users can download this update from inside Nodus. Users on 0.2.0 or 0.2.1 need to download and install the latest version manually once.</p>
+        </section>
+        <h2>Version 0.2.2</h2>
         <p className="download-version">Recovery, connected notes, and daily workflows · Windows and macOS</p>
         <section className="download-row">
           <h3>Your notes, easier to recover and connect</h3>
@@ -57,7 +71,7 @@ export default function ChangelogPage() {
           <h3>Desktop downloads</h3>
           <p>Windows installer, universal macOS DMG and ZIP, and Linux x86-64 archive, with SHA-256 checksums. The Linux package requires glibc 2.44 or newer.</p>
         </section>
-        <p className="download-version">Windows and macOS packages are version 0.2.2. The Linux download remains on version 0.2.0.</p>
+        <p className="download-version">Windows and macOS packages are version 0.2.3. The Linux download remains on version 0.2.0.</p>
         <p className="download-version"><Link href="/download">Download Nodus</Link> · <a href={RELEASE_NOTES_URL}>Full release notes on GitHub</a></p>
       </article>
     </main>
