@@ -1,4 +1,4 @@
-﻿name: Windows upgrade smoke
+name: Windows upgrade smoke
 on:
   workflow_dispatch:
     inputs:
@@ -7,7 +7,7 @@ on:
         required: true
         default: '0.2.3'
 permissions:
-  contents: read
+  contents: write
 jobs:
   upgrade:
     runs-on: windows-2025
