@@ -20,6 +20,7 @@ actions!(
         OpenHistory,
         OpenVaultHealth,
         OpenProjectBoard,
+        OpenResume,
         OpenTemplatePicker,
         OpenDeveloperWorkspace,
         CaptureCodeRange,

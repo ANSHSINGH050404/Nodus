@@ -8,11 +8,12 @@ use crate::notes::NoteId;
 use crate::search::{SearchHit, SearchIndex};
 use crate::tags::extract_tags;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Default)]
 pub struct NoteIndex {
     /// Stored note texts, kept so the full-text index can be built lazily.
-    note_texts: Vec<(NoteId, String)>,
+    note_texts: Vec<(NoteId, Arc<str>)>,
     links: LinkIndex,
     /// Full-text index, built on first search to save memory when search is unused.
     search: Option<SearchIndex>,
@@ -37,12 +38,20 @@ impl NoteIndex {
         let links = LinkIndex::build(entries.clone());
         // Full-text search is built lazily on first query to keep idle memory low.
         Self {
-            note_texts: entries,
+            note_texts: entries
+                .into_iter()
+                .map(|(note, text)| (note, text.into()))
+                .collect(),
             links,
             search: None,
             tags,
             links_revision: 1,
         }
+    }
+
+    /// Indexed source text, without triggering a disk read or search rebuild.
+    pub fn note_texts(&self) -> &[(NoteId, Arc<str>)] {
+        &self.note_texts
     }
 
     pub fn note_count(&self) -> usize {
@@ -61,9 +70,9 @@ impl NoteIndex {
     pub fn update(&mut self, note: NoteId, text: &str) {
         // Keep the stored text in sync so a lazily-built search index sees it.
         if let Some(existing) = self.note_texts.iter_mut().find(|(n, _)| n == &note) {
-            existing.1 = text.to_string();
+            existing.1 = text.into();
         } else {
-            self.note_texts.push((note.clone(), text.to_string()));
+            self.note_texts.push((note.clone(), text.into()));
         }
         self.remove_tags_for(&note);
         self.insert_tags_for(&note, text);
@@ -77,7 +86,7 @@ impl NoteIndex {
     /// Add a note that was just created. This re-resolves links across the
     /// workspace, because the new note may satisfy a previously missing link.
     pub fn add(&mut self, note: NoteId, text: &str) {
-        self.note_texts.push((note.clone(), text.to_string()));
+        self.note_texts.push((note.clone(), text.into()));
         self.remove_tags_for(&note);
         self.insert_tags_for(&note, text);
         if let Some(search) = &mut self.search {

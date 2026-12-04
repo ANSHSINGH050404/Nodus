@@ -125,3 +125,14 @@ src/
 Block WYSIWYG editing, executable plugins, hosted sync, a native mobile
 app, and a persistent database index. See `docs/adr/` for the decisions behind
 those boundaries.
+
+## Resume context
+
+Resume takes an immutable snapshot of shared indexed source text and copies only
+unsaved editor buffers. A background task resolves links from that same snapshot
+and projects decisions, questions, and next steps from up to 12 working and six
+connected notes. The extractor merges excluded Markdown ranges and walks them
+with a cursor, retaining at most eight evidence entries per section. Completed
+task exclusions cover the entire Markdown list item. Request identity, workspace
+identity, index revision, and editor revisions guard result application; a changed
+snapshot offers a refresh, while a dismissed or replaced dialog ignores results.

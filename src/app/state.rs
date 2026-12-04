@@ -396,6 +396,13 @@ pub struct Toast {
 
 #[derive(Clone, Debug)]
 pub enum ModalKind {
+    ResumeLoading {
+        request: u64,
+    },
+    ResumeChanged,
+    Resume {
+        brief: crate::resume::ResumeBrief,
+    },
     Settings,
     Bookmarks,
     Backups,

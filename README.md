@@ -326,3 +326,24 @@ Renaming or moving a Markdown note opens a preview of incoming WikiLink changes.
 In Reading mode, hover over a resolved WikiLink or local Markdown note link to read a bounded note excerpt without navigating. Open unsaved target notes use their editor text.
 
 The command palette also provides **Workspace Backups** and **Edit Note Properties**. Backups include notes and attachments, verify checksums, and restore into a new recovered workspace. Store backups on another device or disk for protection against drive loss. The property editor supports simple top-level frontmatter values; complex YAML stays available in Source mode and is rejected rather than rewritten.
+
+## Resume my thinking
+
+Choose **Resume my thinking** in the command palette (Ctrl/Cmd+Shift+P) to pick
+up the session saved before opening this workspace. With no saved session,
+Nodus uses your currently open notes. **Restore working context** reopens the
+saved notes and focuses the last active note while keeping current tabs and edits.
+
+The panel shows exact source text for decisions, open questions, and next steps
+from working notes and their resolved WikiLinks/backlinks. Click an entry to
+open its source line. Open editors contribute unsaved text. Use `Decision: ... because ...`,
+`Question: ...`, `Next: ...`, unchecked Markdown tasks, or the headings `Decisions`,
+`Open questions`, and `Next steps`. Code blocks, frontmatter, quoted lines,
+and completed tasks are excluded. Each section shows up to eight entries from up
+to twelve working notes and six connected notes. This feature runs locally
+without AI or a network service and never generates claims.
+
+Resume builds context on a background executor. Unsaved WikiLinks and backlinks
+from every working note contribute connected notes. Completed task items, including
+their continuation paragraphs and nested content, are excluded. If notes change
+while a brief is being built, choose **Refresh context** to read them again.
