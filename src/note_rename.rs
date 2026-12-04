@@ -2,7 +2,11 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
-use std::{fs, io::Write, path::Path};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 use crate::{
     backlinks::{LinkIndex, LinkResolution},
@@ -47,6 +51,10 @@ pub fn build_plan_to(
     new: &NoteId,
 ) -> Result<RenamePlan> {
     ensure!(
+        !new.to_string().contains(['#', '[', ']', '|']),
+        "The destination contains WikiLink delimiters; choose a different note name or folder"
+    );
+    ensure!(
         old.is_markdown() && new.is_markdown(),
         "Only Markdown notes support linked renaming and moving"
     );
@@ -64,17 +72,17 @@ pub fn build_plan_to(
     );
     let parent = new.parent().unwrap_or_default();
     ensure!(
-        safe_join(root, &parent)?.is_dir(),
+        checked_path(root, &parent)?.is_dir(),
         "Destination folder no longer exists"
     );
     ensure!(old != new, "Choose a different note title");
     ensure!(
-        !safe_join(root, new.as_path())?.exists(),
+        !checked_path(root, new.as_path())?.exists(),
         "A note already exists at the new path"
     );
     let mut documents = Vec::new();
     for note in index.notes() {
-        let path = safe_join(root, note.as_path())?;
+        let path = checked_path(root, note.as_path())?;
         ensure!(
             path.is_file(),
             "{} is no longer a note; refresh before renaming",
@@ -165,8 +173,8 @@ fn apply_with_writer(
         .iter()
         .find(|edit| edit.note == plan.old)
         .context("Rename preview has no source note")?;
-    let source_path = safe_join(root, plan.old.as_path())?;
-    let destination = safe_join(root, plan.new.as_path())?;
+    let source_path = checked_path(root, plan.old.as_path())?;
+    let destination = checked_path(root, plan.new.as_path())?;
     ensure!(
         !destination.exists(),
         "Destination appeared after preview; nothing was renamed"
@@ -192,7 +200,7 @@ fn apply_with_writer(
     let result = (|| -> Result<()> {
         for edit in plan.edits.iter().filter(|edit| edit.note != plan.old) {
             check_original(root, edit)?;
-            write(&safe_join(root, edit.note.as_path())?, &edit.updated)?;
+            write(&checked_path(root, edit.note.as_path())?, &edit.updated)?;
             applied.push(edit);
         }
         check_original(root, source)?;
@@ -206,8 +214,8 @@ fn apply_with_writer(
     if let Err(error) = result {
         let mut rollback_errors = Vec::new();
         for edit in applied.into_iter().rev() {
-            let path = safe_join(root, edit.note.as_path())?;
-            if fs::read_to_string(&path).ok().as_deref() == Some(&edit.updated) {
+            let path = checked_path(root, edit.note.as_path())?;
+            if fs::read_to_string(&path).ok().as_deref() == Some(edit.updated.as_str()) {
                 if let Err(error) = atomic_write(&path, &edit.original) {
                     rollback_errors.push(error.to_string());
                 }
@@ -218,7 +226,7 @@ fn apply_with_writer(
                 ));
             }
         }
-        if fs::read_to_string(&destination).ok().as_deref() == Some(&source.updated) {
+        if fs::read_to_string(&destination).ok().as_deref() == Some(source.updated.as_str()) {
             if let Err(error) = fs::remove_file(&destination) {
                 rollback_errors.push(error.to_string());
             }
@@ -236,8 +244,30 @@ fn apply_with_writer(
     Ok(())
 }
 
+fn checked_path(root: &Path, relative: &Path) -> Result<PathBuf> {
+    let path = safe_join(root, relative)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        for ancestor in path
+            .ancestors()
+            .take_while(|ancestor| ancestor.starts_with(root))
+        {
+            match fs::symlink_metadata(ancestor) {
+                Ok(metadata) => ensure!(
+                    metadata.file_attributes() & 0x400 == 0,
+                    "Reparse points are not allowed in note rename paths"
+                ),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    Ok(path)
+}
+
 fn check_original(root: &Path, edit: &RenameEdit) -> Result<()> {
-    let path = safe_join(root, edit.note.as_path())?;
+    let path = checked_path(root, edit.note.as_path())?;
     ensure!(
         fs::read_to_string(path).with_context(|| format!("Could not re-read {}", edit.note))?
             == edit.original,
@@ -288,6 +318,20 @@ mod tests {
         }
         (root, LinkIndex::build(indexed))
     }
+    #[test]
+    fn rejects_destinations_that_cannot_be_represented_as_wikilinks() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("A.md"), "original").unwrap();
+        let index = LinkIndex::build([(note("A.md"), "original".into())]);
+        for name in ["Release #1.md", "[Release].md", "Folder#1/A.md"] {
+            assert!(build_plan_to(root.path(), &index, &note("A.md"), &note(name)).is_err());
+        }
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("A.md")).unwrap(),
+            "original"
+        );
+    }
+
     #[test]
     fn moving_between_folders_updates_self_and_incoming_links_only() {
         let (root, index) = fixture(&[

@@ -314,3 +314,15 @@ Open the command palette with Ctrl/Cmd+Shift+P:
 Workspace search supports `tag:work`, `-tag:archive`, `path:Projects/`, `title:meeting`, quoted phrases, and excluded terms. Title, Folder, and Tag buttons insert filters. Queries use the open workspace only.
 
 Users upgrading from 0.2.0 or 0.2.1 must download and install 0.2.2 once because those versions have a broken update transport. Windows 0.2.2 supports verified in-app downloads and restart for future releases. macOS upgrades use release downloads.
+
+## Settings and workspace tools (0.2.3)
+
+Open **Settings** from the header or Ctrl/Cmd+, to change the persisted theme and Source/Live Preview font size, reach daily-note settings, view shortcuts, inspect recovery, and check for updates.
+
+Open **Bookmarks** from the header or Ctrl/Cmd+Shift+M to save the active note, selected folder, or current workspace search. Bookmarks are stored per workspace.
+
+Renaming or moving a Markdown note opens a preview of incoming WikiLink changes. Confirm to apply the checked changes and preserve note history. Relative Markdown/image paths are not rewritten by this operation; review them when moving notes between folders. Folder operations retain their existing behavior.
+
+In Reading mode, hover over a resolved WikiLink or local Markdown note link to read a bounded note excerpt without navigating. Open unsaved target notes use their editor text.
+
+The command palette also provides **Workspace Backups** and **Edit Note Properties**. Backups include notes and attachments, verify checksums, and restore into a new recovered workspace. Store backups on another device or disk for protection against drive loss. The property editor supports simple top-level frontmatter values; complex YAML stays available in Source mode and is rejected rather than rewritten.

@@ -112,3 +112,15 @@ _Avoid_: Backlink, unresolved link
 **Daily note**:
 A note associated with one local calendar date, created in the configured daily-note folder using the daily template.
 _Avoid_: Journal entry, diary file
+
+**Bookmark**:
+A workspace-specific shortcut to a note, folder, or saved search query.
+_Avoid_: Favorite, pin
+
+**Workspace backup**:
+A separate copy of workspace notes and attachments with an inventory used to verify and restore its contents.
+_Avoid_: Sync, recovery draft
+
+**Rename preview**:
+The proposed note path and incoming WikiLink changes shown before a rename or note move is applied.
+_Avoid_: Automatic rename
