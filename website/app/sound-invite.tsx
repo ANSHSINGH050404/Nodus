@@ -11,7 +11,6 @@ export default function SoundInvite() {
       className={`sound-invite${enabled ? ' is-on' : ''}`}
       onClick={toggle}
       aria-pressed={enabled}
-      aria-label={enabled ? 'Turn sound off' : 'Turn sound on to hear the graph'}
     >
       <span className="sound-invite-eq" aria-hidden="true">
         <i />

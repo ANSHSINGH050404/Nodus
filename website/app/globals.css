@@ -12,7 +12,7 @@
   --ink: #f3efe4;
   --ink-soft: #d9d4c6;
   --muted: #97938a;
-  --faint: #6d6a63;
+  --faint: #8e8980;
   --ghost: rgba(243, 239, 228, 0.3);
   --line: rgba(243, 239, 228, 0.1);
   --line-soft: rgba(243, 239, 228, 0.06);
@@ -2171,7 +2171,7 @@ kbd {
 
 .code-line i {
   min-width: 14px;
-  color: rgba(243, 239, 228, 0.16);
+  color: var(--faint);
   font-style: normal;
   text-align: right;
   user-select: none;
@@ -2507,6 +2507,7 @@ kbd {
 
 .footer-word {
   position: relative;
+  pointer-events: none;
   margin-bottom: 0;
   color: transparent;
   font-size: clamp(130px, 23vw, 340px);

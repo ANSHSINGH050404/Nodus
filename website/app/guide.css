@@ -1,0 +1,11 @@
+.guide-page { max-width: 800px; margin: auto; padding: 36px 24px 80px; }
+.guide-page h1 { font-size: clamp(40px, 7vw, 66px); line-height: 1.1; letter-spacing: -.045em; margin: 64px 0 28px; }
+.guide-page h2 { font-size: 26px; margin: 38px 0 14px; }
+.guide-page p, .guide-page li { color: #c8c2b8; line-height: 1.8; }
+.guide-page p { margin-bottom: 18px; }
+.guide-page ul, .guide-page ol { padding-left: 24px; }
+.guide-page li { padding-left: 5px; margin-bottom: 12px; }
+.guide-page a, .help-nav a { color: #e8bd7a; text-decoration: underline; text-underline-offset: 4px; }
+.guide-page code { overflow-wrap: anywhere; }
+.help-nav { display: flex; flex-wrap: wrap; gap: 16px 24px; border-top: 1px solid #49443b; margin-top: 48px; padding-top: 24px; font-size: 14px; }
+:focus-visible { outline: 2px solid #e8bd7a; outline-offset: 5px; }

@@ -27,7 +27,7 @@ export const downloads = [
   },
   {
     platform: 'Linux',
-    detail: 'Version 0.2.0 · x86-64 · glibc 2.44 or newer',
+    detail: 'Legacy experimental 0.2.0 · x86-64 · glibc 2.44 or newer',
     instruction: 'Extract the archive, open the Nodus folder, and run ./nodus.',
     action: 'Download tar.gz',
     url: `${GITHUB_URL}/releases/download/v${linuxVersion}/Nodus-${linuxVersion}-Linux-x86_64.tar.gz`,
@@ -43,7 +43,7 @@ export const PLATFORM_DOWNLOADS = [
   },
   {
     platform: 'Linux',
-    architecture: 'Version 0.2.0 · x86-64 · glibc 2.44 or newer',
+    architecture: 'Legacy experimental 0.2.0 · x86-64 · glibc 2.44 or newer',
     filename: `Nodus-${linuxVersion}-Linux-x86_64.tar.gz`,
     instructions: 'Extract the archive, open its Nodus folder, and run ./nodus.',
   },

@@ -10,31 +10,34 @@ use crate::app::{NodusRoot, TextFieldEvent, assets::icon, text_field::TextField}
 use crate::notes::NoteId;
 
 /// Render the Quick Switcher modal content.
-pub fn render_quick_switcher(root: &NodusRoot) -> AnyElement {
-    let notes: Vec<&NoteId> = root
-        .runtime
-        .as_ref()
-        .map(|rt| rt.workspace.notes().iter().collect())
-        .unwrap_or_default();
-
-    let filter = &root.quick_switcher_filter;
+pub fn render_quick_switcher(root: &NodusRoot, cx: &mut Context<NodusRoot>) -> AnyElement {
+    let matching = root.quick_switcher_matches();
     let selected = root
         .quick_switcher_selected
-        .min(notes.len().saturating_sub(1));
-
-    // Cap the rendered list so opening the switcher on a large vault does not
-    // build thousands of rows. The filter itself still considers every note.
-    const MAX_RESULTS: usize = 50;
-    let matching: Vec<&NoteId> = notes
-        .iter()
-        .copied()
-        .filter(|note| fuzzy_match(filter, note.title().as_str()))
-        .take(MAX_RESULTS)
-        .collect();
+        .min(matching.len().saturating_sub(1));
 
     let is_empty = matching.is_empty();
 
     div()
+        .id("quick-switcher")
+        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            let count = this.quick_switcher_matches().len();
+            match event.keystroke.key.as_str() {
+                "down" => {
+                    this.quick_switcher_selected =
+                        next_selection(this.quick_switcher_selected, count, true)
+                }
+                "up" => {
+                    this.quick_switcher_selected =
+                        next_selection(this.quick_switcher_selected, count, false)
+                }
+                _ => return,
+            }
+            this.quick_switcher_scroll
+                .scroll_to_item(this.quick_switcher_selected);
+            cx.stop_propagation();
+            cx.notify();
+        }))
         .w(px(460.0))
         .p(px(16.0))
         .rounded(px(8.0))
@@ -56,6 +59,9 @@ pub fn render_quick_switcher(root: &NodusRoot) -> AnyElement {
         })
         .child(
             div()
+                .id("quick-switcher-results")
+                .overflow_y_scroll()
+                .track_scroll(&root.quick_switcher_scroll)
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
@@ -65,7 +71,7 @@ pub fn render_quick_switcher(root: &NodusRoot) -> AnyElement {
                         matching
                             .iter()
                             .enumerate()
-                            .map(|(i, note)| render_quick_switcher_row(note, i, i == selected)),
+                            .map(|(i, note)| render_quick_switcher_row(note, i, i == selected, cx)),
                     )
                 })
                 .when(is_empty, |el| {
@@ -93,7 +99,12 @@ pub fn render_quick_switcher(root: &NodusRoot) -> AnyElement {
 }
 
 /// Render a single row in the quick switcher list.
-fn render_quick_switcher_row(note: &NoteId, _index: usize, selected: bool) -> AnyElement {
+fn render_quick_switcher_row(
+    note: &NoteId,
+    index: usize,
+    selected: bool,
+    cx: &mut Context<NodusRoot>,
+) -> AnyElement {
     let fg = if selected {
         theme::active().accent_fg
     } else {
@@ -105,7 +116,13 @@ fn render_quick_switcher_row(note: &NoteId, _index: usize, selected: bool) -> An
         theme::hsla(0.0, 0.0, 0.0, 0.0)
     };
 
+    let clicked = note.clone();
     div()
+        .id(("quick-switcher-result", index))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.dismiss_modal(window, cx);
+            this.open_note(clicked.clone(), true, window, cx);
+        }))
         .px(px(10.0))
         .py(px(6.0))
         .rounded(px(5.0))
@@ -123,7 +140,13 @@ fn render_quick_switcher_row(note: &NoteId, _index: usize, selected: bool) -> An
                 .items_center()
                 .gap(px(8.0))
                 .child(icon("file-text", 13.0, fg))
-                .child(note.title()),
+                .child(
+                    div().flex().flex_col().child(note.title()).child(
+                        div()
+                            .text_xs()
+                            .child(note.as_path().to_string_lossy().into_owned()),
+                    ),
+                ),
         )
         .when(selected, |el| {
             el.child(crate::app::components::badge(
@@ -152,7 +175,33 @@ fn fuzzy_match(filter: &str, target: &str) -> bool {
     true
 }
 
+const MAX_RESULTS: usize = 50;
+
+fn matching_notes(notes: &[NoteId], filter: &str) -> Vec<NoteId> {
+    notes
+        .iter()
+        .filter(|note| fuzzy_match(filter, &note.as_path().to_string_lossy()))
+        .take(MAX_RESULTS)
+        .cloned()
+        .collect()
+}
+
+fn next_selection(current: usize, count: usize, down: bool) -> usize {
+    if down {
+        current.saturating_add(1).min(count.saturating_sub(1))
+    } else {
+        current.saturating_sub(1).min(count.saturating_sub(1))
+    }
+}
+
 impl NodusRoot {
+    fn quick_switcher_matches(&self) -> Vec<NoteId> {
+        self.runtime
+            .as_ref()
+            .map(|runtime| matching_notes(runtime.workspace.notes(), &self.quick_switcher_filter))
+            .unwrap_or_default()
+    }
+
     /// Open the Quick Switcher modal.
     pub fn open_quick_switcher(
         &mut self,
@@ -171,12 +220,15 @@ impl NodusRoot {
 
         self.quick_switcher_filter.clear();
         self.quick_switcher_selected = 0;
+        self.quick_switcher_scroll.scroll_to_item(0);
 
         let field = cx.new(|cx| TextField::new("Search notes...", cx));
 
         let sub = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
             TextFieldEvent::Changed(value) => {
                 this.quick_switcher_filter = value.clone();
+                this.quick_switcher_selected = 0;
+                this.quick_switcher_scroll.scroll_to_item(0);
                 cx.notify();
             }
             TextFieldEvent::Submit(_) => {
@@ -197,26 +249,40 @@ impl NodusRoot {
 
     /// Open the currently selected note from the quick switcher results.
     fn open_selected_quick_switcher_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let notes: Vec<&NoteId> = self
-            .runtime
-            .as_ref()
-            .map(|rt| rt.workspace.notes().iter().collect())
-            .unwrap_or_default();
-
-        let filter = &self.quick_switcher_filter;
-        let matching: Vec<&NoteId> = notes
-            .iter()
-            .copied()
-            .filter(|note| fuzzy_match(filter, note.title().as_str()))
-            .collect();
-
-        if let Some(note) = matching.get(self.quick_switcher_selected).copied() {
-            self.modal = None;
-            self.modal_field = None;
-            self.modal_subscription = None;
+        let matching = self.quick_switcher_matches();
+        if let Some(note) = matching.get(self.quick_switcher_selected).cloned() {
+            self.dismiss_modal(window, cx);
             self.quick_switcher_filter.clear();
             self.quick_switcher_selected = 0;
             self.open_note(note.clone(), true, window, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn duplicate_titles_remain_distinct_and_folder_filters_select_the_correct_note() {
+        let notes = [
+            NoteId::parse("Personal/Plan.md").unwrap(),
+            NoteId::parse("Work/Plan.md").unwrap(),
+        ];
+        assert_eq!(matching_notes(&notes, "plan"), notes);
+        assert_eq!(matching_notes(&notes, "work/pl"), vec![notes[1].clone()]);
+        assert!(matching_notes(&notes, "absent").is_empty());
+    }
+    #[test]
+    fn selection_stays_within_the_visible_results() {
+        assert_eq!(next_selection(0, 2, true), 1);
+        assert_eq!(next_selection(1, 2, true), 1);
+        assert_eq!(next_selection(1, 2, false), 0);
+        assert_eq!(next_selection(0, 0, true), 0);
+        let notes: Vec<_> = (0..80)
+            .map(|i| NoteId::parse(format!("{i}.md")).unwrap())
+            .collect();
+        let results = matching_notes(&notes, "");
+        assert_eq!(results.len(), 50);
+        assert_eq!(next_selection(49, results.len(), true), 49);
     }
 }

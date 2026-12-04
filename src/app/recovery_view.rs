@@ -4,11 +4,13 @@ use std::sync::mpsc;
 
 pub(crate) enum RecoveryJournalJob {
     Capture {
+        lease: std::sync::Arc<WorkspaceLease>,
         workspace: PathBuf,
         note: NoteId,
         contents: String,
     },
     Clear {
+        lease: std::sync::Arc<WorkspaceLease>,
         workspace: PathBuf,
         note: NoteId,
     },
@@ -27,21 +29,19 @@ pub(super) fn start_journal_worker() -> mpsc::Sender<RecoveryJournalJob> {
                 let result: anyhow::Result<()> = (|| {
                     match job {
                         RecoveryJournalJob::Capture {
+                            lease: _lease,
                             workspace,
                             note,
                             contents,
                         } => {
                             let store = RecoveryStore::for_workspace(&workspace)?;
-                            let base = if let Some(existing) = store.read_note_draft(&note)? {
-                                existing.base_disk_contents
-                            } else {
-                                std::fs::read_to_string(note.to_absolute(&workspace))?
-                            };
-                            store.capture_draft(&note, &contents, &base)?;
+                            store.capture_current_draft(&note, &contents)?;
                         }
-                        RecoveryJournalJob::Clear { workspace, note } => {
-                            RecoveryStore::for_workspace(&workspace)?.discard_note_draft(&note)?
-                        }
+                        RecoveryJournalJob::Clear {
+                            lease: _lease,
+                            workspace,
+                            note,
+                        } => RecoveryStore::for_workspace(&workspace)?.discard_note_draft(&note)?,
                         RecoveryJournalJob::List { workspace, reply } => {
                             let result = (|| {
                                 let store = RecoveryStore::for_workspace(&workspace)?;
@@ -76,6 +76,7 @@ impl NodusRoot {
         if self
             .recovery_journal
             .send(RecoveryJournalJob::Capture {
+                lease: runtime.lease.clone(),
                 workspace: runtime.workspace.root().to_path_buf(),
                 note,
                 contents,
@@ -93,6 +94,7 @@ impl NodusRoot {
     pub(super) fn clear_journal_draft(&self, note: &NoteId) {
         if let Some(runtime) = self.runtime.as_ref() {
             let _ = self.recovery_journal.send(RecoveryJournalJob::Clear {
+                lease: runtime.lease.clone(),
                 workspace: runtime.workspace.root().to_path_buf(),
                 note: note.clone(),
             });
@@ -100,14 +102,15 @@ impl NodusRoot {
     }
 
     pub(super) fn notify_recovery_available(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self
+        let Some((root, lease)) = self
             .runtime
             .as_ref()
-            .map(|r| r.workspace.root().to_path_buf())
+            .map(|r| (r.workspace.root().to_path_buf(), r.lease.clone()))
         else {
             return;
         };
         cx.spawn(async move |weak, cx| {
+            let _lease = lease;
             let task_root = root.clone();
             let result = cx.background_executor().spawn(async move {
                 RecoveryStore::for_workspace(&task_root)?.list_drafts()
@@ -129,10 +132,10 @@ impl NodusRoot {
     }
 
     fn reload_recovery(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self
+        let Some((root, lease)) = self
             .runtime
             .as_ref()
-            .map(|r| r.workspace.root().to_path_buf())
+            .map(|r| (r.workspace.root().to_path_buf(), r.lease.clone()))
         else {
             return;
         };
@@ -149,6 +152,7 @@ impl NodusRoot {
             return;
         }
         cx.spawn(async move |weak, cx| {
+            let _lease = lease;
             let result = cx
                 .background_executor()
                 .spawn(async move { receiver.recv().map_err(anyhow::Error::from).and_then(|r| r) })
@@ -298,14 +302,15 @@ impl NodusRoot {
     }
 
     fn preview_recovery_draft(&mut self, draft: DraftInfo, cx: &mut Context<Self>) {
-        let Some(root) = self
+        let Some((root, lease)) = self
             .runtime
             .as_ref()
-            .map(|r| r.workspace.root().to_path_buf())
+            .map(|r| (r.workspace.root().to_path_buf(), r.lease.clone()))
         else {
             return;
         };
         cx.spawn(async move |weak, cx| {
+            let _lease = lease;
             let task_root = root.clone();
             let id = draft.id.clone();
             let note = draft.note.clone();
@@ -412,16 +417,17 @@ impl NodusRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = self
+        let Some((root, lease)) = self
             .runtime
             .as_ref()
-            .map(|r| r.workspace.root().to_path_buf())
+            .map(|r| (r.workspace.root().to_path_buf(), r.lease.clone()))
         else {
             return;
         };
         let window_handle = window.window_handle();
         self.dismiss_modal(window, cx);
         cx.spawn(async move |weak, cx| {
+            let _lease = lease;
             let task_root = root.clone();
             let result = cx
                 .background_executor()
@@ -468,14 +474,15 @@ impl NodusRoot {
     }
 
     fn remove_recovery_entry(&mut self, id: String, draft: bool, cx: &mut Context<Self>) {
-        let Some(root) = self
+        let Some((root, lease)) = self
             .runtime
             .as_ref()
-            .map(|r| r.workspace.root().to_path_buf())
+            .map(|r| (r.workspace.root().to_path_buf(), r.lease.clone()))
         else {
             return;
         };
         cx.spawn(async move |weak, cx| {
+            let _lease = lease;
             let task_root = root.clone();
             let result = cx
                 .background_executor()
@@ -511,10 +518,10 @@ impl NodusRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = self
+        let Some((root, lease)) = self
             .runtime
             .as_ref()
-            .map(|r| r.workspace.root().to_path_buf())
+            .map(|r| (r.workspace.root().to_path_buf(), r.lease.clone()))
         else {
             return;
         };
@@ -536,6 +543,7 @@ impl NodusRoot {
         }
         self.dismiss_modal(window, cx);
         cx.spawn(async move |weak, cx| {
+            let _lease = lease;
             let task_root = root.clone();
             let task_relative = relative.clone();
             let result = cx

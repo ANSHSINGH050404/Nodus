@@ -1,8 +1,7 @@
 param([Parameter(Mandatory = $true)][string]$Path)
 
 if (-not $env:NODUS_SIGNING_PFX_BASE64 -or -not $env:NODUS_SIGNING_PFX_PASSWORD) {
-    Write-Output "Signing credentials are not configured; keeping the GitHub release as a draft."
-    exit 0
+    throw 'PFX signing credentials are required when invoking sign.ps1.'
 }
 
 $certificate = Join-Path $env:RUNNER_TEMP 'nodus-signing.pfx'

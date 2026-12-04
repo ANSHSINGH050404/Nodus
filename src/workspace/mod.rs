@@ -5,10 +5,13 @@
 //! this module writes to the workspace.
 
 mod fs;
+mod lease;
+pub use lease::WorkspaceLease;
 
 pub use fs::{
-    atomic_write, create_folder, create_note, create_note_with_contents, delete_entry,
-    modified_time, move_entry, open_external, read_note, rename_entry, safe_join, unique_path,
+    atomic_write, atomic_write_if_unchanged, content_revision, create_folder, create_note,
+    create_note_with_contents, delete_entry, modified_time, move_entry, open_external, read_note,
+    rename_entry, safe_join, unique_path,
 };
 
 use anyhow::{Context, Result, bail};

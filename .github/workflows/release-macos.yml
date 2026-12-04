@@ -17,7 +17,7 @@ jobs:
       NODUS_MACOS_SIGNING_CONFIGURED: ${{ secrets.NODUS_MACOS_CERTIFICATE_P12_BASE64 != '' && secrets.NODUS_MACOS_CERTIFICATE_PASSWORD != '' }}
       NODUS_MACOS_NOTARY_CONFIGURED: ${{ secrets.NODUS_MACOS_APPLE_ID != '' && secrets.NODUS_MACOS_TEAM_ID != '' && secrets.NODUS_MACOS_NOTARY_PASSWORD != '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
 
       - name: Check release tag
         run: |
@@ -28,6 +28,13 @@ jobs:
             exit 1
           fi
           echo "NODUS_VERSION=${version}" >> "${GITHUB_ENV}"
+
+      - name: Require Developer ID signing and notarization
+        run: |
+          if [[ "${NODUS_MACOS_SIGNING_CONFIGURED}" != "true" || "${NODUS_MACOS_NOTARY_CONFIGURED}" != "true" ]]; then
+            echo "Tagged releases require Developer ID signing and Apple notarization credentials. Use CI artifacts for development builds." >&2
+            exit 1
+          fi
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -54,6 +61,7 @@ jobs:
         run: |
           keychain_path="${RUNNER_TEMP}/nodus-signing.keychain-db"
           keychain_password="$(openssl rand -hex 16)"
+          echo "::add-mask::${keychain_password}"
           echo "NODUS_KEYCHAIN_PATH=${keychain_path}" >> "${GITHUB_ENV}"
           echo "NODUS_KEYCHAIN_PASSWORD=${keychain_password}" >> "${GITHUB_ENV}"
 
@@ -120,6 +128,10 @@ jobs:
               --title "Nodus ${NODUS_VERSION}" \
               --generate-notes || true
             gh release view "${GITHUB_REF_NAME}" --json tagName >/dev/null
+          fi
+          if [[ "$(gh release view "${GITHUB_REF_NAME}" --json isDraft --jq '.isDraft')" != 'true' ]]; then
+            echo 'Refusing to replace assets on a published release. Create a new version instead.' >&2
+            exit 1
           fi
           gh release upload "${GITHUB_REF_NAME}" \
             dist/Nodus-*-macOS-*.dmg \

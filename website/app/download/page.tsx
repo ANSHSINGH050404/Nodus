@@ -1,8 +1,9 @@
 import Link from 'next/link'
 import { downloads, RELEASE_NOTES_URL, RELEASE_VERSION } from '../release'
 import DownloadButton from '../download-button'
+import HelpNav from '../help-nav'
 
-export const metadata = { title: 'Download Nodus for desktop' }
+export const metadata = { title: 'Download Nodus for desktop', alternates: { canonical: '/download' } }
 
 export default function DownloadPage() {
   return (
@@ -11,6 +12,7 @@ export default function DownloadPage() {
       <h1>Download <em>Nodus.</em></h1>
       <p className="download-version">Version {RELEASE_VERSION} · <Link href="/changelog">Changelog</Link> · <a href={RELEASE_NOTES_URL}>Release notes</a></p>
       <DownloadButton installer />
+      <p className="package-detail">New here? Read the <Link href="/guide">installation and recovery guide</Link>. Keep a separate backup of important notes. Linux is an older experimental build.</p>
       <h2 id="platforms">All desktop downloads</h2>
       {downloads.map(({ platform, detail, url, action, instruction, alternate }) => (
         <section key={platform} className="download-row">
@@ -25,6 +27,7 @@ export default function DownloadPage() {
           </div>
         </section>
       ))}
+      <HelpNav />
     </main>
   )
 }

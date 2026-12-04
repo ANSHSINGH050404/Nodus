@@ -298,11 +298,13 @@ impl NodusRoot {
         let root = runtime.workspace.root().to_path_buf();
         let workspace = root.clone();
         let history = runtime.history.clone();
+        let lease = runtime.lease.clone();
         let source = mention.source.clone();
         self.link_mentions_pending = true;
         let generation = self.link_mentions_generation;
         cx.notify();
         cx.spawn(async move |weak, cx| {
+            let _lease = lease;
             let result: anyhow::Result<String> = cx
                 .background_executor()
                 .spawn(async move {
@@ -318,7 +320,7 @@ impl NodusRoot {
                     if read_note(&path)? != current {
                         anyhow::bail!("Source changed while linking. Refresh mentions.");
                     }
-                    atomic_write(&path, &updated)?;
+                    atomic_write_if_unchanged(&path, &updated, content_revision(&current))?;
                     Ok(updated)
                 })
                 .await;
@@ -351,6 +353,7 @@ impl NodusRoot {
                                             }
                                         });
                                         if clean {
+                                            tab.disk_revision = content_revision(&updated);
                                             tab.disk_mtime =
                                                 modified_time(&source.to_absolute(&workspace));
                                         }

@@ -38,6 +38,13 @@ jobs:
           }
           "NODUS_VERSION=$cargoVersion" >> $env:GITHUB_ENV
 
+      - name: Require a release signing provider
+        shell: pwsh
+        run: |
+          if ($env:SIGNPATH_CONFIGURED -ne 'true' -and $env:PFX_SIGNING_CONFIGURED -ne 'true') {
+            throw 'Tagged releases require SignPath or PFX signing credentials. Use CI artifacts for unsigned development builds.'
+          }
+
       - name: Add Windows SDK shader compiler
         shell: pwsh
         run: |
@@ -53,15 +60,17 @@ jobs:
         run: cargo test --locked --target x86_64-pc-windows-msvc
 
       - name: Build release binary
-        run: cargo build --locked --release --target x86_64-pc-windows-msvc
+        run: cargo build --locked --release --bins --target x86_64-pc-windows-msvc
 
       - name: Upload unsigned application for SignPath
         if: env.SIGNPATH_CONFIGURED == 'true'
         id: upload-unsigned-app
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: nodus-unsigned-app
-          path: target/x86_64-pc-windows-msvc/release/nodus.exe
+          path: |
+            target/x86_64-pc-windows-msvc/release/nodus.exe
+            target/x86_64-pc-windows-msvc/release/nodus-updater.exe
           if-no-files-found: error
 
       - name: Sign application with SignPath
@@ -82,9 +91,11 @@ jobs:
         if: env.SIGNPATH_CONFIGURED == 'true'
         shell: pwsh
         run: |
-          $signed = Get-ChildItem signed-app -Filter *.exe -Recurse | Select-Object -First 1
-          if (-not $signed) { throw "SignPath did not return a signed application" }
-          Copy-Item $signed.FullName 'target\x86_64-pc-windows-msvc\release\nodus.exe' -Force
+          foreach ($name in @('nodus.exe', 'nodus-updater.exe')) {
+            $signed = @(Get-ChildItem signed-app -Filter $name -Recurse)
+            if ($signed.Count -ne 1) { throw "SignPath must return exactly one signed $name; update the application artifact configuration to cover both executables" }
+            Copy-Item $signed[0].FullName "target\x86_64-pc-windows-msvc\release\$name" -Force
+          }
 
       - name: Sign application binary with PFX when configured
         if: env.SIGNPATH_CONFIGURED != 'true' && env.PFX_SIGNING_CONFIGURED == 'true'
@@ -92,7 +103,17 @@ jobs:
           NODUS_SIGNING_PFX_BASE64: ${{ secrets.NODUS_SIGNING_PFX_BASE64 }}
           NODUS_SIGNING_PFX_PASSWORD: ${{ secrets.NODUS_SIGNING_PFX_PASSWORD }}
         shell: pwsh
-        run: ./installer/sign.ps1 'target\x86_64-pc-windows-msvc\release\nodus.exe'
+        run: |
+          ./installer/sign.ps1 'target\x86_64-pc-windows-msvc\release\nodus.exe'
+          ./installer/sign.ps1 'target\x86_64-pc-windows-msvc\release\nodus-updater.exe'
+
+      - name: Verify both application signatures
+        shell: pwsh
+        run: |
+          foreach ($name in @('nodus.exe', 'nodus-updater.exe')) {
+            $signature = Get-AuthenticodeSignature "target\x86_64-pc-windows-msvc\release\$name"
+            if ($signature.Status -ne 'Valid') { throw "$name signature is $($signature.Status)" }
+          }
 
       - name: Package installer
         shell: pwsh
@@ -107,7 +128,7 @@ jobs:
       - name: Upload unsigned installer for SignPath
         if: env.SIGNPATH_CONFIGURED == 'true'
         id: upload-unsigned-installer
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: nodus-unsigned-installer
           path: dist/Nodus-Setup-${{ env.NODUS_VERSION }}.exe
@@ -150,6 +171,41 @@ jobs:
           $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  Nodus-Setup-$env:NODUS_VERSION.exe" | Set-Content "$installer.sha256" -Encoding ascii
 
+      - name: Verify signed installer and installed upgrade
+        shell: pwsh
+        run: |
+          $installer = "dist\Nodus-Setup-$env:NODUS_VERSION.exe"
+          if ((Get-AuthenticodeSignature $installer).Status -ne 'Valid') { throw 'Installer signature is invalid' }
+          ./installer/verify-install.ps1 -Installer $installer
+
+      - name: Verify historical manual and helper upgrades
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $installer = "dist\Nodus-Setup-$env:NODUS_VERSION.exe"
+          foreach ($version in @('0.2.0', '0.2.1', '0.2.2')) {
+            $baseline = Join-Path $env:RUNNER_TEMP "nodus-baseline-$version"
+            New-Item -ItemType Directory -Path $baseline -Force | Out-Null
+            $name = "Nodus-Setup-$version.exe"
+            gh release download "v$version" --repo $env:GITHUB_REPOSITORY --pattern $name --pattern "$name.sha256" --dir $baseline --clobber
+            if ($LASTEXITCODE -ne 0) { throw "Could not retrieve baseline $version installer and checksum" }
+            $previous = Join-Path $baseline $name
+            $expected = ((Get-Content -LiteralPath "$previous.sha256" -Raw).Trim() -split '\s+')[0]
+            if ($expected -notmatch '^[a-fA-F0-9]{64}$' -or (Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne $expected) {
+              throw "Baseline $version checksum mismatch"
+            }
+            ./installer/verify-install.ps1 -Installer $installer -PreviousInstaller $previous -ManualUpgrade:($version -in @('0.2.0', '0.2.1'))
+          }
+
+      - name: Retain installation smoke logs
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: windows-install-smoke-logs
+          path: ${{ runner.temp }}/nodus-install-smoke/**/*.log
+          if-no-files-found: ignore
+
       - name: Publish draft GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -165,6 +221,10 @@ jobs:
               gh release view $env:GITHUB_REF_NAME --json tagName 2>$null | Out-Null
               if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
             }
+          }
+          $isDraft = gh release view $env:GITHUB_REF_NAME --json isDraft --jq '.isDraft'
+          if ($LASTEXITCODE -ne 0 -or $isDraft -ne 'true') {
+            throw 'Refusing to replace assets on a published release. Create a new version instead.'
           }
           gh release upload $env:GITHUB_REF_NAME `
             "dist\Nodus-Setup-$env:NODUS_VERSION.exe" `

@@ -11,6 +11,15 @@ use crate::notes::{NoteId, is_markdown_path, is_safe_file_name, note_file_name};
 /// Write a file atomically: a temporary file in the same directory is flushed
 /// to disk, then renamed over the destination.
 pub fn atomic_write(path: &Path, contents: &str) -> Result<()> {
+    persist_note(path, contents, None)
+}
+
+/// Recheck content after staging the write so history capture cannot hide an external edit.
+pub fn atomic_write_if_unchanged(path: &Path, contents: &str, expected: [u8; 32]) -> Result<()> {
+    persist_note(path, contents, Some(expected))
+}
+
+fn persist_note(path: &Path, contents: &str, expected: Option<[u8; 32]>) -> Result<()> {
     let parent = path
         .parent()
         .with_context(|| format!("{} has no parent directory", path.display()))?;
@@ -22,10 +31,23 @@ pub fn atomic_write(path: &Path, contents: &str) -> Result<()> {
     temp.as_file()
         .sync_all()
         .context("could not sync the temporary file")?;
+    if let Some(expected) = expected {
+        let current = read_note(path)?;
+        if content_revision(&current) != expected {
+            bail!(
+                "the note changed on disk before saving; your edits are still open, review the external version before retrying"
+            );
+        }
+    }
     temp.persist(path)
         .map_err(|error| error.error)
         .with_context(|| format!("could not replace {}", path.display()))?;
     Ok(())
+}
+
+pub fn content_revision(contents: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(contents.as_bytes()).into()
 }
 
 pub fn read_note(path: &Path) -> Result<String> {
@@ -172,7 +194,7 @@ pub fn move_entry(root: &Path, relative: &Path, destination_parent: &Path) -> Re
     if canonical_source == canonical_dest {
         bail!("cannot move {} into itself", relative.display());
     }
-    if canonical_source.starts_with(&canonical_dest) {
+    if canonical_dest.starts_with(&canonical_source) {
         bail!(
             "cannot move {} into its own descendant {}",
             relative.display(),
@@ -291,6 +313,62 @@ pub fn modified_time(path: &Path) -> Option<std::time::SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guarded_save_preserves_external_edits_even_with_the_original_timestamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("A.md");
+        fs::write(&path, "original").unwrap();
+        let time = fs::metadata(&path).unwrap().modified().unwrap();
+        let expected = content_revision("original");
+        fs::write(&path, "external").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(time))
+            .unwrap();
+        assert!(atomic_write_if_unchanged(&path, "local edit", expected).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "external");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn guarded_save_replaces_unchanged_content_and_rejects_deleted_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("A.md");
+        fs::write(&path, "original").unwrap();
+        atomic_write_if_unchanged(&path, "edited", content_revision("original")).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "edited");
+        fs::remove_file(&path).unwrap();
+        assert!(atomic_write_if_unchanged(&path, "edited", content_revision("edited")).is_err());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn moving_a_folder_to_an_ancestor_succeeds_and_a_descendant_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("Parent/Notes/Child")).unwrap();
+        fs::write(dir.path().join("Parent/Notes/A.md"), "keep").unwrap();
+        assert!(
+            move_entry(
+                dir.path(),
+                Path::new("Parent/Notes"),
+                Path::new("Parent/Notes/Child")
+            )
+            .is_err()
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("Parent/Notes/A.md")).unwrap(),
+            "keep"
+        );
+        let moved = move_entry(dir.path(), Path::new("Parent/Notes"), Path::new("")).unwrap();
+        assert_eq!(moved, PathBuf::from("Notes"));
+        assert_eq!(
+            fs::read_to_string(dir.path().join("Notes/A.md")).unwrap(),
+            "keep"
+        );
+    }
 
     #[test]
     fn atomic_write_replaces_content() {

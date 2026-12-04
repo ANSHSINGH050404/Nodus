@@ -3,7 +3,7 @@
 //! Run with: cargo test --test search_bench -- --ignored --nocapture
 //! (or cargo bench if configured)
 
-use nodus::index::NoteIndex;
+use nodus::index::{NoteIndex, SharedNoteIndex};
 use nodus::notes::NoteId;
 use std::time::Instant;
 
@@ -30,13 +30,21 @@ fn bench_index_10k_notes() {
     println!("Vault: {note_count} notes, {} KB", total_bytes / 1024);
 
     let t0 = Instant::now();
-    let mut index = NoteIndex::build(notes.clone());
+    let mut index = SharedNoteIndex::from(NoteIndex::build(notes.clone()));
     println!("Build: {:?}", t0.elapsed());
+    assert_eq!(index.note_count(), note_count);
+
+    let cloned_at = Instant::now();
+    let snapshot = index.clone();
+    println!("Snapshot clone: {:?}", cloned_at.elapsed());
+    assert_eq!(snapshot.note_count(), note_count);
+    drop(snapshot);
 
     // Full-text search for a common term (first call builds the lazy index)
     let t1 = Instant::now();
     let hits = index.search("knowledge", 50);
     let first_search = t1.elapsed();
+    assert_eq!(hits.len(), 50);
     println!(
         "Search 'knowledge' (limit 50, first, builds index): {:?}, {} results",
         first_search,
@@ -46,6 +54,7 @@ fn bench_index_10k_notes() {
     // Second call reuses the built index
     let t1b = Instant::now();
     let hits_b = index.search("knowledge", 50);
+    assert_eq!(hits_b.len(), 50);
     println!(
         "Search 'knowledge' (limit 50, cached): {:?}, {} results",
         t1b.elapsed(),
@@ -55,6 +64,8 @@ fn bench_index_10k_notes() {
     // Search for a rare term
     let t2 = Instant::now();
     let hits2 = index.search("Note05000", 10);
+    assert_eq!(hits2.len(), 1);
+    assert_eq!(hits2[0].note, NoteId::parse("notes/Note05000.md").unwrap());
     println!(
         "Search 'Note05000' (limit 10): {:?}, {} results",
         t2.elapsed(),
@@ -81,6 +92,12 @@ fn bench_index_10k_notes() {
         "# Updated\n\nNew content about search performance.",
     );
     println!("Update one note: {:?}", t4.elapsed());
+    let updated = index.search("title:Note00000 performance", 10);
+    assert_eq!(updated.len(), 1);
+    assert_eq!(
+        updated[0].note,
+        NoteId::parse("notes/Note00000.md").unwrap()
+    );
 }
 
 #[test]
@@ -100,7 +117,13 @@ fn bench_index_50k_notes() {
     println!("Vault: {note_count} notes, {} KB", total_bytes / 1024);
 
     let t0 = Instant::now();
-    let index = NoteIndex::build(notes);
+    let mut index = SharedNoteIndex::from(NoteIndex::build(notes));
     println!("Build: {:?}", t0.elapsed());
+    assert_eq!(index.note_count(), note_count);
+    let search_at = Instant::now();
+    let hits = index.search("title:Note49999", 10);
+    println!("50k title search: {:?}", search_at.elapsed());
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].note, NoteId::parse("notes/Note49999.md").unwrap());
     drop(index);
 }

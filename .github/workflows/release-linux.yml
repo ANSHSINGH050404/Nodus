@@ -1,0 +1,102 @@
+name: Linux release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    timeout-minutes: 60
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Install build and graphical smoke dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates git curl binutils file tar gzip \
+            libasound2-dev libfontconfig-dev libglib2.0-dev libssl-dev \
+            libva-dev libvulkan1 libwayland-dev libx11-xcb-dev libxcb1-dev \
+            libxcb-randr0-dev libxcb-xfixes0-dev libxcb-shape0-dev libxcb-xkb-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libzstd-dev \
+            pkg-config cmake clang lld xvfb xauth mesa-vulkan-drivers
+      - uses: actions/checkout@v7.0.1
+      - name: Check release tag
+        shell: bash
+        run: |
+          version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          if [[ "${GITHUB_REF_NAME}" != "v${version}" ]]; then
+            echo 'Release tag must match Cargo.toml.' >&2
+            exit 1
+          fi
+          echo "NODUS_VERSION=${version}" >> "${GITHUB_ENV}"
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked --all-targets
+      - run: cargo build --locked --release --bin nodus
+      - name: Package and verify runtime compatibility
+        shell: bash
+        run: bash installer/linux/package.sh --binary target/release/nodus --version "${NODUS_VERSION}" --output dist
+      - name: Verify extracted archive starts in an X11 session
+        shell: bash
+        run: |
+          mkdir -p extracted
+          tar -xzf "dist/Nodus-${NODUS_VERSION}-Linux-x86_64.tar.gz" -C extracted
+          export XDG_RUNTIME_DIR="${RUNNER_TEMP}/nodus-runtime"
+          export XDG_CONFIG_HOME="${RUNNER_TEMP}/nodus-config"
+          export XDG_DATA_HOME="${RUNNER_TEMP}/nodus-data"
+          mkdir -p "${XDG_RUNTIME_DIR}" "${XDG_CONFIG_HOME}" "${XDG_DATA_HOME}"
+          chmod 700 "${XDG_RUNTIME_DIR}"
+          set +e
+          timeout --signal=TERM --kill-after=5s 15s xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 \
+            ./extracted/Nodus/nodus > dist/linux-startup.log 2>&1
+          status=$?
+          set -e
+          if [[ "${status}" != 124 ]]; then
+            cat dist/linux-startup.log
+            echo "Nodus exited before the startup smoke deadline (${status})." >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: linux-release-package
+          path: |
+            dist/Nodus-*-Linux-x86_64.tar.gz
+            dist/Nodus-*-Linux-x86_64.tar.gz.sha256
+            dist/Nodus-*-Linux-x86_64.tar.gz.requirements.txt
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: linux-startup-log
+          path: dist/linux-startup.log
+          if-no-files-found: ignore
+  publish-draft:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: linux-release-package
+          path: dist
+      - name: Upload verified draft assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          if ! gh release view "${GITHUB_REF_NAME}" --json tagName >/dev/null 2>&1; then
+            gh release create "${GITHUB_REF_NAME}" --draft --title "Nodus ${GITHUB_REF_NAME#v}" --generate-notes || \
+              gh release view "${GITHUB_REF_NAME}" --json tagName >/dev/null
+          fi
+          if [[ "$(gh release view "${GITHUB_REF_NAME}" --json isDraft --jq '.isDraft')" != 'true' ]]; then
+            echo 'Refusing to replace assets on a published release. Create a new version instead.' >&2
+            exit 1
+          fi
+          gh release upload "${GITHUB_REF_NAME}" dist/Nodus-*-Linux-x86_64.tar.gz \
+            dist/Nodus-*-Linux-x86_64.tar.gz.sha256 \
+            dist/Nodus-*-Linux-x86_64.tar.gz.requirements.txt --clobber

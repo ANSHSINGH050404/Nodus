@@ -9,7 +9,7 @@ between you and your notes: a workspace is just a folder of Markdown files.
 
 ## Download
 
-[Download Nodus for Windows, macOS, or Linux](https://nodus-pi-sand.vercel.app/download). The Linux archive requires x86-64 and glibc 2.44 or newer. Extract it and run `./nodus` inside the Nodus folder.
+[Download Nodus for Windows, macOS, or Linux](https://nodus-pi-sand.vercel.app/download). Linux is an older experimental 0.2.0 build and does not include current desktop fixes. Its archive requires x86-64 and glibc 2.44 or newer. Extract it and run `./nodus` inside the Nodus folder.
 
 Windows 10 and 11 users can download the latest installer from
 [GitHub Releases](https://github.com/ANSHSINGH050404/Nodus/releases/latest).
@@ -17,18 +17,19 @@ The installer runs per-user, does not require administrator rights, and can be
 removed from **Settings → Apps**.
 
 macOS 11 and newer users can download the universal DMG or ZIP from the same
-releases page. The app is signed and notarized when the corresponding
-credentials are configured. Release builds publish a SHA256 checksum next to
+releases page. New tagged releases require signing and notarization credentials.
+Previously published builds may be unsigned. Release builds publish a SHA256 checksum next to
 every archive so you can verify the download.
 
-Until code-signing credentials are configured, Windows SmartScreen may ask you
-to confirm the publisher before running the installer, and macOS Gatekeeper may
-require right-click **Open**.
+Check the publisher of the package you downloaded. Previously published unsigned
+packages may trigger Windows SmartScreen or macOS Gatekeeper warnings. A valid
+signature does not guarantee that SmartScreen immediately trusts a new publisher.
 
 ## Code signing policy
 
 Windows builds are Authenticode-signed and macOS builds use Developer ID
-signing plus Apple notarization when credentials are configured. See
+signing plus Apple notarization. New tagged releases fail if required credentials
+or signature checks are missing. See
 [docs/code-signing.md](docs/code-signing.md) for the signing policy and
 [docs/macos.md](docs/macos.md) for macOS certificate, notarization, and
 verification steps.
@@ -40,6 +41,31 @@ Nodus shows its path and the number of Markdown notes it found. To create a
 Workspace, choose a parent folder and name. Nodus shows the full path before it
 creates the folder and an editable `Welcome.md` note. Opening an existing
 Workspace leaves its files unchanged.
+
+Report problems through [GitHub Issues](https://github.com/ANSHSINGH050404/Nodus/issues/new/choose).
+Use [private security reporting](SECURITY.md) for vulnerabilities. See
+[local storage and privacy](docs/local-data.md) before sharing diagnostics or
+moving sensitive workspaces.
+
+## Launch hardening in this checkout
+
+The changes described here are not yet a new published desktop version.
+See [launch verification](docs/launch-readiness.md) for checks, remaining
+platform validation, and signing setup requirements.
+
+Quick Switcher supports pointer selection, arrow keys, and workspace-relative
+paths. Only one Nodus process under the same OS user can hold a workspace for editing. Content hashes
+detect external changes even when a file's timestamp is unchanged. External
+editors and sync tools do not participate in the Nodus lock.
+
+Open **Workspace Backups** in the command palette, then choose **Create backup**
+or **Verify and restore a backup**. Choose a destination outside the workspace for a backup. Snapshots
+include saved notes, attachments, and empty folders, with a checksum for each
+file. They exclude `.git` and reject symbolic links and non-portable paths.
+Restoring verifies the snapshot and creates a separate `Nodus-Recovered-*`
+folder. Open that folder and review its files before replacing any working
+workspace. Backups are unencrypted. Store a copy on another disk or device to
+protect against drive loss.
 
 ## Status
 
@@ -294,14 +320,13 @@ behavior, gaps, and the role of this tool.
 1. **Your files are the database.** No proprietary format, no lock-in.
 2. **Never lose a note.** Autosave, atomic writes, conflict banners, and
    recycle-bin deletion.
-3. **Native speed.** The UI thread never scans a vault or reads a file tree.
+3. **Native speed.** Background workspace loading and search use an in-memory index.
 4. **Quiet interface.** Near-black surfaces, warm type, one accent, no clutter.
 
 ## License
 
-MIT. Bundled fonts are licensed under the SIL Open Font License; see
-`assets/fonts/`. Math renderer and font notices are in `resources/licenses/`
-and are included in the Windows installer.
+MIT. Math renderer and font notices are in `resources/licenses/`. New packages
+include those notices and the Nodus license in their licenses directory.
 
 ## Recovery, connections, and daily notes (0.2.2)
 

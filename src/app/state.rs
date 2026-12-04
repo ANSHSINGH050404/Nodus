@@ -10,7 +10,7 @@ use crate::app::{NodusRoot, editor::NoteEditor};
 use crate::developer_workspace::DeveloperWorkspace;
 use crate::history::HistoryStore;
 use crate::history::SnapshotInfo;
-use crate::index::NoteIndex;
+use crate::index::SharedNoteIndex;
 use crate::notes::NoteId;
 use crate::persistence::EditorMode;
 use crate::workspace::{FileKind, FileNode, Workspace};
@@ -42,8 +42,9 @@ pub enum WorkspaceSetup {
 
 /// An active workspace loaded into memory alongside its derived link/search index.
 pub struct WorkspaceRuntime {
+    pub lease: std::sync::Arc<crate::workspace::WorkspaceLease>,
     pub workspace: Workspace,
-    pub index: NoteIndex,
+    pub index: SharedNoteIndex,
     pub developer: DeveloperWorkspace,
     pub history: HistoryStore,
     pub unreadable: Vec<(NoteId, String)>,
@@ -56,6 +57,28 @@ pub enum TabKey {
 }
 
 impl TabKey {
+    pub fn remap(&self, source: &Path, destination: &Path) -> Self {
+        match self {
+            Self::Note(note) => note
+                .as_path()
+                .strip_prefix(source)
+                .ok()
+                .and_then(|tail| NoteId::parse(destination.join(tail)))
+                .map(Self::Note)
+                .unwrap_or_else(|| self.clone()),
+            Self::Image(path) => path
+                .strip_prefix(source)
+                .ok()
+                .map(|tail| {
+                    Self::Image(if tail.as_os_str().is_empty() {
+                        destination.to_path_buf()
+                    } else {
+                        destination.join(tail)
+                    })
+                })
+                .unwrap_or_else(|| self.clone()),
+        }
+    }
     pub fn title(&self) -> String {
         match self {
             TabKey::Note(note) => note.title(),
@@ -84,6 +107,7 @@ pub struct NoteTab {
     pub editor: Option<Entity<NoteEditor>>,
     pub editor_subscription: Option<Subscription>,
     pub disk_mtime: Option<SystemTime>,
+    pub disk_revision: [u8; 32],
     pub editor_mode: EditorMode,
     pub reading: bool,
     pub cursor: usize,
@@ -396,6 +420,13 @@ pub struct Toast {
 
 #[derive(Clone, Debug)]
 pub enum ModalKind {
+    Backups,
+    BackupPreview {
+        source: PathBuf,
+        name: String,
+        files: usize,
+        bytes: u64,
+    },
     Recovery {
         drafts: Vec<crate::recovery::DraftInfo>,
         trash: Vec<crate::recovery::TrashInfo>,
@@ -473,6 +504,25 @@ pub enum ModalKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_moves_remap_nested_tabs_and_leave_sibling_names_unchanged() {
+        let note = TabKey::Note(NoteId::parse("Projects/Sub/Plan.md").unwrap());
+        assert_eq!(
+            note.remap(Path::new("Projects"), Path::new("Archive")),
+            TabKey::Note(NoteId::parse("Archive/Sub/Plan.md").unwrap())
+        );
+        let image = TabKey::Image(PathBuf::from("Projects/image.png"));
+        assert_eq!(
+            image.remap(Path::new("Projects"), Path::new("Archive")),
+            TabKey::Image(PathBuf::from("Archive/image.png"))
+        );
+        let sibling = TabKey::Note(NoteId::parse("Projects-old/Plan.md").unwrap());
+        assert_eq!(
+            sibling.remap(Path::new("Projects"), Path::new("Archive")),
+            sibling
+        );
+    }
 
     #[test]
     fn folder_click_activates_before_clearing_pointer_state() {

@@ -4,7 +4,9 @@ out/
 build/
 coverage/
 *.log
+.vercel/
 .env*
-
-.vercel
-.env*
+!.env.example
+playwright-report/
+test-results/
+*.tsbuildinfo

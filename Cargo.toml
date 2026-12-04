@@ -6,10 +6,11 @@ edition = "2024"
 rust-version = "1.85"
 description = "A native, local-first knowledge management application built with Rust and GPUI."
 license = "MIT"
-repository = "https://github.com/nodus-app/nodus"
+repository = "https://github.com/ANSHSINGH050404/Nodus"
 
 [dependencies]
 anyhow = "1"
+fs2 = "0.4.3"
 ureq = "=3.5.2"
 sha2 = "0.10.9"
 dirs = "7"

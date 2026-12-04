@@ -2,6 +2,7 @@
 
 pub mod actions;
 pub mod assets;
+mod backup_view;
 pub mod components;
 mod daily_view;
 pub mod editor;
@@ -20,7 +21,6 @@ pub mod theme;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -59,8 +59,9 @@ use crate::search::SearchHit;
 use crate::update;
 use crate::vault_health::{VaultHealthReport, analyze_vault};
 use crate::workspace::{
-    FileKind, Workspace, atomic_write, create_folder, create_note, create_note_with_contents,
-    modified_time, move_entry, open_external, read_note, rename_entry,
+    FileKind, Workspace, WorkspaceLease, atomic_write_if_unchanged, content_revision,
+    create_folder, create_note, create_note_with_contents, modified_time, move_entry,
+    open_external, read_note, rename_entry,
 };
 
 enum UpdateDownload {
@@ -91,7 +92,11 @@ pub struct NodusRoot {
     pub daily_folder_field: Entity<TextField>,
     pub daily_template_field: Entity<TextField>,
     pub runtime: Option<WorkspaceRuntime>,
+    backup_busy: bool,
+    backup_status: String,
+    backup_result: Option<PathBuf>,
     pub scanning: bool,
+    load_request: u64,
     pub workspace_setup: WorkspaceSetup,
     pub setup_request: u64,
     pub open_tabs: Vec<TabItem>,
@@ -111,6 +116,7 @@ pub struct NodusRoot {
     pub sidebar_mode: SidebarMode,
     pub selected_tag: Option<String>,
     pub sidebar_search_query: String,
+    sidebar_search_request: u64,
     pub sidebar_search_field: Entity<TextField>,
     pub sidebar_search_results: Vec<crate::search::SearchHit>,
     pub sidebar_search_subscription: Option<Subscription>,
@@ -148,6 +154,7 @@ pub struct NodusRoot {
     pub modal_subscription: Option<Subscription>,
     pub quick_switcher_filter: String,
     pub quick_switcher_selected: usize,
+    pub quick_switcher_scroll: gpui::ScrollHandle,
     pub search_query: String,
     pub search_results: Vec<SearchHit>,
     pub search_request_id: u64,
@@ -196,12 +203,7 @@ impl NodusRoot {
             window,
             |this, _, event: &TextFieldEvent, _, cx| {
                 if let TextFieldEvent::Changed(value) = event {
-                    this.sidebar_search_query = value.clone();
-                    if let Some(rt) = &mut this.runtime {
-                        this.sidebar_search_results = rt.index.search(value, 100);
-                    } else {
-                        this.sidebar_search_results.clear();
-                    }
+                    this.schedule_sidebar_search(value.clone(), cx);
                     cx.notify();
                 }
             },
@@ -237,7 +239,11 @@ impl NodusRoot {
             daily_template_field,
             persisted: Mutex::new(persisted),
             runtime: None,
+            backup_busy: false,
+            backup_status: String::new(),
+            backup_result: None,
             scanning: false,
+            load_request: 0,
             workspace_setup: WorkspaceSetup::Welcome,
             setup_request: 0,
             open_tabs: Vec::new(),
@@ -257,6 +263,7 @@ impl NodusRoot {
             sidebar_mode: SidebarMode::Files,
             selected_tag: None,
             sidebar_search_query: String::new(),
+            sidebar_search_request: 0,
             sidebar_search_field,
             sidebar_search_results: Vec::new(),
             sidebar_search_subscription: Some(sidebar_search_subscription),
@@ -294,6 +301,7 @@ impl NodusRoot {
             modal_subscription: None,
             quick_switcher_filter: String::new(),
             quick_switcher_selected: 0,
+            quick_switcher_scroll: gpui::ScrollHandle::new(),
             search_query: String::new(),
             search_results: Vec::new(),
             search_request_id: 0,
@@ -607,11 +615,19 @@ impl NodusRoot {
             }
         }
         self.save_session_state();
+        self.load_request = self.load_request.wrapping_add(1);
+        let request = self.load_request;
         self.scanning = true;
         self.modal = None;
         self.modal_field = None;
         cx.notify();
 
+        let existing_lease = self.runtime.as_ref().map(|runtime| {
+            (
+                runtime.workspace.root().to_path_buf(),
+                runtime.lease.clone(),
+            )
+        });
         let window_handle = window.window_handle();
         cx.spawn(async move |weak, cx| {
             let result = cx
@@ -622,13 +638,23 @@ impl NodusRoot {
                     } else {
                         Workspace::open(&path)?
                     };
+                    let lease = match existing_lease {
+                        Some((existing, lease))
+                            if std::fs::canonicalize(&existing)?
+                                == std::fs::canonicalize(workspace.root())? =>
+                        {
+                            lease
+                        }
+                        _ => std::sync::Arc::new(WorkspaceLease::acquire(workspace.root())?),
+                    };
                     let (notes, unreadable) = workspace.read_all_notes();
                     let developer = DeveloperWorkspace::build(workspace.root(), &notes);
                     let index = NoteIndex::build(notes);
                     let history = crate::history::HistoryStore::for_workspace(workspace.root())?;
                     Ok::<WorkspaceRuntime, anyhow::Error>(WorkspaceRuntime {
+                        lease,
                         workspace,
-                        index,
+                        index: index.into(),
                         developer,
                         history,
                         unreadable,
@@ -637,9 +663,16 @@ impl NodusRoot {
                 .await;
 
             let _ = weak.update(cx, |this, cx| {
+                if this.load_request != request {
+                    return;
+                }
                 this.scanning = false;
                 match result {
                     Ok(runtime) => {
+                        if !this.save_all_for_backup(cx) {
+                            return;
+                        }
+                        this.save_session_state();
                         this.apply_loaded_workspace(runtime, cx);
                         let _ = window_handle.update(cx, |_, window, cx| {
                             if let Some(rt) = &this.runtime {
@@ -727,6 +760,7 @@ impl NodusRoot {
                             Err(_) if path.is_dir() => return Ok(None),
                             Err(error) => return Err(error),
                         };
+                        let lease = std::sync::Arc::new(WorkspaceLease::acquire(workspace.root())?);
                         let welcome_note = create_note_with_contents(
                             workspace.root(),
                             Path::new(""),
@@ -744,7 +778,8 @@ impl NodusRoot {
                         let history = crate::history::HistoryStore::for_workspace(workspace.root())?;
                         Ok(Some((
                             WorkspaceRuntime {
-                                index: NoteIndex::build(notes),
+                                lease,
+                                index: NoteIndex::build(notes).into(),
                                 developer,
                                 workspace,
                                 history,
@@ -775,6 +810,10 @@ impl NodusRoot {
                                     let _ = persisted.save();
                                 }
                                 this.workspace_setup = WorkspaceSetup::Welcome;
+                                if !this.save_all_for_backup(cx) {
+                                    return;
+                                }
+                                this.save_session_state();
                                 this.apply_loaded_workspace(runtime, cx);
                                 let _ = window_handle.update(cx, |_, window, cx| {
                                     window.set_window_title("Welcome — Nodus");
@@ -808,12 +847,15 @@ impl NodusRoot {
                         .background_executor()
                         .spawn(async move {
                             let workspace = Workspace::open(&path)?;
+                            let lease =
+                                std::sync::Arc::new(WorkspaceLease::acquire(workspace.root())?);
                             let (notes, unreadable) = workspace.read_all_notes();
                             let developer = DeveloperWorkspace::build(workspace.root(), &notes);
                             let history =
                                 crate::history::HistoryStore::for_workspace(workspace.root())?;
                             Ok::<WorkspaceRuntime, anyhow::Error>(WorkspaceRuntime {
-                                index: NoteIndex::build(notes),
+                                lease,
+                                index: NoteIndex::build(notes).into(),
                                 developer,
                                 workspace,
                                 history,
@@ -834,6 +876,10 @@ impl NodusRoot {
                         match result {
                             Ok(runtime) => {
                                 this.workspace_setup = WorkspaceSetup::Welcome;
+                                if !this.save_all_for_backup(cx) {
+                                    return;
+                                }
+                                this.save_session_state();
                                 this.apply_loaded_workspace(runtime, cx);
                             }
                             Err(error) => {
@@ -855,6 +901,56 @@ impl NodusRoot {
                 .detach();
             }
         }
+    }
+
+    fn schedule_sidebar_search(&mut self, query: String, cx: &mut Context<Self>) {
+        self.sidebar_search_query = query.clone();
+        self.sidebar_search_results.clear();
+        self.sidebar_search_request = self.sidebar_search_request.wrapping_add(1);
+        let request = self.sidebar_search_request;
+        if query.trim().is_empty() {
+            return;
+        }
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(120))
+                .await;
+            let snapshot = weak
+                .update(cx, |this, _| {
+                    if this.sidebar_search_request != request {
+                        return None;
+                    }
+                    this.runtime.as_ref().map(|runtime| {
+                        (
+                            runtime.workspace.root().to_path_buf(),
+                            runtime.index.links_revision(),
+                            runtime.index.clone(),
+                        )
+                    })
+                })
+                .ok()
+                .flatten();
+            let Some((root, revision, mut index)) = snapshot else {
+                return;
+            };
+            let hits = cx
+                .background_executor()
+                .spawn(async move { index.search(&query, 100) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.sidebar_search_request != request
+                    || this.runtime.as_ref().is_none_or(|runtime| {
+                        runtime.workspace.root() != root
+                            || runtime.index.links_revision() != revision
+                    })
+                {
+                    return;
+                }
+                this.sidebar_search_results = hits;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn apply_loaded_workspace(&mut self, runtime: WorkspaceRuntime, cx: &mut Context<Self>) {
@@ -879,6 +975,7 @@ impl NodusRoot {
         self.expanded_folders.clear();
         self.selected_entry = None;
         self.selected_tag = None;
+        self.sidebar_search_request = self.sidebar_search_request.wrapping_add(1);
         self.sidebar_search_query.clear();
         self.sidebar_search_results.clear();
         self.file_filter.clear();
@@ -1030,6 +1127,7 @@ impl NodusRoot {
         match read_note(&abs) {
             Ok(text) => {
                 let mtime = modified_time(&abs);
+                let disk_revision = content_revision(&text);
                 let editor = cx.new(|cx| {
                     let mut editor = NoteEditor::new(text, cx);
                     editor.set_live_preview(self.live_preview, cx);
@@ -1047,6 +1145,7 @@ impl NodusRoot {
                     editor: Some(editor),
                     editor_subscription: Some(editor_subscription),
                     disk_mtime: mtime,
+                    disk_revision,
                     editor_mode: if self.live_preview {
                         EditorMode::LivePreview
                     } else {
@@ -1367,6 +1466,9 @@ impl NodusRoot {
             }
             return;
         }
+        if matches!(modal, ModalKind::RenameEntry { .. }) && !self.save_all_for_backup(cx) {
+            return;
+        }
         let Some(runtime) = &mut self.runtime else {
             return;
         };
@@ -1430,21 +1532,7 @@ impl NodusRoot {
                 }
                 match rename_entry(&root, &relative, new_name) {
                     Ok(new_rel) => {
-                        let old_note = NoteId::parse(&relative);
-                        let new_note = NoteId::parse(&new_rel);
-                        if let (Some(old_id), Some(new_id)) = (old_note, new_note) {
-                            for tab in &mut self.open_tabs {
-                                if let Some(nt) = tab.note_mut()
-                                    && nt.note == old_id
-                                {
-                                    nt.note = new_id.clone();
-                                }
-                            }
-                            if self.active_tab == Some(TabKey::Note(old_id.clone())) {
-                                self.active_tab = Some(TabKey::Note(new_id.clone()));
-                            }
-                            self.history.rename_note(&old_id, &new_id);
-                        }
+                        self.remap_open_entries(&relative, &new_rel, cx);
                         self.selected_entry = Some(new_rel);
                         self.dismiss_modal(window, cx);
                         self.refresh_workspace_sync(cx);
@@ -1466,6 +1554,9 @@ impl NodusRoot {
     }
 
     pub fn refresh_workspace_sync(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_search_request = self.sidebar_search_request.wrapping_add(1);
+        self.sidebar_search_results.clear();
+        let query = self.sidebar_search_query.clone();
         let Some(runtime) = &mut self.runtime else {
             return;
         };
@@ -1474,7 +1565,7 @@ impl NodusRoot {
                 let (notes, unreadable) = ws.read_all_notes();
                 let note_text: HashMap<NoteId, String> = notes.iter().cloned().collect();
                 runtime.developer.rebuild_references(&notes);
-                runtime.index = NoteIndex::build(notes);
+                runtime.index = NoteIndex::build(notes).into();
                 runtime.unreadable = unreadable;
                 runtime.workspace = ws;
                 for item in &mut self.open_tabs {
@@ -1486,7 +1577,8 @@ impl NodusRoot {
                     };
                     let path = runtime.workspace.note_path(&tab.note);
                     let mtime = modified_time(&path);
-                    if mtime == tab.disk_mtime {
+                    let revision = content_revision(text);
+                    if revision == tab.disk_revision {
                         continue;
                     }
                     if let Some(editor) = &tab.editor {
@@ -1500,6 +1592,7 @@ impl NodusRoot {
                                 editor.mark_saved();
                             });
                             tab.disk_mtime = mtime;
+                            tab.disk_revision = revision;
                             tab.conflict = None;
                         }
                     }
@@ -1511,6 +1604,7 @@ impl NodusRoot {
                 self.push_toast(ToastKind::Error, format!("Refresh failed: {err}"), cx);
             }
         }
+        self.schedule_sidebar_search(query, cx);
     }
 
     pub fn reveal_selected(&mut self, cx: &mut Context<Self>) {
@@ -1566,11 +1660,12 @@ impl NodusRoot {
                 return;
             }
         }
-        let Some(root) = self
-            .runtime
-            .as_ref()
-            .map(|runtime| runtime.workspace.root().to_path_buf())
-        else {
+        let Some((root, lease)) = self.runtime.as_ref().map(|runtime| {
+            (
+                runtime.workspace.root().to_path_buf(),
+                runtime.lease.clone(),
+            )
+        }) else {
             self.push_toast(ToastKind::Info, "Open a Git-backed workspace to sync", cx);
             return;
         };
@@ -1582,16 +1677,20 @@ impl NodusRoot {
         );
         cx.notify();
         cx.spawn(async move |weak, cx| {
+            let _lease = lease;
+            let synced_root = root.clone();
             let result = cx.background_executor().spawn(async move {
-                let pull = Command::new("git").args(["-C"]).arg(&root).args(["pull", "--rebase"]).env("GIT_TERMINAL_PROMPT", "0").output()?;
+                let pull = crate::process::background_command("git").args(["-C"]).arg(&root).args(["pull", "--rebase"]).env("GIT_TERMINAL_PROMPT", "0").output()?;
                 if !pull.status.success() { anyhow::bail!("pull failed"); }
-                let push = Command::new("git").args(["-C"]).arg(&root).args(["push"]).env("GIT_TERMINAL_PROMPT", "0").output()?;
+                let push = crate::process::background_command("git").args(["-C"]).arg(&root).args(["push"]).env("GIT_TERMINAL_PROMPT", "0").output()?;
                 if !push.status.success() { anyhow::bail!("push failed"); }
                 Ok::<(), anyhow::Error>(())
             }).await;
             let _ = weak.update(cx, |this, cx| {
                 this.syncing = false;
-                this.refresh_workspace_sync(cx);
+                if this.runtime.as_ref().is_some_and(|runtime| runtime.workspace.root() == synced_root) {
+                    this.refresh_workspace_sync(cx);
+                }
                 match result {
                     Ok(()) => {
                         this.push_toast(ToastKind::Success, "Workspace synced", cx);
@@ -1659,10 +1758,10 @@ impl NodusRoot {
     }
 
     fn save_note(&mut self, note: &NoteId, cx: &mut Context<Self>) -> bool {
-        let Some((editor, expected_mtime, conflict)) =
+        let Some((editor, expected_revision, conflict)) =
             self.open_tabs.iter().find_map(|tab| match tab {
                 TabItem::Note(tab) if &tab.note == note => {
-                    Some((tab.editor.clone(), tab.disk_mtime, tab.conflict.clone()))
+                    Some((tab.editor.clone(), tab.disk_revision, tab.conflict.clone()))
                 }
                 _ => None,
             })
@@ -1690,7 +1789,6 @@ impl NodusRoot {
         };
         let path = runtime.workspace.note_path(note);
         let history = runtime.history.clone();
-        let disk_mtime = modified_time(&path);
         let disk_text = match read_note(&path) {
             Ok(text) => text,
             Err(error) => {
@@ -1702,7 +1800,7 @@ impl NodusRoot {
                 return false;
             }
         };
-        if disk_mtime != expected_mtime {
+        if content_revision(&disk_text) != expected_revision {
             if let Some(TabItem::Note(tab)) = self
                 .open_tabs
                 .iter_mut()
@@ -1723,7 +1821,7 @@ impl NodusRoot {
         if disk_text != text {
             if let Err(error) = history
                 .capture_before_write(note, &disk_text)
-                .and_then(|_| atomic_write(&path, &text))
+                .and_then(|_| atomic_write_if_unchanged(&path, &text, expected_revision))
             {
                 self.push_toast(
                     ToastKind::Error,
@@ -1743,6 +1841,7 @@ impl NodusRoot {
             .find(|tab| matches!(tab, TabItem::Note(nt) if &nt.note == note))
         {
             tab.disk_mtime = modified_time(&path);
+            tab.disk_revision = content_revision(&text);
             tab.conflict = None;
             tab.last_edit_at = None;
         }
@@ -1805,7 +1904,13 @@ impl NodusRoot {
                 if let Err(error) = runtime
                     .history
                     .capture_before_write(&note, &current_disk)
-                    .and_then(|_| atomic_write(&path, &local_text))
+                    .and_then(|_| {
+                        atomic_write_if_unchanged(
+                            &path,
+                            &local_text,
+                            content_revision(&current_disk),
+                        )
+                    })
                 {
                     self.push_toast(
                         ToastKind::Error,
@@ -1831,11 +1936,12 @@ impl NodusRoot {
         {
             if let Some(editor) = &tab.editor {
                 editor.update(cx, |editor, _| {
-                    editor.reload(resulting_text);
+                    editor.reload(resulting_text.clone());
                     editor.mark_saved();
                 });
             }
             tab.disk_mtime = modified_time(&path);
+            tab.disk_revision = content_revision(&resulting_text);
             tab.conflict = None;
             tab.last_edit_at = None;
         }
@@ -2132,6 +2238,9 @@ impl NodusRoot {
 
     /// Confirm a drag-and-drop move (user clicked Confirm in the dialog).
     pub fn confirm_drag_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.save_all_for_backup(cx) {
+            return;
+        }
         self.execute_drag_move(window, cx);
         self.modal = None;
         cx.notify();
@@ -2144,6 +2253,62 @@ impl NodusRoot {
         self.modal = None;
         cx.notify();
         let _ = window;
+    }
+
+    fn remap_open_entries(&mut self, source: &Path, destination: &Path, cx: &mut Context<Self>) {
+        let root = self
+            .runtime
+            .as_ref()
+            .map(|runtime| runtime.workspace.root().to_path_buf());
+        for item in &mut self.open_tabs {
+            match item {
+                TabItem::Note(tab) => {
+                    let key = TabKey::Note(tab.note.clone()).remap(source, destination);
+                    if let TabKey::Note(note) = key
+                        && note != tab.note
+                    {
+                        self.history.rename_note(&tab.note, &note);
+                        tab.note = note.clone();
+                        if let Some(editor) = &tab.editor {
+                            tab.editor_subscription = Some(cx.subscribe(
+                                editor,
+                                move |this, _, event: &EditorEvent, cx| {
+                                    if matches!(event, EditorEvent::Edited) {
+                                        this.schedule_autosave(note.clone(), cx);
+                                    }
+                                },
+                            ));
+                        }
+                    }
+                }
+                TabItem::Image(tab) => {
+                    if let TabKey::Image(relative) =
+                        TabKey::Image(tab.relative.clone()).remap(source, destination)
+                    {
+                        tab.relative = relative;
+                        if let Some(root) = &root {
+                            tab.absolute = root.join(&tab.relative);
+                        }
+                        tab.name = tab
+                            .relative
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned();
+                    }
+                }
+            }
+        }
+        for key in [
+            &mut self.active_tab,
+            &mut self.split_primary,
+            &mut self.split_secondary,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *key = key.remap(source, destination);
+        }
     }
 
     /// Execute a pre-planned drag move (called after user confirms).
@@ -2166,11 +2331,12 @@ impl NodusRoot {
 
         match result {
             Ok(new_relative) => {
-                // Refresh workspace index after the move.
                 if let Ok(ws) = runtime.workspace.refresh() {
                     runtime.workspace = ws;
                 }
+                self.remap_open_entries(&source, &new_relative, cx);
                 self.refresh_workspace_sync(cx);
+                self.save_session_state();
                 self.push_toast(
                     ToastKind::Success,
                     format!("Moved {} to {}", source.display(), target.display()),
@@ -2879,7 +3045,7 @@ impl NodusRoot {
         let result = runtime
             .history
             .capture_before_write(&note, &current)
-            .and_then(|_| atomic_write(&path, &contents));
+            .and_then(|_| atomic_write_if_unchanged(&path, &contents, content_revision(&current)));
         if let Err(error) = result {
             self.push_toast(
                 ToastKind::Error,
@@ -2899,11 +3065,12 @@ impl NodusRoot {
         {
             if let Some(editor) = &tab.editor {
                 editor.update(cx, |editor, _| {
-                    editor.reload(contents);
+                    editor.reload(contents.clone());
                     editor.mark_saved();
                 });
             }
             tab.disk_mtime = modified_time(&path);
+            tab.disk_revision = content_revision(&contents);
             tab.conflict = None;
         }
         self.dismiss_modal(window, cx);
@@ -3947,6 +4114,8 @@ impl NodusRoot {
     fn render_modal(&self, modal: ModalKind, cx: &mut Context<Self>) -> impl IntoElement {
         let content: AnyElement =
             match modal {
+                ModalKind::Backups => self.render_backups(cx),
+                ModalKind::BackupPreview { source, name, files, bytes } => self.render_backup_preview(source, name, files, bytes, cx),
                 ModalKind::NewNote { parent } => self.render_prompt_dialog(
                     "New Note",
                     format!(
@@ -3981,7 +4150,7 @@ impl NodusRoot {
                 ),
                 ModalKind::RenameEntry { current_name, .. } => self.render_prompt_dialog(
                     "Rename",
-                    format!("Renaming '{current_name}'"),
+                    format!("Renaming '{current_name}'. Incoming links are not rewritten. Review links after renaming."),
                     "Rename",
                     cx,
                 ),
@@ -4052,7 +4221,7 @@ impl NodusRoot {
                 ModalKind::LinkDiscovery { note } => self.render_link_discovery(&note, cx),
                 ModalKind::MentionDestination { note, mention } => self.render_mention_destination(&note, &mention, cx),
                 ModalKind::WorkspaceSwitcher => self.render_workspace_switcher(cx),
-                ModalKind::QuickSwitcher => render_quick_switcher(self),
+                ModalKind::QuickSwitcher => render_quick_switcher(self, cx),
                 ModalKind::SearchPanel => render_search_panel(self, cx),
                 ModalKind::WikiLinkPicker {
                     target,
@@ -4176,7 +4345,7 @@ impl NodusRoot {
                         div()
                             .text_sm()
                             .text_color(theme::active().muted)
-                            .child("Confirm moving this item into the new folder?"),
+                            .child("Links to this item and relative Markdown or image links are not rewritten. Review them after moving. Save open notes before continuing."),
                     )
                     .child(
                         div()
@@ -4832,6 +5001,9 @@ impl NodusRoot {
 
     fn render_command_palette(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
+            .id("command-list")
+            .max_h(px(620.0))
+            .overflow_y_scroll()
             .w(px(420.0))
             .p(px(14.0))
             .rounded(px(9.0))
@@ -4857,6 +5029,45 @@ impl NodusRoot {
                         this.open_new_note_modal(&NewNote, window, cx);
                     }),
                 ),
+            )
+            .child(
+                secondary_button("command-backups", "Workspace Backups", self.theme)
+                    .on_click(cx.listener(|this, _, window, cx| this.show_backups(window, cx))),
+            )
+            .child(
+                secondary_button("command-report", "Report a problem", self.theme).on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.dismiss_modal(window, cx);
+                        if let Err(error) = open::that(crate::diagnostics::report_url()) {
+                            this.push_toast(
+                                ToastKind::Error,
+                                format!("Could not open bug report: {error}"),
+                                cx,
+                            );
+                        }
+                    }),
+                ),
+            )
+            .child(
+                secondary_button(
+                    "command-diagnostics",
+                    "Open local diagnostics folder",
+                    self.theme,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.dismiss_modal(window, cx);
+                    let result = crate::diagnostics::directory().and_then(|path| {
+                        std::fs::create_dir_all(&path)?;
+                        open::that(path).map_err(anyhow::Error::from)
+                    });
+                    if let Err(error) = result {
+                        this.push_toast(
+                            ToastKind::Error,
+                            format!("Could not open diagnostics: {error}"),
+                            cx,
+                        );
+                    }
+                })),
             )
             .child(
                 secondary_button("command-recovery", "Recovery and Trash", self.theme)

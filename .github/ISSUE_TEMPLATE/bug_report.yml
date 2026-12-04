@@ -1,0 +1,33 @@
+name: Bug report
+description: Report a reproducible Nodus problem.
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Nodus version
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Operating system and version
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Use a small example without private notes or credentials.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Relevant error messages
+      description: Review logs and screenshots for private information before attaching them.

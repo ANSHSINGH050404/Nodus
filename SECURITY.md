@@ -1,0 +1,14 @@
+# Reporting a vulnerability
+
+Report vulnerabilities privately through [GitHub security advisories](https://github.com/ANSHSINGH050404/Nodus/security/advisories/new).
+If private reporting is unavailable, open an issue requesting a private contact without disclosing exploit details or private files.
+
+Include the affected Nodus version, operating system, a minimal reproduction,
+and the impact. Do not attach personal notes, access tokens, or Git credentials.
+
+Security fixes target the latest desktop release. Linux legacy downloads are
+experimental and may lack fixes in current Windows and macOS builds.
+
+Tagged Windows releases require valid signatures on the application, updater,
+and installer. Tagged macOS releases require Developer ID signing and Apple
+notarization. Unsigned development builds must not be presented as stable releases.

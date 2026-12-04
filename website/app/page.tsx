@@ -1,4 +1,5 @@
 import Image from 'next/image'
+export const metadata = { alternates: { canonical: '/' } }
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -531,6 +532,9 @@ export default function Home() {
             <p>Your knowledge, interconnected.</p>
           </div>
           <nav className="footer-nav" aria-label="Footer">
+            <a href="/guide">Getting started</a>
+            <a href="/support">Support</a>
+            <a href="/privacy">Privacy</a>
             <a href="#workspace">Workspace</a>
             <a href="#instruments">Instruments</a>
             <a href="#local-first">Local-first</a>

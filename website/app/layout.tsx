@@ -2,6 +2,8 @@ import type { Metadata, Viewport } from 'next'
 import { Geist, Geist_Mono, Instrument_Serif } from 'next/font/google'
 import { SoundProvider } from './sound'
 import './globals.css'
+import './guide.css'
+import { SITE_ORIGIN } from './site'
 
 const geist = Geist({
   subsets: ['latin'],
@@ -24,6 +26,7 @@ const instrument = Instrument_Serif({
 })
 
 export const metadata: Metadata = {
+  metadataBase: new URL(SITE_ORIGIN),
   title: 'Nodus — Notes that remember each other',
   description:
     'A local-first notebook for thoughts that refuse to stay in one place. Plain Markdown, WikiLinks, backlinks, a quick switcher, and a living graph.',
@@ -37,7 +40,8 @@ export const metadata: Metadata = {
     type: 'website',
   },
   twitter: {
-    card: 'summary',
+    card: 'summary_large_image',
+    images: ['/opengraph-image'],
     title: 'Nodus — Notes that remember each other',
     description:
       'A local-first notebook for thoughts that connect. Plain Markdown, WikiLinks, backlinks, and a living graph.',

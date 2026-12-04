@@ -1,7 +1,9 @@
 pub mod app;
 pub mod audio;
 pub mod backlinks;
+pub mod backup;
 pub mod developer_workspace;
+pub mod diagnostics;
 pub mod extensions;
 pub mod graph;
 pub mod history;
@@ -9,6 +11,7 @@ pub mod index;
 pub mod markdown;
 pub mod notes;
 pub mod persistence;
+mod process;
 pub mod project_views;
 pub mod recovery;
 pub mod search;

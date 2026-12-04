@@ -1,7 +1,7 @@
 import Link from 'next/link'
 import { RELEASE_NOTES_URL, RELEASE_VERSION } from '../release'
 
-export const metadata = { title: 'Changelog | Nodus' }
+export const metadata = { title: 'Changelog | Nodus', alternates: { canonical: '/changelog' } }
 
 export default function ChangelogPage() {
   return (

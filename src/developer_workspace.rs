@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Context, Result, bail, ensure};
 
@@ -274,7 +273,7 @@ fn git_output<const N: usize>(
     root: &Path,
     arguments: [&str; N],
 ) -> std::io::Result<std::process::Output> {
-    Command::new("git")
+    crate::process::background_command("git")
         .arg("-C")
         .arg(root)
         .args(arguments)

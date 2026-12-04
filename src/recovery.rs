@@ -108,6 +108,22 @@ impl RecoveryStore {
         })
     }
 
+    pub fn capture_current_draft(&self, note: &NoteId, contents: &str) -> Result<DraftInfo> {
+        let base = if let Some(existing) = self.read_note_draft(note)? {
+            existing.base_disk_contents
+        } else {
+            let path = checked_join(&self.workspace, note.as_path())?;
+            match fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(error) => {
+                    return Err(error).context("could not read the draft's original file");
+                }
+            }
+        };
+        self.capture_draft(note, contents, &base)
+    }
+
     pub fn capture_draft(
         &self,
         note: &NoteId,
@@ -526,6 +542,49 @@ mod tests {
         let storage = tempfile::tempdir().unwrap();
         let store = RecoveryStore::at(workspace.path(), storage.path()).unwrap();
         (workspace, storage, store)
+    }
+
+    #[test]
+    fn first_edit_after_external_deletion_survives_journal_reopen() {
+        let (workspace, storage, store) = fixture();
+        let note = NoteId::parse("Deleted.md").unwrap();
+        fs::write(workspace.path().join("Deleted.md"), "old file").unwrap();
+        fs::remove_file(workspace.path().join("Deleted.md")).unwrap();
+        let draft = store
+            .capture_current_draft(&note, "new unsaved text")
+            .unwrap();
+        drop(store);
+        let reopened = RecoveryStore::at(workspace.path(), storage.path()).unwrap();
+        assert_eq!(
+            reopened.read_draft(&draft.id).unwrap().contents,
+            "new unsaved text"
+        );
+        let restored = reopened.recover_draft(&draft.id).unwrap();
+        assert_eq!(
+            fs::read_to_string(restored.to_absolute(workspace.path())).unwrap(),
+            "new unsaved text"
+        );
+        assert!(!workspace.path().join("Deleted.md").exists());
+    }
+
+    #[test]
+    fn current_draft_preserves_its_original_base_and_rejects_other_read_failures() {
+        let (workspace, _storage, store) = fixture();
+        let note = NoteId::parse("A.md").unwrap();
+        fs::write(workspace.path().join("A.md"), "original").unwrap();
+        let draft = store.capture_current_draft(&note, "first edit").unwrap();
+        fs::write(workspace.path().join("A.md"), "external").unwrap();
+        store.capture_current_draft(&note, "second edit").unwrap();
+        let text = store.read_draft(&draft.id).unwrap();
+        assert_eq!(text.base_disk_contents, "original");
+        assert_eq!(text.contents, "second edit");
+        fs::create_dir(workspace.path().join("NotAFile.md")).unwrap();
+        assert!(
+            store
+                .capture_current_draft(&NoteId::parse("NotAFile.md").unwrap(), "unsaved")
+                .is_err()
+        );
+        assert_eq!(store.list_drafts().unwrap().len(), 1);
     }
 
     #[test]

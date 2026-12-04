@@ -51,7 +51,7 @@ export default function SiteHeader() {
   return (
     <header className={`site-header${scrolled ? ' is-scrolled' : ''}`}>
       <div className="header-inner">
-        <a className="brand" href="#top" aria-label="Nodus home">
+        <a className="brand" href="#top">
           <Image src="/nodus-mark.svg" alt="" width={26} height={26} priority />
           <span className="brand-name">nodus</span>
           <span className="brand-note">local notes</span>

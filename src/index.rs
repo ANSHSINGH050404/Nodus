@@ -8,6 +8,34 @@ use crate::notes::NoteId;
 use crate::search::{SearchHit, SearchIndex};
 use crate::tags::extract_tags;
 use std::collections::BTreeMap;
+use std::{
+    ops::{Deref, DerefMut},
+    sync::Arc,
+};
+
+/// Cloning a UI snapshot only retains a reader. Mutating/searching a snapshot
+/// copies its data on the executor that performs that work.
+#[derive(Clone, Debug, Default)]
+pub struct SharedNoteIndex(Arc<NoteIndex>);
+
+impl From<NoteIndex> for SharedNoteIndex {
+    fn from(index: NoteIndex) -> Self {
+        Self(Arc::new(index))
+    }
+}
+
+impl Deref for SharedNoteIndex {
+    type Target = NoteIndex;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for SharedNoteIndex {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct NoteIndex {
@@ -176,6 +204,35 @@ mod tests {
 
     fn note(path: &str) -> NoteId {
         NoteId::parse(path).unwrap()
+    }
+
+    #[test]
+    fn shared_snapshots_preserve_search_and_links_after_the_writer_changes() {
+        let mut writer: SharedNoteIndex = NoteIndex::build([
+            (note("A.md"), "original [[B]]".into()),
+            (note("B.md"), "destination".into()),
+        ])
+        .into();
+        let mut snapshot = writer.clone();
+        writer.update(note("A.md"), "replacement [[Missing]]");
+        assert_eq!(snapshot.search("original", 10)[0].note, note("A.md"));
+        assert!(snapshot.search("replacement", 10).is_empty());
+        assert_eq!(snapshot.backlinks(&note("B.md")).len(), 1);
+        assert_eq!(writer.search("replacement", 10)[0].note, note("A.md"));
+        assert!(writer.search("original", 10).is_empty());
+        assert!(writer.backlinks(&note("B.md")).is_empty());
+    }
+
+    #[test]
+    fn background_search_can_build_its_cache_without_mutating_the_owner() {
+        let owner: SharedNoteIndex = NoteIndex::build([(note("A.md"), "searchable".into())]).into();
+        let mut snapshot = owner.clone();
+        let result = std::thread::spawn(move || snapshot.search("searchable", 10))
+            .join()
+            .unwrap();
+        assert_eq!(result[0].note, note("A.md"));
+        assert!(owner.search_index().is_none());
+        assert_eq!(owner.note_count(), 1);
     }
 
     fn index() -> NoteIndex {

@@ -188,11 +188,13 @@ impl NodusRoot {
             }
         };
         let history = runtime.history.clone();
+        let lease = runtime.lease.clone();
         self.daily_generation = self.daily_generation.wrapping_add(1);
         let generation = self.daily_generation;
         self.daily_loading = true;
         cx.notify();
         cx.spawn(async move |weak, cx| {
+            let _lease = lease;
             let work_path = path.clone();
             let work_task = task.clone();
             let result = cx
@@ -207,7 +209,7 @@ impl NodusRoot {
                         if read_note(&work_path)? != source {
                             anyhow::bail!("This note changed. Refresh before completing the task");
                         }
-                        atomic_write(&work_path, &updated)?;
+                        atomic_write_if_unchanged(&work_path, &updated, content_revision(&source))?;
                         Ok(updated)
                     })()
                 })
@@ -233,6 +235,7 @@ impl NodusRoot {
                                 if editor.read(cx).is_dirty() {
                                     tab.conflict = Some(ConflictState { disk_text: updated });
                                 } else {
+                                    tab.disk_revision = content_revision(&updated);
                                     editor.update(cx, |editor, cx| {
                                         editor.reload(updated);
                                         editor.mark_saved();
