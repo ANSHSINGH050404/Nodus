@@ -37,7 +37,7 @@ opt-level = 2
 
 [target.'cfg(windows)'.dependencies]
 gpui = { version = "0.2.2", default-features = false }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
 gpui = { version = "0.2.2", features = ["font-kit", "x11", "wayland"] }
