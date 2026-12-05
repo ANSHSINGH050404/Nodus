@@ -6,15 +6,43 @@ use gpui::{Context, MouseButton, SharedString, Window, div, prelude::*, px, unif
 
 use crate::app::{
     NodusRoot,
-    actions::{DeleteSelected, NewFolder, NewNote, RefreshWorkspace, RenameSelected, ToggleGraph},
+    actions::{NewFolder, NewNote, RefreshWorkspace, ToggleGraph},
     assets::icon,
-    components::{badge, empty_state, icon_button, secondary_button},
+    components::{
+        badge, empty_state, icon_button_with_optional_tooltip, icon_button_with_tooltip,
+        secondary_button,
+    },
+    menus::MenuTarget,
     state::{
         ModalKind, SidebarMode, TreeRow, TreeRowInteraction, filter_tree, finish_tree_interaction,
     },
     theme::{Theme, hsla},
 };
 use crate::workspace::FileKind;
+
+impl NodusRoot {
+    pub(super) fn close_file_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.file_filter_open && self.file_filter.is_empty() {
+            return;
+        }
+        self.file_filter_open = false;
+        self.file_filter.clear();
+        self.file_filter_field
+            .update(cx, |field, cx| field.set_text("", false, cx));
+        self.focus_active_editor(window, cx);
+        cx.notify();
+    }
+
+    fn toggle_file_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_filter_open || !self.file_filter.is_empty() {
+            self.close_file_filter(window, cx);
+        } else {
+            self.file_filter_open = true;
+            self.file_filter_field.read(cx).focus(window);
+            cx.notify();
+        }
+    }
+}
 
 pub fn render_sidebar(
     root: &mut NodusRoot,
@@ -67,73 +95,54 @@ fn render_activity_rail(
     cx: &mut Context<NodusRoot>,
 ) -> impl IntoElement {
     let theme = root.theme;
-    let mode_button = |id: &'static str, target: SidebarMode, glyph: &'static str| {
-        let active = mode == target;
-        div()
-            .id(id)
-            .w(px(34.0))
-            .h(px(34.0))
-            .rounded(px(6.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(if active { theme.surface_2 } else { theme.bg })
-            .text_color(if active { theme.accent } else { theme.muted })
-            .cursor_pointer()
-            .hover(|s| s.bg(theme.surface_hover).text_color(theme.fg))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.set_sidebar_mode(target, window, cx);
-            }))
-            .child(icon(
-                glyph,
-                17.0,
-                if active { theme.accent } else { theme.muted },
-            ))
-    };
-
+    let mode_button =
+        |id: &'static str, target: SidebarMode, glyph: &'static str, label: &'static str| {
+            icon_button_with_tooltip(id, glyph, label, mode == target, theme).on_click(
+                cx.listener(move |this, _, window, cx| this.set_sidebar_mode(target, window, cx)),
+            )
+        };
     div()
-        .w(px(46.0))
+        .w(px(40.0))
         .h_full()
-        .py(px(8.0))
-        .bg(theme.bg)
-        .border_r_1()
-        .border_color(theme.border)
+        .py(px(7.0))
+        .bg(theme.surface)
         .flex()
         .flex_col()
         .items_center()
         .gap(px(5.0))
-        .child(mode_button("rail-files", SidebarMode::Files, "folder"))
-        .child(mode_button("rail-search", SidebarMode::Search, "search"))
-        .child(mode_button("rail-tags", SidebarMode::Tags, "tag"))
-        .child(div().w(px(26.0)).h(px(1.0)).my(px(3.0)).bg(theme.border))
+        .child(mode_button(
+            "rail-files",
+            SidebarMode::Files,
+            "folder",
+            "Files",
+        ))
+        .child(mode_button(
+            "rail-search",
+            SidebarMode::Search,
+            "search",
+            "Search notes",
+        ))
+        .child(mode_button("rail-tags", SidebarMode::Tags, "tag", "Tags"))
         .child(
-            div()
-                .id("rail-graph")
-                .w(px(34.0))
-                .h(px(34.0))
-                .rounded(px(6.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(if root.graph_open {
-                    theme.accent_soft
-                } else {
-                    theme.bg
-                })
-                .cursor_pointer()
-                .hover(|s| s.bg(theme.surface_hover))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.toggle_graph(&ToggleGraph, window, cx);
-                }))
-                .child(icon(
-                    "network",
-                    17.0,
-                    if root.graph_open {
-                        theme.accent
-                    } else {
-                        theme.muted
-                    },
-                )),
+            icon_button_with_tooltip(
+                "rail-graph",
+                "network",
+                "Graph view",
+                root.graph_open,
+                theme,
+            )
+            .on_click(
+                cx.listener(|this, _, window, cx| this.toggle_graph(&ToggleGraph, window, cx)),
+            ),
+        )
+        .child(div().flex_1())
+        .child(
+            icon_button_with_tooltip("rail-bookmarks", "bookmark", "Bookmarks", false, theme)
+                .on_click(cx.listener(|this, _, window, cx| this.show_bookmarks(window, cx))),
+        )
+        .child(
+            icon_button_with_tooltip("rail-settings", "settings", "Settings", false, theme)
+                .on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))),
         )
 }
 
@@ -144,13 +153,13 @@ fn render_sidebar_header(
     cx: &mut Context<NodusRoot>,
 ) -> impl IntoElement {
     let heading = match mode {
-        SidebarMode::Files => "FILE EXPLORER",
-        SidebarMode::Search => "SEARCH",
-        SidebarMode::Tags => "TAGS",
+        SidebarMode::Files => "Files",
+        SidebarMode::Search => "Search",
+        SidebarMode::Tags => "Tags",
     };
 
     div()
-        .h(px(42.0))
+        .h(px(36.0))
         .px(px(12.0))
         .border_b_1()
         .border_color(root.theme.border)
@@ -173,24 +182,58 @@ fn render_sidebar_header(
                         .items_center()
                         .gap(px(2.0))
                         .child(
-                            icon_button("btn-new-note", "plus", false, root.theme).on_click(
-                                cx.listener(|this, _, window, cx| {
+                            icon_button_with_tooltip(
+                                "btn-new-note",
+                                "plus",
+                                "New note",
+                                false,
+                                root.theme,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
                                     this.open_new_note_modal(&NewNote, window, cx);
-                                }),
-                            ),
+                                },
+                            )),
                         )
                         .child(
-                            icon_button("btn-new-folder", "folder-plus", false, root.theme)
-                                .on_click(cx.listener(|this, _, window, cx| {
+                            icon_button_with_tooltip(
+                                "btn-new-folder",
+                                "folder-plus",
+                                "New folder",
+                                false,
+                                root.theme,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
                                     this.open_new_folder_modal(&NewFolder, window, cx);
-                                })),
+                                },
+                            )),
                         )
                         .child(
-                            icon_button("btn-refresh-ws", "refresh", false, root.theme).on_click(
-                                cx.listener(|this, _, window, cx| {
+                            icon_button_with_tooltip(
+                                "btn-filter-files",
+                                "search",
+                                "Filter files",
+                                root.file_filter_open || !root.file_filter.is_empty(),
+                                root.theme,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| this.toggle_file_filter(window, cx),
+                            )),
+                        )
+                        .child(
+                            icon_button_with_tooltip(
+                                "btn-refresh-ws",
+                                "refresh",
+                                "Refresh workspace",
+                                false,
+                                root.theme,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
                                     this.refresh_workspace(&RefreshWorkspace, window, cx);
-                                }),
-                            ),
+                                },
+                            )),
                         ),
                 )
             },
@@ -405,7 +448,6 @@ fn render_file_explorer(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> im
     };
     let selected_path = root.selected_entry.clone();
     let active_note_path = root.active_note().map(|n| n.as_path().to_path_buf());
-    let has_selection = selected_path.is_some();
 
     let count = rows.len();
     let view = cx.entity();
@@ -415,72 +457,12 @@ fn render_file_explorer(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> im
         .flex()
         .flex_col()
         .overflow_hidden()
-        .child(
-            div()
-                .px(px(8.0))
-                .py(px(4.0))
-                .child(root.file_filter_field.clone().into_any_element()),
-        )
-        .when(has_selection, |el| {
-            let sel_label = selected_path
-                .as_ref()
-                .and_then(|p| p.file_name())
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
+        .when(root.file_filter_open || filtering, |el| {
             el.child(
                 div()
                     .px(px(8.0))
                     .py(px(4.0))
-                    .bg(root.theme.surface_2)
-                    .border_b_1()
-                    .border_color(root.theme.border)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_xs()
-                            .text_color(root.theme.muted)
-                            .child(sel_label),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(2.0))
-                            .child(
-                                icon_button("sel-rename", "edit", false, root.theme).on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.open_rename_selected_modal(
-                                            &RenameSelected,
-                                            window,
-                                            cx,
-                                        );
-                                    }),
-                                ),
-                            )
-                            .child(
-                                icon_button("sel-reveal", "external-link", false, root.theme)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.reveal_selected(cx);
-                                    })),
-                            )
-                            .child(
-                                icon_button("sel-delete", "trash", false, root.theme).on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.open_delete_selected_modal(
-                                            &DeleteSelected,
-                                            window,
-                                            cx,
-                                        );
-                                    }),
-                                ),
-                            ),
-                    ),
+                    .child(root.file_filter_field.clone().into_any_element()),
             )
         })
         .child(if count == 0 {
@@ -497,6 +479,7 @@ fn render_file_explorer(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> im
                 .into_any_element()
         } else {
             let theme = root.theme;
+            let popup_open = root.popup_menu.is_some();
             let drag_source = root.drag_source.clone();
             let drag_target = root.drag_target.clone();
             uniform_list("explorer-tree", count, move |range, _window, _cx| {
@@ -511,6 +494,7 @@ fn render_file_explorer(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> im
                         is_selected,
                         is_active,
                         theme,
+                        popup_open,
                         view.clone(),
                         drag_source.clone(),
                         drag_target.clone(),
@@ -531,6 +515,7 @@ fn render_tree_row(
     is_selected: bool,
     is_active: bool,
     theme: Theme,
+    popup_open: bool,
     root_entity: gpui::Entity<NodusRoot>,
     drag_source: Option<PathBuf>,
     drag_target: Option<PathBuf>,
@@ -577,12 +562,20 @@ fn render_tree_row(
     let root_entity_down = root_entity.clone();
     let root_entity_move = root_entity.clone();
     let root_entity_up = root_entity.clone();
+    let root_entity_menu = root_entity.clone();
+    let root_entity_options = root_entity.clone();
+    let row_path_menu = row_path.clone();
+    let row_path_options = row_path.clone();
+    let group: SharedString = format!("explorer-row-{idx}").into();
     let row_path_down = row_path.clone();
     let row_path_move = row_path.clone();
     let row_path_up = row_path.clone();
 
     div()
         .id(("tree-row", idx))
+        .group(group.clone())
+        .w_full()
+        .rounded(px(4.0))
         .h(px(26.0))
         .pl(indent)
         .pr(px(8.0))
@@ -590,9 +583,9 @@ fn render_tree_row(
         .items_center()
         .gap(px(6.0))
         .cursor_pointer()
-        .bg(if (is_drag_target && can_drop_on) || is_active {
+        .bg(if is_drag_target && can_drop_on {
             theme.accent_soft
-        } else if is_selected {
+        } else if is_selected || is_active {
             theme.surface_2
         } else {
             hsla(0.0, 0.0, 0.0, 0.0)
@@ -604,6 +597,20 @@ fn render_tree_row(
                 s.bg(theme.surface_hover)
             }
         })
+        .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+            cx.stop_propagation();
+            root_entity_menu.update(cx, |this, cx| {
+                this.open_popup_menu(
+                    MenuTarget::Entry {
+                        path: row_path_menu.clone(),
+                        kind,
+                    },
+                    event.position,
+                    window,
+                    cx,
+                )
+            });
+        })
         .on_mouse_down(MouseButton::Left, move |_ev, _window, cx| {
             root_entity_down.update(cx, |this, cx| {
                 this.drag_source = Some(row_path_down.clone());
@@ -611,12 +618,15 @@ fn render_tree_row(
             });
         })
         .on_mouse_move(move |_ev, _window, cx| {
-            if drag_source.as_ref() != Some(&row_path_move) {
-                root_entity_move.update(cx, |this, cx| {
+            root_entity_move.update(cx, |this, cx| {
+                if this.drag_source.is_some()
+                    && this.drag_source.as_ref() != Some(&row_path_move)
+                    && this.drag_target.as_ref() != Some(&row_path_move)
+                {
                     this.drag_target = Some(row_path_move.clone());
                     cx.notify();
-                });
-            }
+                }
+            });
         })
         .on_mouse_up(MouseButton::Left, move |_ev, window, cx| {
             root_entity_up.update(cx, |this, cx| {
@@ -670,12 +680,34 @@ fn render_tree_row(
                 })
                 .child(display_name),
         )
-        .when(kind == FileKind::Folder && row.note_count > 0, |el| {
-            el.child(badge(
-                row.note_count.to_string(),
-                theme.dim,
-                theme.surface_2,
-            ))
-        })
+        .child(
+            icon_button_with_optional_tooltip(
+                ("tree-options", idx),
+                "more",
+                "File and folder actions",
+                !popup_open,
+                false,
+                theme,
+            )
+            .size(px(22.0))
+            .opacity(0.0)
+            .group_hover(group, |style| style.opacity(1.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |event, window, cx| {
+                cx.stop_propagation();
+                root_entity_options.update(cx, |this, cx| {
+                    this.open_popup_menu(
+                        MenuTarget::Entry {
+                            path: row_path_options.clone(),
+                            kind,
+                        },
+                        event.position(),
+                        window,
+                        cx,
+                    )
+                });
+            }),
+        )
         .when(is_drag_source, |el| el.opacity(0.5))
 }

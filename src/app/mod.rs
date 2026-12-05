@@ -11,6 +11,7 @@ mod graph_view;
 mod hover_preview;
 mod link_discovery;
 pub mod math;
+mod menus;
 mod properties_view;
 pub mod quick_switcher;
 pub mod reading;
@@ -39,7 +40,10 @@ use gpui::{
 
 use crate::app::actions::*;
 use crate::app::assets::{NodusAssets, icon};
-use crate::app::components::{empty_state, icon_button, primary_button, secondary_button};
+use crate::app::components::{
+    empty_state, icon_button, icon_button_with_optional_tooltip, icon_button_with_tooltip,
+    primary_button, secondary_button,
+};
 use crate::app::editor::{EditorEvent, NoteEditor};
 use crate::app::quick_switcher::render_quick_switcher;
 use crate::app::search_panel::render_search_panel;
@@ -69,6 +73,7 @@ use crate::workspace::{
     create_folder, create_note, create_note_with_contents, modified_time, move_entry,
     open_external, read_note, rename_entry,
 };
+use menus::{MenuTarget, PopupMenu};
 
 enum UpdateDownload {
     Idle,
@@ -128,6 +133,9 @@ pub struct NodusRoot {
     pub expanded_folders: HashSet<PathBuf>,
     pub tree_rows: Vec<TreeRow>,
     pub file_filter: String,
+    pub file_filter_open: bool,
+    popup_menu: Option<PopupMenu>,
+    popup_focus: FocusHandle,
     pub file_filter_field: Entity<TextField>,
     pub file_filter_subscription: Option<Subscription>,
     pub selected_entry: Option<PathBuf>,
@@ -231,11 +239,13 @@ impl NodusRoot {
         let file_filter_subscription = cx.subscribe_in(
             &file_filter_field,
             window,
-            |this, _, event: &TextFieldEvent, _, cx| {
-                if let TextFieldEvent::Changed(value) = event {
+            |this, _, event: &TextFieldEvent, window, cx| match event {
+                TextFieldEvent::Changed(value) => {
                     this.file_filter = value.clone();
                     cx.notify();
                 }
+                TextFieldEvent::Cancel => this.close_file_filter(window, cx),
+                TextFieldEvent::Submit(_) => {}
             },
         );
         let daily_preferences = persisted.daily_preferences.clone();
@@ -297,6 +307,9 @@ impl NodusRoot {
             expanded_folders: HashSet::new(),
             tree_rows: Vec::new(),
             file_filter: String::new(),
+            file_filter_open: false,
+            popup_menu: None,
+            popup_focus: cx.focus_handle(),
             file_filter_field,
             file_filter_subscription: Some(file_filter_subscription),
             selected_entry: None,
@@ -308,7 +321,7 @@ impl NodusRoot {
             sidebar_search_results: Vec::new(),
             sidebar_search_subscription: Some(sidebar_search_subscription),
             sidebar_open: true,
-            sidebar_width: 268.0,
+            sidebar_width: 232.0,
             resizing_sidebar: false,
             backlinks_open: true,
             graph_open: false,
@@ -634,6 +647,7 @@ impl NodusRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.popup_menu = None;
         let dirty_notes: Vec<NoteId> = self
             .open_tabs
             .iter()
@@ -1305,6 +1319,10 @@ impl NodusRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.popup_menu = None;
+        if mode != SidebarMode::Files {
+            self.close_file_filter(window, cx);
+        }
         self.sidebar_mode = mode;
         if mode == SidebarMode::Search {
             self.sidebar_search_field.read(cx).focus(window);
@@ -2200,10 +2218,13 @@ impl NodusRoot {
     pub fn toggle_sidebar(
         &mut self,
         _: &ToggleSidebar,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.sidebar_open = !self.sidebar_open;
+        if !self.sidebar_open {
+            self.close_file_filter(window, cx);
+        }
         cx.notify();
     }
 
@@ -3267,7 +3288,10 @@ impl NodusRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.modal.is_some() {
+        if self.popup_menu.take().is_some() {
+            self.focus_active_editor(window, cx);
+            cx.notify();
+        } else if self.modal.is_some() {
             self.dismiss_modal(window, cx);
         }
     }
@@ -3347,6 +3371,12 @@ impl NodusRoot {
 
 impl Render for NodusRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if (self.modal.is_some() || self.scanning)
+            && self.popup_menu.take().is_some()
+            && self.popup_focus.is_focused(window)
+        {
+            window.focus(&self.focus_handle);
+        }
         div()
             .size_full()
             .bg(self.theme.bg)
@@ -3435,6 +3465,9 @@ impl Render for NodusRoot {
             .when_some(self.modal.clone(), |el, modal| {
                 el.child(self.render_modal(modal, cx))
             })
+            .when(self.popup_menu.is_some(), |el| {
+                el.child(self.render_popup_menu(cx))
+            })
             .when(!self.toasts.is_empty(), |el| el.child(self.render_toasts()))
             .when(self.drop_active, |el| {
                 el.child(self.render_drop_overlay(cx))
@@ -3448,54 +3481,64 @@ impl NodusRoot {
             .runtime
             .as_ref()
             .map(|r| r.workspace.name().to_string())
-            .unwrap_or_else(|| "Open Workspace".to_string())
+            .unwrap_or_else(|| "Open workspace".into())
             .into();
-
         let active_title: SharedString = self
             .active_tab_item()
-            .map(|t| match t {
-                TabItem::Note(nt) => nt.note.to_string(),
-                TabItem::Image(im) => im.relative.display().to_string(),
+            .map(|tab| match tab {
+                TabItem::Note(tab) => tab.note.to_string(),
+                TabItem::Image(tab) => tab.relative.display().to_string(),
             })
             .unwrap_or_default()
             .into();
-
-        let is_reading = self
+        let reading = self
             .active_tab_item()
-            .and_then(|t| t.note())
-            .is_some_and(|n| n.reading);
-
-        let update_ready = matches!(self.update_download, UpdateDownload::Ready(_));
-
+            .and_then(|tab| tab.note())
+            .is_some_and(|tab| tab.reading);
+        let current_view = if reading {
+            EditorMode::Reading
+        } else if self.live_preview {
+            EditorMode::LivePreview
+        } else {
+            EditorMode::Source
+        };
+        let update_active = self.checking_update
+            || self.update_available.is_some()
+            || !matches!(self.update_download, UpdateDownload::Idle);
         div()
             .h(px(theme::HEADER_HEIGHT))
-            .px(px(10.0))
+            .flex_shrink_0()
+            .px(px(8.0))
             .bg(self.theme.surface)
             .border_b_1()
             .border_color(self.theme.border)
             .flex()
             .items_center()
-            .justify_between()
+            .gap(px(12.0))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(px(3.0))
                     .child(
-                        icon_button("hdr-sidebar", "sidebar", self.sidebar_open, self.theme)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_sidebar(&ToggleSidebar, window, cx);
-                            })),
+                        icon_button_with_tooltip(
+                            "hdr-sidebar",
+                            "sidebar",
+                            "Toggle sidebar",
+                            self.sidebar_open,
+                            self.theme,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_sidebar(&ToggleSidebar, window, cx)
+                        })),
                     )
                     .child(
                         div()
                             .id("hdr-workspace-switcher")
-                            .px(px(8.0))
-                            .py(px(4.0))
+                            .max_w(px(180.0))
+                            .px(px(7.0))
+                            .h(px(28.0))
                             .rounded(px(5.0))
-                            .bg(self.theme.surface_2)
-                            .border_1()
-                            .border_color(self.theme.border)
                             .flex()
                             .items_center()
                             .gap(px(6.0))
@@ -3506,40 +3549,49 @@ impl NodusRoot {
                                 this.modal_field = None;
                                 cx.notify();
                             }))
-                            .child(icon("workspace", 13.0, self.theme.accent))
+                            .child(icon("workspace", 14.0, self.theme.muted))
                             .child(
                                 div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .min_w_0()
+                                    .text_sm()
                                     .text_color(self.theme.fg)
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
                                     .child(ws_name),
-                            ),
+                            )
+                            .child(icon("chevron-down", 12.0, self.theme.dim)),
                     )
                     .child(
-                        icon_button(
+                        icon_button_with_tooltip(
                             "hdr-back",
                             "arrow-left",
-                            self.history.can_back(),
+                            "Go back",
+                            false,
                             self.theme,
                         )
+                        .when(!self.history.can_back(), |el| el.opacity(0.4))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.navigate_back(&NavigateBack, window, cx);
+                            this.navigate_back(&NavigateBack, window, cx)
                         })),
                     )
                     .child(
-                        icon_button(
+                        icon_button_with_tooltip(
                             "hdr-forward",
                             "arrow-right",
-                            self.history.can_forward(),
+                            "Go forward",
+                            false,
                             self.theme,
                         )
+                        .when(!self.history.can_forward(), |el| el.opacity(0.4))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.navigate_forward(&NavigateForward, window, cx);
+                            this.navigate_forward(&NavigateForward, window, cx)
                         })),
                     ),
             )
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .text_xs()
                     .text_color(self.theme.muted)
                     .overflow_hidden()
@@ -3550,156 +3602,84 @@ impl NodusRoot {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(px(3.0))
                     .when(self.active_note().is_some(), |el| {
-                        el.child(
-                            div()
-                                .id("hdr-reading-toggle")
-                                .px(px(8.0))
-                                .py(px(4.0))
-                                .rounded(px(5.0))
-                                .bg(if is_reading {
-                                    self.theme.accent_soft
-                                } else {
-                                    self.theme.surface_2
-                                })
-                                .border_1()
-                                .border_color(if is_reading {
-                                    self.theme.accent_dim
-                                } else {
-                                    self.theme.border
-                                })
-                                .flex()
-                                .items_center()
-                                .gap(px(5.0))
-                                .text_xs()
-                                .text_color(if is_reading {
-                                    self.theme.accent
-                                } else {
-                                    self.theme.muted
-                                })
-                                .cursor_pointer()
-                                .hover(|s| s.bg(self.theme.surface_hover))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.toggle_reading(&ToggleReading, window, cx);
-                                }))
-                                .child(icon(
-                                    if is_reading { "edit" } else { "book-open" },
-                                    13.0,
-                                    if is_reading {
-                                        self.theme.accent
+                        el.children(
+                            [
+                                (EditorMode::Source, "hdr-source", "code", "Source mode"),
+                                (
+                                    EditorMode::LivePreview,
+                                    "hdr-live-preview",
+                                    "edit",
+                                    "Live preview",
+                                ),
+                                (
+                                    EditorMode::Reading,
+                                    "hdr-reading-toggle",
+                                    "book-open",
+                                    "Reading mode",
+                                ),
+                            ]
+                            .into_iter()
+                            .map(|(view, id, glyph, label)| {
+                                icon_button_with_tooltip(
+                                    id,
+                                    glyph,
+                                    if current_view == view {
+                                        format!("{label} (current)")
                                     } else {
-                                        self.theme.muted
+                                        format!("Switch to {label}")
+                                    },
+                                    current_view == view,
+                                    self.theme,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.select_document_view(view, window, cx)
                                     },
                                 ))
-                                .child(if is_reading { "Source" } else { "Reading" }),
-                        )
-                        .child(
-                            secondary_button(
-                                "hdr-live-preview",
-                                if self.live_preview && !is_reading {
-                                    "Source"
-                                } else {
-                                    "Live Preview"
-                                },
-                                self.theme,
-                            )
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.toggle_live_preview(&ToggleLivePreview, window, cx)
-                                },
-                            )),
+                            }),
                         )
                     })
                     .child(
-                        icon_button("hdr-backlinks", "link", self.backlinks_open, self.theme)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_backlinks(&ToggleBacklinks, window, cx);
-                            })),
+                        icon_button_with_tooltip(
+                            "hdr-backlinks",
+                            "link",
+                            "Toggle backlinks",
+                            self.backlinks_open,
+                            self.theme,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_backlinks(&ToggleBacklinks, window, cx)
+                        })),
                     )
+                    .when(update_active, |el| {
+                        el.child(
+                            icon_button_with_tooltip(
+                                "hdr-update",
+                                "update",
+                                self.update_label(),
+                                true,
+                                self.theme,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.open_update(cx))),
+                        )
+                    })
                     .child(
-                        icon_button("hdr-graph", "network", self.graph_open, self.theme).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.toggle_graph(&ToggleGraph, window, cx);
-                            }),
-                        ),
-                    )
-                    .child(
-                        secondary_button("hdr-settings", "Settings", self.theme).on_click(
-                            cx.listener(|this, _, window, cx| this.show_settings(window, cx)),
-                        ),
-                    )
-                    .child(
-                        secondary_button("hdr-bookmarks", "Bookmarks", self.theme).on_click(
-                            cx.listener(|this, _, window, cx| this.show_bookmarks(window, cx)),
-                        ),
-                    )
-                    .child(
-                        icon_button("hdr-theme", "palette", false, self.theme).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.set_theme(&SetTheme, window, cx);
-                            }),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .id(if update_ready {
-                                "hdr-update-restart"
-                            } else {
-                                "hdr-update"
-                            })
-                            .px(px(8.0))
-                            .h(px(26.0))
-                            .rounded(px(5.0))
-                            .flex()
-                            .gap(px(6.0))
-                            .items_center()
-                            .justify_center()
-                            .when(self.update_available.is_some(), |el| {
-                                el.bg(self.theme.accent_soft)
-                            })
-                            .cursor_pointer()
-                            .hover(|s| s.bg(self.theme.surface_hover))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if update_ready
-                                    == matches!(this.update_download, UpdateDownload::Ready(_))
-                                {
-                                    this.open_update(cx);
-                                }
-                            }))
-                            .child(div().text_xs().child(match &self.update_download {
-                                UpdateDownload::Downloading(percent) => {
-                                    format!("Downloading {percent}%")
-                                }
-                                UpdateDownload::Ready(_) => "Restart to update".to_string(),
-                                UpdateDownload::Installing => "Preparing restart…".to_string(),
-                                UpdateDownload::Idle if self.checking_update => {
-                                    "Checking…".to_string()
-                                }
-                                UpdateDownload::Idle if self.update_available.is_some() => {
-                                    "Download update".to_string()
-                                }
-                                UpdateDownload::Idle => "Check for updates".to_string(),
-                            }))
-                            .child(icon(
-                                if self.checking_update {
-                                    "refresh"
-                                } else {
-                                    "update"
-                                },
-                                14.0,
-                                if self.update_available.is_some() {
-                                    self.theme.accent
-                                } else {
-                                    self.theme.muted
-                                },
-                            )),
-                    )
-                    .child(icon_button("hdr-help", "help", false, self.theme).on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.show_shortcuts(&ShowShortcuts, window, cx);
-                        }),
-                    )),
+                        icon_button_with_optional_tooltip(
+                            "hdr-more",
+                            "more",
+                            "More actions",
+                            self.popup_menu.is_none(),
+                            self.popup_menu.is_some(),
+                            self.theme,
+                        )
+                        .on_click(cx.listener(
+                            |this, event: &gpui::ClickEvent, window, cx| {
+                                this.open_popup_menu(MenuTarget::App, event.position(), window, cx)
+                            },
+                        )),
+                    ),
             )
     }
 

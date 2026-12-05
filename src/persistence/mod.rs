@@ -45,7 +45,7 @@ impl Default for SessionState {
             active: None,
             reading: false,
             live_preview: false,
-            sidebar_width: 268.0,
+            sidebar_width: 232.0,
             backlinks_open: true,
             graph_open: false,
         }
@@ -198,7 +198,7 @@ pub fn reconcile_session(session: &mut SessionState, notes: &[NoteId]) {
         session.active = session.tabs.last().cloned();
     }
     if !session.sidebar_width.is_finite() {
-        session.sidebar_width = 268.0;
+        session.sidebar_width = SessionState::default().sidebar_width;
     }
     session.sidebar_width = session.sidebar_width.clamp(180.0, 480.0);
 }
@@ -274,7 +274,7 @@ mod tests {
         fs::write(&path, r#"{"sessions":{"c:/vault":{}}}"#).unwrap();
         let state = AppState::load_from(&path);
         assert!(state.last_workspace.is_none());
-        assert_eq!(state.session("C:/vault").unwrap().sidebar_width, 268.0);
+        assert_eq!(state.session("C:/vault").unwrap().sidebar_width, 232.0);
     }
 
     #[test]
@@ -352,7 +352,7 @@ mod tests {
             ..SessionState::default()
         };
         reconcile_session(&mut session, &[]);
-        assert_eq!(session.sidebar_width, 268.0);
+        assert_eq!(session.sidebar_width, 232.0);
         session.sidebar_width = 9999.0;
         reconcile_session(&mut session, &[]);
         assert_eq!(session.sidebar_width, 480.0);

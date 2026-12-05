@@ -33,6 +33,18 @@ fn icon_svg(path: &str) -> Option<&'static str> {
 
 fn static_svg_for(name: &str) -> Option<&'static str> {
     Some(match name {
+        "more" => {
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><circle cx="3" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="13" cy="8" r="1.2"/></svg>"#
+        }
+        "settings" => {
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2.5H10L10.5 4L12 4.5L13.5 6L13 8L13.5 10L12 11.5L10.5 12L10 13.5H6L5.5 12L4 11.5L2.5 10L3 8L2.5 6L4 4.5L5.5 4L6 2.5Z"/><circle cx="8" cy="8" r="2.1"/></svg>"#
+        }
+        "bookmark" => {
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13.5V3A1 1 0 0 1 5 2H11A1 1 0 0 1 12 3V13.5L8 10.5L4 13.5Z"/></svg>"#
+        }
+        "code" => {
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4L1.5 8L5 12M11 4L14.5 8L11 12M9 2.5L7 13.5"/></svg>"#
+        }
         "folder" => {
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5C2 3.67 2.67 3 3.5 3H6.4L7.8 4.6H12.5C13.33 4.6 14 5.27 14 6.1V11.5C14 12.33 13.33 13 12.5 13H3.5C2.67 13 2 12.33 2 11.5V4.5Z"/></svg>"#
         }
