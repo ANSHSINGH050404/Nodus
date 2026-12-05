@@ -16,8 +16,8 @@ Windows 10 and 11 users can download the latest installer from
 The installer runs per-user, does not require administrator rights, and can be
 removed from **Settings → Apps**.
 
-macOS 11 and newer users can download the universal DMG or ZIP from the same
-releases page. New tagged releases require signing and notarization credentials.
+macOS 11 and newer users can download the universal DMG or ZIP from the
+[0.2.4 release](https://github.com/ANSHSINGH050404/Nodus/releases/tag/v0.2.4). New tagged releases require signing and notarization credentials.
 Previously published builds may be unsigned. Release builds publish a SHA256 checksum next to
 every archive so you can verify the download.
 
@@ -27,7 +27,9 @@ signature does not guarantee that SmartScreen immediately trusts a new publisher
 
 ## Code signing policy
 
-Windows builds are Authenticode-signed and macOS builds use Developer ID
+The normal Windows 0.2.5 release is unsigned, published with maintainer approval
+from the tested CI installer. Windows may show a SmartScreen warning.
+Automated Windows release workflows require Authenticode signatures; macOS uses Developer ID
 signing plus Apple notarization. New tagged releases fail if required credentials
 or signature checks are missing. See
 [RELEASING.md](RELEASING.md) for signing setup, packaging, and publication.
@@ -47,7 +49,7 @@ encrypted by Nodus. Review diagnostics before sharing them in a public issue.
 
 ## Launch hardening in this checkout
 
-The changes described here are not yet a new published desktop version.
+These changes are included in the published Windows 0.2.5 release.
 See [release preparation](RELEASING.md) for checks and signing setup requirements.
 
 Quick Switcher supports pointer selection, arrow keys, and workspace-relative

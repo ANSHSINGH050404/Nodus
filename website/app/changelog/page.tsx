@@ -11,6 +11,17 @@ export default function ChangelogPage() {
       <article>
         <h2>Version {RELEASE_VERSION}</h2>
         <section className="download-row">
+          <h3>Safer workspaces and reliable navigation</h3>
+          <ul>
+            <li>Open quick-switcher results by click or keyboard, with paths to distinguish notes that share a title.</li>
+            <li>Guard workspaces against simultaneous writers and detect external changes before replacing saved text.</li>
+            <li>Create verified workspace backups and restore them into a separate folder.</li>
+            <li>Keep local diagnostic information and reach bug reporting from the command palette.</li>
+          </ul>
+          <p>This Windows release is unsigned and may show an unknown-publisher warning. Users on 0.2.2 or newer can check for updates in Nodus, download the verified installer, and restart to install. Users on 0.2.0 or 0.2.1 need a manual installation once.</p>
+        </section>
+        <h2>Version 0.2.4</h2>
+        <section className="download-row">
           <h3>Resume your thinking</h3>
           <ul>
             <li>Return to saved working notes with decisions, open questions, and next steps backed by exact source lines.</li>
@@ -82,7 +93,7 @@ export default function ChangelogPage() {
           <h3>Desktop downloads</h3>
           <p>Windows installer, universal macOS DMG and ZIP, and Linux x86-64 archive, with SHA-256 checksums. The Linux package requires glibc 2.44 or newer.</p>
         </section>
-        <p className="download-version">Windows and macOS packages are version 0.2.4. The Linux download remains on version 0.2.0.</p>
+        <p className="download-version">Windows is version 0.2.5. macOS remains on version 0.2.4, and the experimental Linux download remains on version 0.2.0.</p>
         <p className="download-version"><Link href="/download">Download Nodus</Link> · <a href={RELEASE_NOTES_URL}>Full release notes on GitHub</a></p>
       </article>
     </main>

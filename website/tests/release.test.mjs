@@ -10,12 +10,12 @@ import {
 test('published Windows installer and checksum use the same fixed release', () => {
   assert.equal(
     INSTALLER_URL,
-    'https://github.com/ANSHSINGH050404/Nodus/releases/download/v0.2.4/Nodus-Setup-0.2.4.exe',
+    'https://github.com/ANSHSINGH050404/Nodus/releases/download/v0.2.5/Nodus-Setup-0.2.5.exe',
   )
   assert.equal(CHECKSUM_URL, `${INSTALLER_URL}.sha256`)
   assert.equal(
     RELEASE_NOTES_URL,
-    'https://github.com/ANSHSINGH050404/Nodus/releases/tag/v0.2.4',
+    'https://github.com/ANSHSINGH050404/Nodus/releases/tag/v0.2.5',
   )
 })
 

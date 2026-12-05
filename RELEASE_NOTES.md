@@ -1,5 +1,10 @@
 # Nodus 0.2.5
 
+Windows x64 is published as a normal, unsigned release with maintainer approval.
+Windows may show a SmartScreen warning. The installer and its SHA-256 checksum
+are available from the v0.2.5 release. Windows 0.2.2+ can update in-app.
+macOS remains at 0.2.4 and experimental Linux at 0.2.0.
+
 - Quick Switcher supports clicks, arrow navigation, and folder paths for notes
   with the same title.
 - Workspace locks prevent concurrent Nodus writers under the same OS user.

@@ -1,21 +1,10 @@
-export const RELEASE_VERSION = '0.2.4'
+export const RELEASE_VERSION = '0.2.5'
 export const GITHUB_URL = 'https://github.com/ANSHSINGH050404/Nodus'
 export const INSTALLER_FILENAME = `Nodus-Setup-${RELEASE_VERSION}.exe`
 // Pin the tag and filename together so publishing another release cannot break downloads.
 export const INSTALLER_URL = `${GITHUB_URL}/releases/download/v${RELEASE_VERSION}/${INSTALLER_FILENAME}`
 export const CHECKSUM_URL = `${INSTALLER_URL}.sha256`
 export const RELEASE_NOTES_URL = `${GITHUB_URL}/releases/tag/v${RELEASE_VERSION}`
-
-const previewVersion = '0.2.5'
-const previewTag = `preview-v${previewVersion}`
-const previewFilename = `Nodus-Setup-${previewVersion}-unsigned.exe`
-const previewInstallerUrl = `${GITHUB_URL}/releases/download/${previewTag}/${previewFilename}`
-export const WINDOWS_PREVIEW = {
-  version: previewVersion,
-  installerUrl: previewInstallerUrl,
-  checksumUrl: `${previewInstallerUrl}.sha256`,
-  notesUrl: `${GITHUB_URL}/releases/tag/${previewTag}`,
-}
 
 const desktopVersion = '0.2.4'
 const linuxVersion = '0.2.0'
