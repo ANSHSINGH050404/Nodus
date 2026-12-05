@@ -12,7 +12,7 @@ export default function DownloadPage() {
       <h1>Download <em>Nodus.</em></h1>
       <p className="download-version">Version {RELEASE_VERSION} · <Link href="/changelog">Changelog</Link> · <a href={RELEASE_NOTES_URL}>Release notes</a></p>
       <DownloadButton installer />
-      <p className="package-detail">New here? Read the <Link href="/guide">installation and recovery guide</Link>. Keep a separate backup of important notes. Linux is an older experimental build.</p>
+      <p className="package-detail">New here? Read the <Link href="/guide">installation and recovery guide</Link>. Keep a separate backup of important notes.</p>
       <p className="package-detail">The Windows installer is unsigned and may show an unknown-publisher warning. Verify its checksum before installing. Windows users on 0.2.2 or newer can also update from inside Nodus.</p>
       <h2 id="platforms">All desktop downloads</h2>
       {downloads.map(({ platform, detail, url, action, instruction, alternate }) => (

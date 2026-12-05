@@ -1,4 +1,4 @@
-export const RELEASE_VERSION = '0.2.5'
+export const RELEASE_VERSION = '0.2.6'
 export const GITHUB_URL = 'https://github.com/ANSHSINGH050404/Nodus'
 export const INSTALLER_FILENAME = `Nodus-Setup-${RELEASE_VERSION}.exe`
 // Pin the tag and filename together so publishing another release cannot break downloads.
@@ -7,7 +7,7 @@ export const CHECKSUM_URL = `${INSTALLER_URL}.sha256`
 export const RELEASE_NOTES_URL = `${GITHUB_URL}/releases/tag/v${RELEASE_VERSION}`
 
 const desktopVersion = '0.2.4'
-const linuxVersion = '0.2.0'
+const linuxVersion = '0.2.6'
 const assets = `${GITHUB_URL}/releases/download/v${desktopVersion}`
 export const downloads = [
   {
@@ -27,7 +27,7 @@ export const downloads = [
   },
   {
     platform: 'Linux',
-    detail: 'Legacy experimental 0.2.0 · x86-64 · glibc 2.44 or newer',
+    detail: 'Version 0.2.6 · x86-64 · Ubuntu 22.04+ (glibc 2.35+)',
     instruction: 'Extract the archive, open the Nodus folder, and run ./nodus.',
     action: 'Download tar.gz',
     url: `${GITHUB_URL}/releases/download/v${linuxVersion}/Nodus-${linuxVersion}-Linux-x86_64.tar.gz`,
@@ -43,7 +43,7 @@ export const PLATFORM_DOWNLOADS = [
   },
   {
     platform: 'Linux',
-    architecture: 'Legacy experimental 0.2.0 · x86-64 · glibc 2.44 or newer',
+    architecture: 'Version 0.2.6 · x86-64 · glibc 2.35 or newer',
     filename: `Nodus-${linuxVersion}-Linux-x86_64.tar.gz`,
     instructions: 'Extract the archive, open its Nodus folder, and run ./nodus.',
   },

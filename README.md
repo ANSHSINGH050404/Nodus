@@ -9,7 +9,7 @@ between you and your notes: a workspace is just a folder of Markdown files.
 
 ## Download
 
-[Download Nodus for Windows, macOS, or Linux](https://nodus-pi-sand.vercel.app/download). Linux is an older experimental 0.2.0 build and does not include current desktop fixes. Its archive requires x86-64 and glibc 2.44 or newer. Extract it and run `./nodus` inside the Nodus folder.
+[Download Nodus for Windows, macOS, or Linux](https://nodus-pi-sand.vercel.app/download). Linux x86-64 builds are packaged on Ubuntu 22.04 and require glibc 2.35 or newer. Extract the archive and run `./nodus` inside the Nodus folder.
 
 Windows 10 and 11 users can download the latest installer from
 [GitHub Releases](https://github.com/ANSHSINGH050404/Nodus/releases/latest).
@@ -27,7 +27,7 @@ signature does not guarantee that SmartScreen immediately trusts a new publisher
 
 ## Code signing policy
 
-The normal Windows 0.2.5 release is unsigned, published with maintainer approval
+The normal Windows 0.2.6 release is unsigned, published with maintainer approval
 from the tested CI installer. Windows may show a SmartScreen warning.
 Automated Windows release workflows require Authenticode signatures; macOS uses Developer ID
 signing plus Apple notarization. New tagged releases fail if required credentials
@@ -49,7 +49,7 @@ encrypted by Nodus. Review diagnostics before sharing them in a public issue.
 
 ## Launch hardening in this checkout
 
-These changes are included in the published Windows 0.2.5 release.
+These changes are included in the published Windows and Linux 0.2.6 releases.
 See [release preparation](RELEASING.md) for checks and signing setup requirements.
 
 Quick Switcher supports pointer selection, arrow keys, and workspace-relative

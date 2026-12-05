@@ -24,7 +24,7 @@ export default function GuidePage() {
       <li>Nodus does not run Obsidian plugins or provide a native mobile app or hosted sync. Template extensions are data-only Markdown.</li>
       <li>Before moving notes between folders, check relative Markdown and image links. Incoming WikiLinks and relative paths need review after renames and moves.</li>
       <li>Git sync requires Git, a configured remote, credentials, and committed local changes. It pulls with rebase and pushes; it does not stage or commit for you. Resolve Git conflicts before continuing.</li>
-      <li>Linux currently uses the older experimental 0.2.0 package with its separately listed runtime requirements.</li></ul>
+      <li>Linux packages are built on Ubuntu 22.04 (x86-64, glibc 2.35 or newer); see the included runtime requirements file.</li></ul>
     <h2>Update safely</h2>
     <p>Users on 0.2.0 or 0.2.1 need to download and install a newer package manually once because those versions have a broken update transport. Windows 0.2.2 supports verified in-app downloads and restart for later updates. macOS and Linux use manual installation. Save your work and keep a backup before updating.</p>
     <HelpNav />

@@ -35,8 +35,8 @@ first. Playwright traces are retained for failures.
 and compares it with the named checksum file. It fails for missing assets,
 invalid checksums, corruption, empty files, or responses above 1 GiB. Run it after
 publishing assets and on a schedule, not as a PR gate against unpublished files.
-Linux remains the legacy experimental 0.2.0 package until a replacement has been
-built and tested. Do not change advertised URLs based only on a successful build.
+Do not change advertised URLs based only on a successful build; confirm published
+platform assets, runtime checks, and checksums first.
 
 Set `SITE_URL` to the public deployment origin before building a custom-domain
 deployment. The default is the existing Vercel production URL. It must be an
