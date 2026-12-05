@@ -1,29 +1,45 @@
-# Nodus 0.2.5
+# Nodus 0.2.6
 
-Windows x64 is published as a normal, unsigned release with maintainer approval.
-Windows may show a SmartScreen warning. The installer and its SHA-256 checksum
-are available from the v0.2.5 release. Windows 0.2.2+ can update in-app.
-macOS remains at 0.2.4 and experimental Linux at 0.2.0.
+This is an **unsigned Windows x64 release**. Windows may show an
+unknown-publisher or SmartScreen warning. It is published to the normal update
+channel with maintainer approval; it has no Authenticode signature. Verify the
+published SHA-256 checksum before installing, and keep a backup of important
+workspaces.
 
-- Quick Switcher supports clicks, arrow navigation, and folder paths for notes
-  with the same title.
-- Workspace locks prevent concurrent Nodus writers under the same OS user.
-  Content checks detect external edits even when timestamps are unchanged.
-- Workspace switches preserve edits made while another workspace loads.
-  Background writes retain their workspace lock until completion.
-- Recovery preserves a new draft when its original file was deleted externally.
-- Workspace backups verify file contents and restore into a separate folder.
-  Backups from 0.2.3 and 0.2.4 remain supported. Restore previews compare missing
-  and changed files with the current workspace.
-- Sidebar search runs in the background. Shared snapshots avoid copying the
-  complete index on the UI thread when dispatching a search.
-- The command palette provides bug reporting and bounded local diagnostics.
-  Diagnostic events exclude note contents and workspace paths.
-- Settings, bookmarks, note properties, rename previews, and Resume my thinking
-  from previous releases are preserved.
+The installer is the exact build produced and exercised by the CI run for this
+release. Its filename was changed for publication; its contents and SHA-256 hash
+are unchanged. Hosted checks verified installation, startup, updater handoff,
+restart, binary integrity, preservation of notes, attachments and session state,
+and uninstallation.
 
-Users on 0.2.0 or 0.2.1 still need one manual installation because those clients
-cannot fetch updater fixes. Back up important workspaces before upgrading.
+## Changes
 
-Downloads are available only after their platform release checks have passed.
-Older Linux downloads remain experimental until a replacement package is verified.
+- The sidebar now uses a compact activity rail: Files, Search, Tags, and Graph
+  stay at the top, with Bookmarks and Settings at the bottom.
+- The header uses compact icon controls for navigation, backlinks, document
+  view, updates, and app actions. Source, Live Preview, and Reading modes each
+  have a direct button.
+- File and folder actions appear on hover or right-click instead of a
+  persistent selection toolbar. New note and folder actions remain available
+  for folders.
+- The file filter toggles open and closed, clears when dismissed, and returns
+  keyboard focus to the editor.
+- File-tree rows span the sidebar so hover actions, drag targets, and clicking
+  are easier to hit.
+- The workspace switcher is more compact, and the update indicator only appears
+  when an update is available or in progress.
+
+## Installation and updates
+
+Download `Nodus-Setup-0.2.6.exe` and compare its hash with the adjacent
+`.sha256` file. Windows 0.2.2 and newer can discover this latest release
+through the in-app updater and download its checksum-verified installer. Manual
+installation is also supported.
+
+Users on 0.2.0 and 0.2.1 also require manual installation because their update
+transport cannot fetch fixes.
+
+This release includes Windows only. Existing macOS (0.2.4) and experimental
+Linux (0.2.0) downloads remain available from their earlier releases. All three
+operating systems passed source tests and builds in the linked CI run; that does
+not imply that new macOS or Linux packages are attached here.
