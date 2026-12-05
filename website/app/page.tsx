@@ -25,6 +25,7 @@ import {
   PLATFORM_DOWNLOADS,
   RELEASE_NOTES_URL,
   RELEASE_VERSION,
+  WINDOWS_PREVIEW,
 } from './release'
 
 const promises = [
@@ -489,6 +490,10 @@ export default function Home() {
             </span>
           </div>
           <div className="install-guide" aria-labelledby="install-title">
+            <p className="install-note">
+              <a href={WINDOWS_PREVIEW.notesUrl}>Try the unsigned Windows {WINDOWS_PREVIEW.version} preview</a>.
+              {' '}This prerelease is a manual download and may show an unknown-publisher warning.
+            </p>
             <h3 id="install-title">From download to your first note</h3>
             <ol>
               <li>Save <code>{INSTALLER_FILENAME}</code> to your computer.</li>

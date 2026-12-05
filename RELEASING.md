@@ -6,6 +6,12 @@ ignored by Git; this file keeps the publication instructions in the repository.
 
 ## Configure signing privately
 
+Stable releases use the signed `v<version>` workflows. A maintainer-approved
+unsigned Windows prerelease can instead publish the tested development installer
+from a successful CI run under `preview-v<version>`. Mark it as a GitHub
+prerelease, disclose its unsigned status, retain its checksum, and keep stable
+download links unchanged. This channel does not relax the signed-release gates.
+
 Tagged Windows releases require one signing provider:
 
 - SignPath uses `SIGNPATH_API_TOKEN` and `SIGNPATH_ORGANIZATION_ID`. The default

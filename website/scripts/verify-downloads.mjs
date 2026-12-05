@@ -1,7 +1,7 @@
-import { downloads } from '../app/release.ts'
+import { downloads, WINDOWS_PREVIEW } from '../app/release.ts'
 import { verifyDownload } from './downloads.mjs'
 
-const urls = [...new Set(downloads.flatMap(({ url, alternate }) => alternate ? [url, alternate] : [url]))]
+const urls = [...new Set([...downloads.flatMap(({ url, alternate }) => alternate ? [url, alternate] : [url]), WINDOWS_PREVIEW.installerUrl])]
 let failures = 0
 for (const url of urls) {
   try {

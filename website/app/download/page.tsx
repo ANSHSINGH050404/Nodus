@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import { downloads, RELEASE_NOTES_URL, RELEASE_VERSION } from '../release'
+import { downloads, RELEASE_NOTES_URL, RELEASE_VERSION, WINDOWS_PREVIEW } from '../release'
 import DownloadButton from '../download-button'
 import HelpNav from '../help-nav'
 
@@ -13,6 +13,14 @@ export default function DownloadPage() {
       <p className="download-version">Version {RELEASE_VERSION} · <Link href="/changelog">Changelog</Link> · <a href={RELEASE_NOTES_URL}>Release notes</a></p>
       <DownloadButton installer />
       <p className="package-detail">New here? Read the <Link href="/guide">installation and recovery guide</Link>. Keep a separate backup of important notes. Linux is an older experimental build.</p>
+      <section className="download-row" aria-labelledby="windows-preview-title">
+        <div><h2 id="windows-preview-title">Windows {WINDOWS_PREVIEW.version} preview</h2><p>Unsigned prerelease · Windows 10/11 x64</p></div>
+        <div>
+          <a href={WINDOWS_PREVIEW.installerUrl}>Download unsigned Windows preview</a>
+          <p>Windows may show an unknown-publisher warning. Install this preview manually and keep a backup of your notes. Stable clients do not automatically install prereleases.</p>
+          <p><a href={WINDOWS_PREVIEW.checksumUrl}>Preview SHA-256 checksum</a> · <a href={WINDOWS_PREVIEW.notesUrl}>Preview release notes</a></p>
+        </div>
+      </section>
       <h2 id="platforms">All desktop downloads</h2>
       {downloads.map(({ platform, detail, url, action, instruction, alternate }) => (
         <section key={platform} className="download-row">

@@ -40,6 +40,8 @@ test('help links lead to useful pages and downloads stay external', async ({ pag
   await expect(page.getByRole('link', { name: 'Open a bug report on GitHub' })).toHaveAttribute('href', /github.com.*issues\/new/)
   await page.getByRole('link', { name: 'Downloads', exact: true }).click()
   await expect(page.getByRole('link', { name: 'Download installer for Windows' })).toHaveAttribute('href', /releases\/download\/v.*\.exe$/)
+  await expect(page.getByRole('heading', { name: 'Windows 0.2.5 preview' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Download unsigned Windows preview', exact: true })).toHaveAttribute('href', 'https://github.com/ANSHSINGH050404/Nodus/releases/download/preview-v0.2.5/Nodus-Setup-0.2.5-unsigned.exe')
 })
 
 test('crawler routes, social image, and response protections are served', async ({ request }) => {
