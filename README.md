@@ -27,7 +27,7 @@ signature does not guarantee that SmartScreen immediately trusts a new publisher
 
 ## Code signing policy
 
-The normal Windows 0.2.6 release is unsigned, published with maintainer approval
+The normal Windows 0.2.7 release is unsigned, published with maintainer approval
 from the tested CI installer. Windows may show a SmartScreen warning.
 Automated Windows release workflows require Authenticode signatures; macOS uses Developer ID
 signing plus Apple notarization. New tagged releases fail if required credentials
@@ -49,7 +49,7 @@ encrypted by Nodus. Review diagnostics before sharing them in a public issue.
 
 ## Launch hardening in this checkout
 
-These changes are included in the published Windows and Linux 0.2.6 releases.
+These changes are included in the published Windows and Linux 0.2.6 and later releases.
 See [release preparation](RELEASING.md) for checks and signing setup requirements.
 
 Quick Switcher supports pointer selection, arrow keys, and workspace-relative

@@ -6,15 +6,19 @@ installer is published to the normal update channel with maintainer approval; it
 has no Authenticode signature. Verify the published SHA-256 checksum before
 installing, and keep a backup of important workspaces.
 
-The Windows installer is the exact build produced and exercised by the Windows
-CI build for this release. Its filename was changed for publication; its
-contents and SHA-256 hash are unchanged. Hosted checks verified installation,
-startup, updater handoff, restart, binary integrity, preservation of notes,
-attachments and session state, and uninstallation.
+The Windows installer is the exact build produced and exercised by
+[CI run 47835736301](https://github.com/ANSHSINGH050404/Nodus/actions/runs/47835736301)
+from commit `0194647`. Its filename was changed for publication; its contents and
+SHA-256 hash are unchanged. Hosted checks verified installation, startup,
+updater handoff, restart, binary integrity, preservation of notes, attachments
+and session state, and uninstallation
+([upgrade smoke run 47907877819](https://github.com/ANSHSINGH050404/Nodus/actions/runs/47907877819)).
 
-The Linux x86-64 archive is built on Ubuntu 22.04 and verified for GLIBC 2.35
-compatibility and X11 startup by the Linux release workflow. See
-`Nodus-0.2.7-Linux-x86_64.tar.gz.requirements.txt` for shared library details.
+The Linux x86-64 archive was built on Ubuntu 22.04 and verified for GLIBC 2.35
+compatibility and X11 startup in
+[Linux release run 47841168635](https://github.com/ANSHSINGH050404/Nodus/actions/runs/47841168635).
+See `Nodus-0.2.7-Linux-x86_64.tar.gz.requirements.txt` for shared library
+details.
 
 ## Changes
 

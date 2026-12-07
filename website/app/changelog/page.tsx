@@ -11,6 +11,15 @@ export default function ChangelogPage() {
       <article>
         <h2>Version {RELEASE_VERSION}</h2>
         <section className="download-row">
+          <h3>A new mark for Nodus</h3>
+          <ul>
+            <li>Nodus has a new app icon. The Nodus Continuum mark now appears across Windows and Linux packages, the in-app brand mark, and the website.</li>
+            <li>The website ships matching favicon, Apple touch icon, and app icon assets.</li>
+          </ul>
+          <p>This release includes Windows x64 (unsigned with maintainer approval) and Linux x86-64 (Ubuntu 22.04+, glibc 2.35+). Windows users on 0.2.2 or newer can update from inside Nodus. Users on 0.2.0 or 0.2.1 need a manual installation once.</p>
+        </section>
+        <h2>Version 0.2.6</h2>
+        <section className="download-row">
           <h3>Compact sidebar and focused actions</h3>
           <ul>
             <li>The sidebar now uses a slim activity rail for Files, Search, Tags, and Graph at the top, with Bookmarks and Settings at the bottom.</li>
@@ -104,7 +113,7 @@ export default function ChangelogPage() {
           <h3>Desktop downloads</h3>
           <p>Windows installer, universal macOS DMG and ZIP, and Linux x86-64 archive, with SHA-256 checksums. The Linux package requires glibc 2.44 or newer.</p>
         </section>
-        <p className="download-version">Windows and Linux are version 0.2.6. macOS remains on version 0.2.4.</p>
+        <p className="download-version">Windows and Linux are version 0.2.7. macOS remains on version 0.2.4.</p>
         <p className="download-version"><Link href="/download">Download Nodus</Link> · <a href={RELEASE_NOTES_URL}>Full release notes on GitHub</a></p>
       </article>
     </main>
