@@ -31,7 +31,10 @@ export const metadata: Metadata = {
   description:
     'A local-first notebook for thoughts that refuse to stay in one place. Plain Markdown, WikiLinks, backlinks, a quick switcher, and a living graph.',
   applicationName: 'Nodus',
-  icons: { icon: '/nodus-mark.svg' },
+  icons: {
+    icon: [{ url: '/favicon.png', type: 'image/png', sizes: '64x64' }],
+    apple: [{ url: '/apple-touch-icon.png', sizes: '180x180' }],
+  },
   openGraph: {
     title: 'Nodus — Notes that remember each other',
     description:

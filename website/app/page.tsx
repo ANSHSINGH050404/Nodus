@@ -48,7 +48,7 @@ const promises = [
 function FooterMark() {
   return (
     <a className="footer-brand" href="#top" aria-label="Nodus home">
-      <Image src="/nodus-mark.svg" alt="" width={26} height={26} />
+      <Image src="/nodus-app-icon.png" alt="" width={26} height={26} />
       <span>nodus</span>
     </a>
   )

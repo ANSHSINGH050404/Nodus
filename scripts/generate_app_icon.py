@@ -1,89 +1,113 @@
+"""Generate Nodus brand assets from the master icon artwork.
+
+The raster master lives at resources/nodus-continuum.png; the vector mark is
+defined below. Run this script to refresh the Windows/macOS icons, the in-app
+mark, and the website icons:
+
+    python scripts/generate_app_icon.py
+"""
+
 from io import BytesIO
 from pathlib import Path
+import shutil
 import struct
 
-from PIL import Image, ImageDraw
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
-SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
+SOURCE = ROOT / "resources" / "nodus-continuum.png"
+ICO_SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 ICNS_SIZES = (32, 64, 128, 256, 512, 1024)
-BG = (20, 22, 27, 255)
-AMBER = (234, 167, 82, 255)
+WEBSITE_SIZES = {
+    "nodus-app-icon.png": (1024, False),
+    "favicon.png": (64, False),
+    # iOS applies its own rounded mask, so this one is opaque.
+    "apple-touch-icon.png": (180, True),
+}
+BG = "#171819"
+AMBER = "#F5B64C"
 
+# The N is a single round-capped stroke: up the left side, a wide bend into
+# the diagonal, then a bend back up the right side. Keep it in sync with the
+# master artwork.
+MARK_PATH = (
+    "M15.25 47.19V21.19"
+    "a3.76 3.76 0 0 1 6.81-2.28"
+    "l19.88 26.18"
+    "a3.76 3.76 0 0 0 6.81-2.28"
+    "V16.81"
+)
 
-def render(size: int) -> Image.Image:
-    scale = size / 50
-    offset = (size - 64 * scale) / 2
-    aa = 4
-    canvas = Image.new("RGBA", (size * aa, size * aa), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(canvas)
-
-    def point(x: float, y: float) -> tuple[float, float]:
-        return ((offset + x * scale) * aa, (offset + y * scale) * aa)
-
-    def width(value: float, minimum: float) -> int:
-        return max(round(minimum * aa), round(value * scale * aa))
-
-    inset = size * 0.06 * aa
-    draw.rounded_rectangle(
-        (inset, inset, size * aa - inset, size * aa - inset),
-        radius=round(size * 0.22 * aa),
-        fill=BG,
-    )
-    vertices = [(16, 46), (16, 18), (48, 46), (48, 18)]
-    draw.line([point(x, y) for x, y in vertices], fill=AMBER, width=width(5, 1.55), joint="curve")
-
-    for x, y in ((16, 18), (16, 46), (48, 46), (48, 18)):
-        cx, cy = point(x, y)
-        radius = max(1.35 * aa, 4 * scale * aa)
-        outline = width(2.5, 0.9)
-        draw.ellipse((cx - radius, cy - radius, cx + radius, cy + radius), outline=AMBER, width=outline)
-
-    cx, cy = point(32, 32)
-    radius = max(1.35 * aa, 3.5 * scale * aa)
-    draw.ellipse((cx - radius, cy - radius, cx + radius, cy + radius), fill=AMBER)
-    return canvas.resize((size, size), Image.Resampling.LANCZOS)
-
-
-def write_svg(path: Path) -> None:
-    path.write_text(
-        '''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <rect x="3.84" y="3.84" width="56.32" height="56.32" rx="14.08" fill="#14161B"/>
-  <path d="M16 46V18L48 46V18" stroke="#EAA752" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="16" cy="18" r="4" stroke="#EAA752" stroke-width="2.5"/>
-  <circle cx="16" cy="46" r="4" stroke="#EAA752" stroke-width="2.5"/>
-  <circle cx="48" cy="46" r="4" stroke="#EAA752" stroke-width="2.5"/>
-  <circle cx="48" cy="18" r="4" stroke="#EAA752" stroke-width="2.5"/>
-  <circle cx="32" cy="32" r="3.5" fill="#EAA752"/>
+APP_ICON_SVG = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect x="1" y="1" width="62" height="62" rx="15.5" fill="{BG}"/>
+  <path d="{MARK_PATH}" stroke="{AMBER}" stroke-width="6" stroke-linecap="round"/>
 </svg>
-''',
-        encoding="utf-8",
-    )
+"""
+
+MARK_SVG = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" color="{AMBER}">
+  <path d="{MARK_PATH}" stroke="currentColor" stroke-width="6" stroke-linecap="round"/>
+</svg>
+"""
 
 
-def write_ico(path: Path) -> None:
+def load_source() -> Image.Image:
+    return Image.open(SOURCE).convert("RGBA")
+
+
+def resize(image: Image.Image, size: int) -> Image.Image:
+    """Halve first so small icon frames stay crisp instead of aliasing."""
+    current = image
+    while current.width > size * 2:
+        current = current.resize(
+            (current.width // 2, current.height // 2), Image.Resampling.LANCZOS
+        )
+    return current.resize((size, size), Image.Resampling.LANCZOS)
+
+
+def write_ico(path: Path, source: Image.Image) -> None:
     images = []
-    for size in SIZES:
+    for size in ICO_SIZES:
         stream = BytesIO()
-        render(size).save(stream, format="PNG", optimize=True)
+        resize(source, size).save(stream, format="PNG", optimize=True)
         images.append(stream.getvalue())
 
-    directory_size = 6 + 16 * len(SIZES)
-    directory = bytearray(struct.pack("<HHH", 0, 1, len(SIZES)))
+    directory_size = 6 + 16 * len(ICO_SIZES)
+    directory = bytearray(struct.pack("<HHH", 0, 1, len(ICO_SIZES)))
     offset = directory_size
-    for size, image in zip(SIZES, images):
+    for size, image in zip(ICO_SIZES, images):
         dimension = size if size < 256 else 0
-        directory.extend(struct.pack("<BBBBHHII", dimension, dimension, 0, 0, 1, 32, len(image), offset))
+        directory.extend(
+            struct.pack("<BBBBHHII", dimension, dimension, 0, 0, 1, 32, len(image), offset)
+        )
         offset += len(image)
     path.write_bytes(directory + b"".join(images))
 
 
-def write_icns(path: Path) -> None:
-    images = [render(size) for size in ICNS_SIZES]
+def write_icns(path: Path, source: Image.Image) -> None:
+    images = [resize(source, size) for size in ICNS_SIZES]
     images[-1].save(path, format="ICNS", append_images=images[:-1])
 
 
+def main() -> None:
+    source = load_source()
+    (ROOT / "assets" / "nodus-app-icon.svg").write_text(APP_ICON_SVG, encoding="utf-8")
+    (ROOT / "assets" / "nodus-mark.svg").write_text(MARK_SVG, encoding="utf-8")
+    write_ico(ROOT / "resources" / "nodus.ico", source)
+    write_icns(ROOT / "resources" / "nodus.icns", source)
+
+    website_public = ROOT / "website" / "public"
+    for name, (size, opaque) in WEBSITE_SIZES.items():
+        target = website_public / name
+        if size == source.width:
+            shutil.copyfile(SOURCE, target)
+            continue
+        image = resize(source, size)
+        if opaque:
+            background = Image.new("RGBA", image.size, BG)
+            background.alpha_composite(image)
+            image = background.convert("RGB")
+        image.save(target, format="PNG", optimize=True)
+
+
 if __name__ == "__main__":
-    write_svg(ROOT / "assets" / "nodus-app-icon.svg")
-    write_ico(ROOT / "resources" / "nodus.ico")
-    write_icns(ROOT / "resources" / "nodus.icns")
+    main()
