@@ -3584,7 +3584,7 @@ dependencies = [
 
 [[package]]
 name = "nodus"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "anyhow",
  "dirs 7.0.0",
