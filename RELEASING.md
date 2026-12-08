@@ -4,6 +4,14 @@ Use a new version. Published assets are immutable. Release workflows refuse to
 replace files on a published GitHub release. The `docs/` directory is local and
 ignored by Git; this file keeps the publication instructions in the repository.
 
+## Approved unsigned 0.2.8 release
+
+The maintainer explicitly approved publishing Windows 0.2.8 unsigned to the normal
+update channel. The v0.2.8 release contains the exact installer from successful
+CI run 48078931533 at commit cf44701, renamed Nodus-Setup-0.2.8.exe, its SHA-256
+checksum, and the Linux x86-64 package from Linux release run 48144027863. Its
+release notes disclose the missing Windows signature.
+
 ## Approved unsigned 0.2.7 release
 
 The maintainer explicitly approved publishing Windows 0.2.7 unsigned to the normal

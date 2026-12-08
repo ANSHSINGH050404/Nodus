@@ -11,6 +11,19 @@ export default function ChangelogPage() {
       <article>
         <h2>Version {RELEASE_VERSION}</h2>
         <section className="download-row">
+          <h3>Find, themes, and a calmer Settings page</h3>
+          <ul>
+            <li>Find and replace in the active note with highlighted matches, wrapping next/previous navigation, and Replace All as a single undo step.</li>
+            <li>Search the command palette, with the same keyboard and pointer interaction as Quick Switcher.</li>
+            <li>Choose System, Nodus, or Light themes. System follows the operating system appearance, and typography settings control font size, line height, and editor width across Source, Live Preview, and Reading.</li>
+            <li>Nodus restores the cursor and scroll position for each open note when you reopen the workspace.</li>
+            <li>Settings uses a wider two-column layout with a fixed header and footer, so its sections and update controls fit at the default window size.</li>
+            <li>Split panes use the active and next open note, and the focused pane receives newly opened notes.</li>
+          </ul>
+          <p>This release includes Windows x64 (unsigned with maintainer approval) and Linux x86-64 (Ubuntu 22.04+, glibc 2.35+). Windows users on 0.2.2 or newer can update from inside Nodus. Users on 0.2.0 or 0.2.1 need a manual installation once.</p>
+        </section>
+        <h2>Version 0.2.7</h2>
+        <section className="download-row">
           <h3>A new mark for Nodus</h3>
           <ul>
             <li>Nodus has a new app icon. The Nodus Continuum mark now appears across Windows and Linux packages, the in-app brand mark, and the website.</li>
@@ -113,7 +126,7 @@ export default function ChangelogPage() {
           <h3>Desktop downloads</h3>
           <p>Windows installer, universal macOS DMG and ZIP, and Linux x86-64 archive, with SHA-256 checksums. The Linux package requires glibc 2.44 or newer.</p>
         </section>
-        <p className="download-version">Windows and Linux are version 0.2.7. macOS remains on version 0.2.4.</p>
+        <p className="download-version">Windows and Linux are version 0.2.8. macOS remains on version 0.2.4.</p>
         <p className="download-version"><Link href="/download">Download Nodus</Link> · <a href={RELEASE_NOTES_URL}>Full release notes on GitHub</a></p>
       </article>
     </main>
