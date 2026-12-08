@@ -1,7 +1,7 @@
 [package]
 name = "nodus"
 default-run = "nodus"
-version = "0.2.7"
+version = "0.2.8"
 edition = "2024"
 rust-version = "1.85"
 description = "A native, local-first knowledge management application built with Rust and GPUI."
