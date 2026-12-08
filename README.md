@@ -333,6 +333,14 @@ describe the supported Markdown behavior and current limits.
 3. **Native speed.** Background workspace loading and search use an in-memory index.
 4. **Quiet interface.** Near-black surfaces, warm type, one accent, no clutter.
 
+## Contributing
+
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for build
+commands, architecture invariants, and the pull request checklist. Use
+[GitHub Discussions](https://github.com/ANSHSINGH050404/Nodus/discussions) for
+questions and ideas. By participating, you agree to the
+[Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## License
 
 MIT. Math renderer and font notices are in `resources/licenses/`. New packages
