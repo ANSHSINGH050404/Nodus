@@ -587,7 +587,7 @@ impl NodusRoot {
                             this.active_tab = this.open_tabs.first().map(TabItem::key);
                         }
                         this.refresh_workspace_sync(cx);
-                        this.save_session_state();
+                        this.save_session_state(cx);
                         this.push_toast(
                             if retained_dirty { ToastKind::Info } else { ToastKind::Success },
                             if retained_dirty { "Moved to Trash. Edits made during removal remain open and in draft recovery." } else { "Moved to Nodus Recovery and Trash" },

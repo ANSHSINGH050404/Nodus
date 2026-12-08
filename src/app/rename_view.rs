@@ -272,7 +272,7 @@ impl NodusRoot {
                             }
                             this.dismiss_modal(window, cx);
                             this.refresh_workspace_sync(cx);
-                            this.save_session_state();
+                            this.save_session_state(cx);
                             this.open_note(plan.new.clone(), true, window, cx);
                             this.push_toast(
                                 ToastKind::Success,

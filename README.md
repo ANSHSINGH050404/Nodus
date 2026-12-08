@@ -161,6 +161,8 @@ limited to the top 50 matches.
 
 - `Ctrl/Cmd+P`: quick switcher (search or create a note)
 - `Ctrl/Cmd+Shift+P`: command palette
+- `Ctrl/Cmd+F`: find in the active note
+- `Ctrl/Cmd+H`: find and replace in the active note
 - `Ctrl/Cmd+Shift+F`: workspace search
 - `Ctrl/Cmd+D`: open today's daily note
 - `Ctrl/Cmd+G`: open or close the graph view
@@ -220,11 +222,18 @@ Preview keeps their source editable.
 
 Nodus ships with several themes you can cycle through with `Ctrl/Cmd+T`:
 
-- **Dark** — neutral graphite with violet accent (default)
+- **System** — follows the operating system's light or dark appearance (default)
+- **Nodus** — charcoal surfaces with the amber brand accent
+- **Light** — warm paper surfaces with a darker amber accent
+- **Dark** — neutral graphite with violet accent
 - **Nord** — arctic blue-grey
 - **Dracula** — dark purple/pink
 - **Catppuccin Mocha** — warm brown/mauve
 - **One Dark** — Atom-style dark
+
+Settings also controls editor font size, line height, and the centered editor
+column width. Source, Live Preview, and Reading mode use the same typography
+preferences, and per-note cursor and scroll positions are restored on launch.
 
 The theme toggle button (palette icon) sits in the header next to the graph view button.
 
@@ -236,7 +245,9 @@ open it. Arrow keys move the selection and Escape clears it.
 
 ## Split panes
 
-Open a note in two panes side-by-side (vertical split) or stacked (horizontal split):
+Open a note in two panes side-by-side (vertical split) or stacked (horizontal split).
+Splitting uses the active note and the next open note tab. Opening another note
+replaces the pane you last focused, and clicking a pane focuses it:
 
 - `Ctrl/Cmd+\` — split vertically
 - `Ctrl/Cmd+-` — split horizontally
@@ -341,7 +352,7 @@ Users upgrading from 0.2.0 or 0.2.1 must download and install 0.2.2 once because
 
 ## Settings and workspace tools (0.2.3)
 
-Open **Settings** from the header or Ctrl/Cmd+, to change the persisted theme and Source/Live Preview font size, reach daily-note settings, view shortcuts, inspect recovery, and check for updates.
+Open **Settings** from the header or Ctrl/Cmd+, to change the persisted theme, editor font size, line height, and centered editor width, reach daily-note settings, view shortcuts, inspect recovery, and check for updates.
 
 Open **Bookmarks** from the header or Ctrl/Cmd+Shift+M to save the active note, selected folder, or current workspace search. Bookmarks are stored per workspace.
 

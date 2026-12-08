@@ -159,7 +159,7 @@ fn render_quick_switcher_row(
 }
 
 /// Simple fuzzy match: filter characters must appear in order in the target.
-fn fuzzy_match(filter: &str, target: &str) -> bool {
+pub(crate) fn fuzzy_match(filter: &str, target: &str) -> bool {
     if filter.is_empty() {
         return true;
     }
@@ -186,7 +186,7 @@ fn matching_notes(notes: &[NoteId], filter: &str) -> Vec<NoteId> {
         .collect()
 }
 
-fn next_selection(current: usize, count: usize, down: bool) -> usize {
+pub(crate) fn next_selection(current: usize, count: usize, down: bool) -> usize {
     if down {
         current.saturating_add(1).min(count.saturating_sub(1))
     } else {

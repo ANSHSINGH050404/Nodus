@@ -20,6 +20,8 @@ struct Edit {
     before: usize,
     after: usize,
     kind: EditKind,
+    /// Consecutive edits with the same group id undo and redo together.
+    group: Option<u64>,
 }
 
 /// The editable state of one note.
@@ -32,6 +34,8 @@ pub struct NoteBuffer {
     redo: Vec<Edit>,
     revision: u64,
     saved_revision: u64,
+    next_group: u64,
+    active_group: Option<u64>,
 }
 
 impl NoteBuffer {
@@ -46,6 +50,8 @@ impl NoteBuffer {
             redo: Vec::new(),
             revision: 1,
             saved_revision: 1,
+            next_group: 0,
+            active_group: None,
         }
     }
 
@@ -295,12 +301,23 @@ impl NoteBuffer {
         let Some(edit) = self.undo.pop() else {
             return false;
         };
-        let inserted_range = edit.range.start..edit.range.start + edit.inserted.len();
-        self.text.replace_range(inserted_range, &edit.removed);
-        self.selection = edit.before..edit.before;
+        let group = edit.group;
+        let mut edits = vec![edit];
+        if group.is_some() {
+            while self.undo.last().is_some_and(|next| next.group == group) {
+                edits.push(self.undo.pop().expect("checked above"));
+            }
+        }
+        for edit in &edits {
+            let inserted_range = edit.range.start..edit.range.start + edit.inserted.len();
+            self.text.replace_range(inserted_range, &edit.removed);
+        }
+        if let Some(first) = edits.last() {
+            self.selection = first.before..first.before;
+        }
         self.reversed = false;
         self.revision += 1;
-        self.redo.push(edit);
+        self.redo.extend(edits);
         true
     }
 
@@ -308,12 +325,23 @@ impl NoteBuffer {
         let Some(edit) = self.redo.pop() else {
             return false;
         };
-        let removed_range = edit.range.start..edit.range.start + edit.removed.len();
-        self.text.replace_range(removed_range, &edit.inserted);
-        self.selection = edit.after..edit.after;
+        let group = edit.group;
+        let mut edits = vec![edit];
+        if group.is_some() {
+            while self.redo.last().is_some_and(|next| next.group == group) {
+                edits.push(self.redo.pop().expect("checked above"));
+            }
+        }
+        for edit in &edits {
+            let removed_range = edit.range.start..edit.range.start + edit.removed.len();
+            self.text.replace_range(removed_range, &edit.inserted);
+        }
+        if let Some(first) = edits.last() {
+            self.selection = first.after..first.after;
+        }
         self.reversed = false;
         self.revision += 1;
-        self.undo.push(edit);
+        self.undo.extend(edits);
         true
     }
 
@@ -335,6 +363,7 @@ impl NoteBuffer {
         self.text = text;
         self.undo.clear();
         self.redo.clear();
+        self.active_group = None;
         self.selection =
             self.selection.start.min(self.text.len())..self.selection.start.min(self.text.len());
         self.reversed = false;
@@ -508,6 +537,38 @@ impl NoteBuffer {
         self.select(start, new_end);
     }
 
+    /// Replace every given non-overlapping, ascending range with `replacement`
+    /// as one undo step. Used by Find and Replace's Replace All action.
+    /// Returns how many ranges actually changed.
+    pub fn replace_ranges(
+        &mut self,
+        ranges: &[Range<usize>],
+        replacement: &str,
+        kind: EditKind,
+    ) -> usize {
+        if ranges.is_empty() {
+            return 0;
+        }
+        let before = self.undo.len();
+        self.begin_undo_group();
+        for range in ranges.iter().rev() {
+            self.replace_range(range.clone(), replacement, kind);
+        }
+        self.end_undo_group();
+        self.undo.len() - before
+    }
+
+    /// Start grouping subsequent edits into a single undo step.
+    pub fn begin_undo_group(&mut self) {
+        self.next_group = self.next_group.wrapping_add(1);
+        self.active_group = Some(self.next_group);
+    }
+
+    /// Stop grouping edits. Unbalanced calls are ignored.
+    pub fn end_undo_group(&mut self) {
+        self.active_group = None;
+    }
+
     pub fn replace_range(&mut self, range: Range<usize>, text: &str, kind: EditKind) {
         let start = self.clamp_boundary(range.start.min(range.end));
         let end = self.clamp_boundary(range.start.max(range.end));
@@ -530,13 +591,16 @@ impl NoteBuffer {
             before,
             after,
             kind,
+            group: self.active_group,
         };
         self.push_edit(edit);
     }
 
     fn push_edit(&mut self, edit: Edit) {
         if let Some(last) = self.undo.last_mut() {
-            if last.kind == EditKind::Insert
+            if last.group.is_none()
+                && edit.group.is_none()
+                && last.kind == EditKind::Insert
                 && edit.kind == EditKind::Insert
                 && last.range.start + last.inserted.len() == edit.range.start
                 && last.removed.is_empty()
@@ -549,7 +613,9 @@ impl NoteBuffer {
                 last.after = edit.after;
                 return;
             }
-            if last.kind == EditKind::Delete
+            if last.group.is_none()
+                && edit.group.is_none()
+                && last.kind == EditKind::Delete
                 && edit.kind == EditKind::Delete
                 && last.removed.len() < 64
             {
@@ -698,6 +764,27 @@ mod tests {
         assert_eq!(buffer.cursor(), 11);
         buffer.undo();
         assert_eq!(buffer.text(), "hello world");
+    }
+
+    #[test]
+    fn grouped_replacements_undo_and_redo_as_one_step() {
+        let mut source = NoteBuffer::new("one two one two one");
+        let ranges = vec![0..3, 8..11, 16..19];
+        assert_eq!(
+            source.replace_ranges(&ranges, "three", EditKind::Replace),
+            3
+        );
+        assert_eq!(source.text(), "three two three two three");
+        assert_eq!(source.cursor(), 5);
+
+        assert!(source.undo());
+        assert_eq!(source.text(), "one two one two one");
+        assert!(!source.can_undo());
+        assert_eq!(source.cursor(), 19);
+
+        assert!(source.redo());
+        assert_eq!(source.text(), "three two three two three");
+        assert!(!source.can_redo());
     }
 
     #[test]

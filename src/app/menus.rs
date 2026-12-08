@@ -74,7 +74,7 @@ impl NodusRoot {
         note.reading = view == EditorMode::Reading;
         self.apply_live_preview(view == EditorMode::LivePreview, cx);
         self.focus_active_editor(window, cx);
-        self.save_session_state();
+        self.save_session_state(cx);
         cx.notify();
     }
     pub(super) fn open_popup_menu(

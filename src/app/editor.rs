@@ -29,10 +29,14 @@ pub enum EditorEvent {
 impl EventEmitter<EditorEvent> for NoteEditor {}
 
 const DEFAULT_FONT_SIZE: f32 = 15.0;
+const DEFAULT_LINE_HEIGHT: f32 = 1.6;
+const DEFAULT_EDITOR_WIDTH: f32 = 860.0;
 const GUTTER_WIDTH: f32 = 30.0;
 
 pub struct NoteEditor {
     font_size: f32,
+    line_height_factor: f32,
+    editor_max_width: f32,
     live_preview: bool,
     reading_document: OnceCell<Rc<crate::markdown::reading::ReadingDocument>>,
     focus_handle: FocusHandle,
@@ -45,9 +49,13 @@ pub struct NoteEditor {
     content_height: f32,
     shapes_dirty: bool,
     scroll_y: f32,
+    viewport_height: f32,
     viewport_origin: Point<Pixels>,
     drag_selecting: bool,
     drag_start: Option<usize>,
+    find_query: String,
+    find_matches: Vec<Range<usize>>,
+    find_active: Option<usize>,
 }
 
 impl Focusable for NoteEditor {
@@ -63,6 +71,8 @@ impl NoteEditor {
         let content_height = buffer.line_count() as f32 * DEFAULT_FONT_SIZE * 1.6;
         Self {
             font_size: DEFAULT_FONT_SIZE,
+            line_height_factor: DEFAULT_LINE_HEIGHT,
+            editor_max_width: DEFAULT_EDITOR_WIDTH,
             live_preview: false,
             reading_document: OnceCell::new(),
             focus_handle: cx.focus_handle(),
@@ -74,9 +84,13 @@ impl NoteEditor {
             content_height,
             shapes_dirty: true,
             scroll_y: 0.0,
+            viewport_height: 0.0,
             viewport_origin: point(px(0.0), px(0.0)),
             drag_selecting: false,
             drag_start: None,
+            find_query: String::new(),
+            find_matches: Vec::new(),
+            find_active: None,
         }
     }
 
@@ -96,8 +110,189 @@ impl NoteEditor {
         }
     }
 
+    pub fn set_line_height(&mut self, factor: f32, cx: &mut Context<Self>) {
+        let factor = if factor.is_finite() {
+            factor.clamp(1.2, 2.2)
+        } else {
+            DEFAULT_LINE_HEIGHT
+        };
+        if (self.line_height_factor - factor).abs() > f32::EPSILON {
+            let first_visible_line = self.scroll_y / self.line_height();
+            self.line_height_factor = factor;
+            self.scroll_y = first_visible_line * self.line_height();
+            self.content_height = self.buffer.line_count() as f32 * self.line_height();
+            self.shapes_dirty = true;
+            cx.notify();
+        }
+    }
+
+    pub fn set_editor_width(&mut self, max_width: f32, cx: &mut Context<Self>) {
+        let max_width = if max_width.is_finite() {
+            max_width.clamp(480.0, 1600.0)
+        } else {
+            DEFAULT_EDITOR_WIDTH
+        };
+        if (self.editor_max_width - max_width).abs() > f32::EPSILON {
+            self.editor_max_width = max_width;
+            cx.notify();
+        }
+    }
+
+    /// Restore a per-note cursor and scroll offset from a saved session.
+    pub fn restore_position(&mut self, cursor: usize, scroll_y: f32, cx: &mut Context<Self>) {
+        let cursor = cursor.min(self.buffer.text().len());
+        self.buffer.set_cursor(cursor);
+        self.scroll_y = if scroll_y.is_finite() {
+            scroll_y.max(0.0)
+        } else {
+            0.0
+        };
+        self.clamp_scroll();
+        cx.notify();
+    }
+
+    /// Replace the editor's find query and recompute highlighted matches.
+    pub fn set_find_query(&mut self, query: &str, cx: &mut Context<Self>) {
+        if self.find_query == query {
+            return;
+        }
+        self.find_query.clear();
+        self.find_query.push_str(query);
+        self.find_active = None;
+        self.refresh_find_matches();
+        cx.notify();
+    }
+
+    pub fn clear_find(&mut self, cx: &mut Context<Self>) {
+        if self.find_query.is_empty() && self.find_matches.is_empty() {
+            return;
+        }
+        self.find_query.clear();
+        self.find_matches.clear();
+        self.find_active = None;
+        cx.notify();
+    }
+
+    pub fn find_match_count(&self) -> usize {
+        self.find_matches.len()
+    }
+
+    pub fn find_active_match(&self) -> Option<usize> {
+        self.find_active
+    }
+
+    /// Current vertical scroll offset, used to persist a session position.
+    pub fn scroll_position(&self) -> f32 {
+        self.scroll_y
+    }
+
+    /// Select the next/previous match, wrapping at the end of the note.
+    pub fn find_next(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        if self.find_query.is_empty() {
+            self.clear_find(cx);
+            return false;
+        }
+        self.refresh_find_matches();
+        if self.find_matches.is_empty() {
+            cx.notify();
+            return false;
+        }
+        let selection = self.buffer.selection();
+        let active = self
+            .find_active
+            .filter(|index| self.find_matches.get(*index) == Some(&selection));
+        let cursor = match active.and_then(|index| self.find_matches.get(index)) {
+            Some(range) if forward => range.end,
+            Some(range) => range.start,
+            None => self.buffer.cursor(),
+        };
+        let Some(index) = crate::search::find::next_index(&self.find_matches, cursor, forward)
+        else {
+            return false;
+        };
+        self.activate_find_match(index);
+        cx.notify();
+        true
+    }
+
+    /// Replace the selected match, then select the following match.
+    pub fn replace_current(&mut self, replacement: &str, cx: &mut Context<Self>) -> bool {
+        if self.find_query.is_empty() {
+            return false;
+        }
+        self.refresh_find_matches();
+        let selection = self.buffer.selection();
+        if !self.find_matches.contains(&selection) {
+            self.find_next(true, cx);
+            return false;
+        }
+        let next_cursor = selection.start + replacement.len();
+        self.buffer
+            .replace_range(selection, replacement, EditKind::Replace);
+        self.note_edited(cx);
+        self.refresh_find_matches();
+        self.find_active = None;
+        if let Some(next) = crate::search::find::next_index(&self.find_matches, next_cursor, true) {
+            self.activate_find_match(next);
+        }
+        cx.notify();
+        true
+    }
+
+    /// Replace every match in one undoable edit and return how many changed.
+    pub fn replace_all(&mut self, replacement: &str, cx: &mut Context<Self>) -> usize {
+        if self.find_query.is_empty() {
+            return 0;
+        }
+        self.refresh_find_matches();
+        if self.find_matches.is_empty() {
+            return 0;
+        }
+        let first = self.find_matches[0].start;
+        let replaced =
+            self.buffer
+                .replace_ranges(&self.find_matches, replacement, EditKind::Replace);
+        self.buffer.set_cursor(first);
+        self.note_edited(cx);
+        self.refresh_find_matches();
+        self.find_active = None;
+        cx.notify();
+        replaced
+    }
+
+    fn refresh_find_matches(&mut self) {
+        self.find_matches = crate::search::find::find_all(self.buffer.text(), &self.find_query);
+        if self
+            .find_active
+            .is_some_and(|index| index >= self.find_matches.len())
+        {
+            self.find_active = None;
+        }
+    }
+
+    fn activate_find_match(&mut self, index: usize) {
+        let Some(range) = self.find_matches.get(index).cloned() else {
+            return;
+        };
+        self.find_active = Some(index);
+        self.buffer.select(range.start, range.end);
+        self.reveal_offset(range.start);
+    }
+
+    fn reveal_offset(&mut self, offset: usize) {
+        let line = self.line_index_for_offset(offset);
+        let top = line as f32 * self.line_height();
+        let bottom = top + self.line_height();
+        let viewport = self.viewport_height.max(self.line_height() * 3.0);
+        if top < self.scroll_y || bottom > self.scroll_y + viewport {
+            self.scroll_y = (top - viewport / 2.0).max(0.0);
+            self.clamp_scroll();
+        }
+        self.shapes_dirty = true;
+    }
+
     fn line_height(&self) -> f32 {
-        self.font_size * 1.6
+        self.font_size * self.line_height_factor
     }
 
     fn text_x(&self) -> f32 {
@@ -416,6 +611,9 @@ impl NoteEditor {
         self.line_offsets = line_offsets;
         self.content_height = self.buffer.line_count() as f32 * self.line_height();
         self.shapes_dirty = true;
+        if !self.find_query.is_empty() {
+            self.refresh_find_matches();
+        }
         cx.notify();
         cx.emit(EditorEvent::Edited);
     }
@@ -864,6 +1062,7 @@ impl Element for EditorTextElement {
     ) -> Self::PrepaintState {
         self.editor.update(cx, |editor, _cx| {
             editor.viewport_origin = bounds.origin;
+            editor.viewport_height = bounds.size.height.to_f64() as f32;
             editor.ensure_shaped(window);
             let scroll_y = editor.scroll_y;
             let viewport = bounds;
@@ -948,7 +1147,17 @@ impl Element for EditorTextElement {
             ElementInputHandler::new(bounds, self.editor.clone()),
             cx,
         );
-        let (focused, _cursor, cursor_line, cursor_in_line, selection, line_offsets, buffer_len) = {
+        let (
+            focused,
+            _cursor,
+            cursor_line,
+            cursor_in_line,
+            selection,
+            line_offsets,
+            buffer_len,
+            find_matches,
+            find_active,
+        ) = {
             let editor = self.editor.read(cx);
             let cursor = editor.cursor();
             let cursor_line = editor.line_index_for_offset(cursor);
@@ -962,6 +1171,8 @@ impl Element for EditorTextElement {
                 editor.selection(),
                 editor.line_offsets.clone(),
                 editor.buffer.text().len(),
+                editor.find_matches.clone(),
+                editor.find_active,
             )
         };
 
@@ -995,14 +1206,50 @@ impl Element for EditorTextElement {
                 slot.bounds.origin.y,
             );
             let hl = &slot.projection.highlighted;
+            let ls = *line_offsets.get(slot.index).unwrap_or(&0);
+            let le = line_offsets
+                .get(slot.index + 1)
+                .copied()
+                .unwrap_or(buffer_len);
+
+            // Find/replace match highlights (before selection so the active
+            // match remains visible through the selection color). Matches are
+            // sorted, so binary-search the first one that can overlap this line
+            // instead of scanning every match for every rendered line.
+            let first_match = find_matches.partition_point(|range| range.end <= ls);
+            for (offset, range) in find_matches[first_match..].iter().enumerate() {
+                if range.start >= le {
+                    break;
+                }
+                let index = first_match + offset;
+                let start = range.start.max(ls) - ls;
+                let end = range.end.min(le) - ls;
+                let x1 = slot.line.x_for_index(
+                    slot.projection
+                        .source_to_display(start)
+                        .min(slot.line.len()),
+                );
+                let x2 = slot
+                    .line
+                    .x_for_index(slot.projection.source_to_display(end).min(slot.line.len()));
+                if x2 <= x1 {
+                    continue;
+                }
+                window.paint_quad(fill(
+                    Bounds::from_corners(
+                        point(origin.x + x1, slot.bounds.origin.y),
+                        point(origin.x + x2, slot.bounds.origin.y + px(line_height)),
+                    ),
+                    if find_active == Some(index) {
+                        theme::active().match_active_bg
+                    } else {
+                        theme::active().match_bg
+                    },
+                ));
+            }
 
             // Selection background.
             if selection.start < selection.end {
-                let ls = *line_offsets.get(slot.index).unwrap_or(&0);
-                let le = line_offsets
-                    .get(slot.index + 1)
-                    .copied()
-                    .unwrap_or(buffer_len);
                 let s = selection.start.max(ls);
                 let e = selection.end.min(le);
                 if s < e {
@@ -1139,9 +1386,18 @@ impl Render for NoteEditor {
                 this.scroll_y = (this.scroll_y + delta).clamp(0.0, this.content_height);
                 cx.notify();
             }))
-            .child(EditorTextElement {
-                editor: cx.entity(),
-            })
+            .child(
+                div().w_full().h_full().flex().justify_center().child(
+                    div()
+                        .w_full()
+                        .h_full()
+                        .max_w(px(self.editor_max_width))
+                        .overflow_hidden()
+                        .child(EditorTextElement {
+                            editor: cx.entity(),
+                        }),
+                ),
+            )
             .into_any_element()
     }
 }

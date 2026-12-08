@@ -101,7 +101,7 @@ impl NodusRoot {
             }
         }
         self.focus_active_editor(window, cx);
-        self.save_session_state();
+        self.save_session_state(cx);
         cx.notify();
     }
 
@@ -136,7 +136,7 @@ impl NodusRoot {
                 if let Some(focus) = &resume.focus {
                     if existing.contains(focus) { this.open_note(focus.clone(), true, window, cx); }
                 }
-                this.save_session_state();
+                this.save_session_state(cx);
                 this.focus_active_editor(window, cx);
                 cx.notify();
             })))

@@ -481,6 +481,9 @@ pub enum ModalKind {
     WorkspaceSwitcher,
     QuickSwitcher,
     SearchPanel,
+    FindReplace {
+        replace: bool,
+    },
     WikiLinkPicker {
         target: String,
         candidates: Vec<NoteId>,

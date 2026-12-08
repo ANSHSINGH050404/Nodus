@@ -4,9 +4,11 @@ pub mod actions;
 pub mod assets;
 mod backup_view;
 mod bookmarks_view;
+mod command_palette;
 pub mod components;
 mod daily_view;
 pub mod editor;
+mod find_view;
 mod graph_view;
 mod hover_preview;
 mod link_discovery;
@@ -34,8 +36,8 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnyElement, App, Context, Entity, FileDropEvent, FocusHandle, Focusable, MouseButton,
     MouseMoveEvent, MouseUpEvent, PathBuilder, PathPromptOptions, Render, SharedString,
-    Subscription, Window, WindowBounds, WindowOptions, bounds, canvas, div, img, point, prelude::*,
-    px, size,
+    Subscription, Window, WindowAppearance, WindowBounds, WindowOptions, bounds, canvas, div, img,
+    point, prelude::*, px, size,
 };
 
 use crate::app::actions::*;
@@ -91,6 +93,11 @@ pub struct NodusRoot {
     pub persisted: Mutex<PersistedState>,
     pub preferences: crate::preferences::Preferences,
     pub settings_font_field: Entity<TextField>,
+    pub settings_font_subscription: Option<Subscription>,
+    pub find_field: Entity<TextField>,
+    pub replace_field: Entity<TextField>,
+    _find_field_subscription: Option<Subscription>,
+    _replace_field_subscription: Option<Subscription>,
     pub backup_busy: bool,
     pub property_generation: u64,
     pub rename_busy: bool,
@@ -171,6 +178,8 @@ pub struct NodusRoot {
     pub graph_hovered: Option<NoteId>,
     pub graph_depth: usize,
     pub theme: Theme,
+    pub system_is_light: bool,
+    appearance_subscription: Option<Subscription>,
     pub split_active: bool,
     pub split_vertical: bool,
     pub split_primary: Option<TabKey>,
@@ -181,6 +190,9 @@ pub struct NodusRoot {
     pub quick_switcher_filter: String,
     pub quick_switcher_selected: usize,
     pub quick_switcher_scroll: gpui::ScrollHandle,
+    pub command_filter: String,
+    pub command_selected: usize,
+    pub command_scroll: gpui::ScrollHandle,
     pub search_query: String,
     pub search_results: Vec<SearchHit>,
     pub search_request_id: u64,
@@ -253,17 +265,51 @@ impl NodusRoot {
         let daily_template_field = cx.new(|cx| TextField::new("Daily template", cx));
         let preferences = persisted.preferences.clone().normalized();
         let settings_font_field = cx.new(|cx| TextField::new("Editor font size", cx));
+        let settings_font_subscription = cx.subscribe_in(
+            &settings_font_field,
+            window,
+            |this, _, event: &TextFieldEvent, window, cx| match event {
+                TextFieldEvent::Submit(_) => this.save_settings_font(cx),
+                TextFieldEvent::Cancel => this.dismiss_modal(window, cx),
+                TextFieldEvent::Changed(_) => {}
+            },
+        );
         let property_key_field = cx.new(|cx| TextField::new("Property name", cx));
         let property_value_field = cx.new(|cx| TextField::new("Property value", cx));
-        let initial_theme = theme::ALL_THEMES
-            .iter()
-            .find(|(name, _)| *name == preferences.theme_name)
-            .map(|(_, theme)| *theme)
-            .unwrap_or_else(Theme::dark);
+        let find_field = cx.new(|cx| TextField::new("Find in note", cx));
+        let find_field_subscription = cx.subscribe_in(
+            &find_field,
+            window,
+            |this, _, event: &TextFieldEvent, window, cx| match event {
+                TextFieldEvent::Changed(value) => this.find_field_changed(value.clone(), cx),
+                TextFieldEvent::Submit(_) => this.find_next_action(true, cx),
+                TextFieldEvent::Cancel => this.dismiss_modal(window, cx),
+            },
+        );
+        let replace_field = cx.new(|cx| TextField::new("Replace with", cx));
+        let replace_field_subscription = cx.subscribe_in(
+            &replace_field,
+            window,
+            |this, _, event: &TextFieldEvent, window, cx| match event {
+                TextFieldEvent::Changed(_) => {}
+                TextFieldEvent::Submit(_) => this.replace_current_action(cx),
+                TextFieldEvent::Cancel => this.dismiss_modal(window, cx),
+            },
+        );
+        let system_is_light = matches!(
+            window.appearance(),
+            WindowAppearance::Light | WindowAppearance::VibrantLight
+        );
+        let initial_theme = theme::resolve(&preferences.theme_name, system_is_light);
         theme::set_active(initial_theme);
         let mut root = Self {
             preferences,
             settings_font_field,
+            settings_font_subscription: Some(settings_font_subscription),
+            find_field,
+            replace_field,
+            _find_field_subscription: Some(find_field_subscription),
+            _replace_field_subscription: Some(replace_field_subscription),
             backup_busy: false,
             property_generation: 0,
             rename_busy: false,
@@ -345,6 +391,8 @@ impl NodusRoot {
             graph_hovered: None,
             graph_depth: 2,
             theme: initial_theme,
+            system_is_light,
+            appearance_subscription: None,
             split_active: false,
             split_vertical: true,
             split_primary: None,
@@ -355,6 +403,9 @@ impl NodusRoot {
             quick_switcher_filter: String::new(),
             quick_switcher_selected: 0,
             quick_switcher_scroll: gpui::ScrollHandle::new(),
+            command_filter: String::new(),
+            command_selected: 0,
+            command_scroll: gpui::ScrollHandle::new(),
             search_query: String::new(),
             search_results: Vec::new(),
             search_request_id: 0,
@@ -387,6 +438,32 @@ impl NodusRoot {
             checking_update: false,
             update_download: UpdateDownload::Idle,
         };
+
+        root.appearance_subscription =
+            Some(cx.observe_window_appearance(window, |this, window, cx| {
+                let system_is_light = matches!(
+                    window.appearance(),
+                    WindowAppearance::Light | WindowAppearance::VibrantLight
+                );
+                if this.system_is_light == system_is_light {
+                    return;
+                }
+                this.system_is_light = system_is_light;
+                if this.preferences.theme_name == theme::SYSTEM_THEME {
+                    this.theme = theme::resolve(&this.preferences.theme_name, system_is_light);
+                    theme::set_active(this.theme);
+                    cx.notify();
+                }
+            }));
+
+        let close_handle = cx.entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            close_handle.update(cx, |this, cx| {
+                this.capture_editor_positions(cx);
+                this.save_session_state(cx);
+            });
+            true
+        });
 
         window.set_window_title("Nodus");
         if let Some(path) = initial_workspace {
@@ -518,7 +595,7 @@ impl NodusRoot {
                 return false;
             }
         }
-        self.save_session_state();
+        self.save_session_state(cx);
         let result = self.persisted.lock().unwrap().save();
         if let Err(error) = result {
             self.push_toast(
@@ -668,7 +745,7 @@ impl NodusRoot {
                 return;
             }
         }
-        self.save_session_state();
+        self.save_session_state(cx);
         self.load_request = self.load_request.wrapping_add(1);
         let request = self.load_request;
         self.scanning = true;
@@ -726,7 +803,7 @@ impl NodusRoot {
                         if !this.save_all_for_backup(cx) {
                             return;
                         }
-                        this.save_session_state();
+                        this.save_session_state(cx);
                         this.apply_loaded_workspace(runtime, cx);
                         let _ = window_handle.update(cx, |_, window, cx| {
                             if let Some(rt) = &this.runtime {
@@ -867,7 +944,7 @@ impl NodusRoot {
                                 if !this.save_all_for_backup(cx) {
                                     return;
                                 }
-                                this.save_session_state();
+                                this.save_session_state(cx);
                                 this.apply_loaded_workspace(runtime, cx);
                                 let _ = window_handle.update(cx, |_, window, cx| {
                                     window.set_window_title("Welcome — Nodus");
@@ -933,7 +1010,7 @@ impl NodusRoot {
                                 if !this.save_all_for_backup(cx) {
                                     return;
                                 }
-                                this.save_session_state();
+                                this.save_session_state(cx);
                                 this.apply_loaded_workspace(runtime, cx);
                             }
                             Err(error) => {
@@ -1071,6 +1148,7 @@ impl NodusRoot {
         let tabs_to_open = std::mem::take(&mut session.tabs);
         let active_to_restore = session.active.take();
         let reading_mode = session.reading;
+        let positions = std::mem::take(&mut session.positions);
 
         for note in tabs_to_open {
             self.open_note_internal(note, reading_mode, false, cx);
@@ -1078,6 +1156,7 @@ impl NodusRoot {
         if let Some(active) = active_to_restore {
             self.open_note_internal(active, reading_mode, true, cx);
         }
+        self.restore_editor_positions(positions, cx);
         if unreadable_count > 0 {
             self.push_toast(
                 ToastKind::Info,
@@ -1085,7 +1164,7 @@ impl NodusRoot {
                 cx,
             );
         }
-        self.save_session_state();
+        self.save_session_state(cx);
     }
 
     pub fn rebuild_tree_rows(&mut self) {
@@ -1096,7 +1175,49 @@ impl NodusRoot {
         }
     }
 
-    pub fn save_session_state(&self) {
+    /// Copy live editor cursors and scroll offsets into tab state. This keeps
+    /// positions valid when switching tabs, which is why it runs before every
+    /// session write.
+    pub fn capture_editor_positions(&mut self, cx: &mut App) {
+        for tab in &mut self.open_tabs {
+            let TabItem::Note(tab) = tab else {
+                continue;
+            };
+            let Some(editor) = tab.editor.as_ref() else {
+                continue;
+            };
+            let editor = editor.read(cx);
+            tab.cursor = editor.cursor();
+            tab.scroll_y = editor.scroll_position();
+        }
+    }
+
+    /// Restore saved cursor/scroll offsets after a workspace's tabs are opened.
+    fn restore_editor_positions(
+        &mut self,
+        positions: std::collections::BTreeMap<NoteId, crate::persistence::NotePosition>,
+        cx: &mut App,
+    ) {
+        for tab in &mut self.open_tabs {
+            let TabItem::Note(tab) = tab else {
+                continue;
+            };
+            let Some(position) = positions.get(&tab.note) else {
+                continue;
+            };
+            let Some(editor) = tab.editor.as_ref() else {
+                continue;
+            };
+            editor.update(cx, |editor, cx| {
+                editor.restore_position(position.cursor, position.scroll_y, cx);
+            });
+            tab.cursor = position.cursor;
+            tab.scroll_y = position.scroll_y;
+        }
+    }
+
+    pub fn save_session_state(&mut self, cx: &mut App) {
+        self.capture_editor_positions(cx);
         let Some(runtime) = &self.runtime else {
             return;
         };
@@ -1111,6 +1232,21 @@ impl NodusRoot {
             .active_tab_item()
             .and_then(|t| t.note())
             .is_some_and(|n| n.reading);
+        let positions = self
+            .open_tabs
+            .iter()
+            .filter_map(|tab| {
+                tab.note().map(|note| {
+                    (
+                        note.note.clone(),
+                        crate::persistence::NotePosition {
+                            cursor: note.cursor,
+                            scroll_y: note.scroll_y,
+                        },
+                    )
+                })
+            })
+            .collect();
 
         let session = SessionState {
             tabs,
@@ -1120,6 +1256,7 @@ impl NodusRoot {
             sidebar_width: self.sidebar_width,
             backlinks_open: self.backlinks_open,
             graph_open: self.graph_open,
+            positions,
         };
         let mut persisted = self.persisted.lock().unwrap();
         persisted.set_session(root_path, session);
@@ -1154,7 +1291,7 @@ impl NodusRoot {
             .is_some_and(|n| n.reading);
         self.open_note_internal(note, default_reading, record_history, cx);
         self.focus_active_editor(window, cx);
-        self.save_session_state();
+        self.save_session_state(cx);
         cx.notify();
     }
 
@@ -1166,6 +1303,17 @@ impl NodusRoot {
         cx: &mut Context<Self>,
     ) {
         let key = TabKey::Note(note.clone());
+        let split_slot = if self.split_active {
+            if self.split_primary.as_ref() == self.active_tab.as_ref() {
+                Some(true)
+            } else if self.split_secondary.as_ref() == self.active_tab.as_ref() {
+                Some(false)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         for folder in ancestor_folders(note.as_path()) {
             self.expanded_folders.insert(folder);
         }
@@ -1173,7 +1321,8 @@ impl NodusRoot {
         self.selected_entry = Some(note.as_path().to_path_buf());
 
         if self.open_tabs.iter().any(|t| t.key() == key) {
-            self.active_tab = Some(key);
+            self.active_tab = Some(key.clone());
+            self.assign_split_note(split_slot, key);
             if record_history {
                 self.history.visit(note);
             }
@@ -1192,6 +1341,8 @@ impl NodusRoot {
                     let mut editor = NoteEditor::new(text, cx);
                     editor.set_live_preview(self.live_preview, cx);
                     editor.set_font_size(self.preferences.font_size, cx);
+                    editor.set_line_height(self.preferences.line_height, cx);
+                    editor.set_editor_width(self.preferences.editor_width, cx);
                     editor
                 });
                 let edited_note = note.clone();
@@ -1220,7 +1371,8 @@ impl NodusRoot {
                     last_edit_at: None,
                 };
                 self.open_tabs.push(TabItem::Note(note_tab));
-                self.active_tab = Some(key);
+                self.active_tab = Some(key.clone());
+                self.assign_split_note(split_slot, key);
                 if record_history {
                     self.history.visit(note);
                 }
@@ -1300,6 +1452,11 @@ impl NodusRoot {
             return;
         }
         self.open_tabs.remove(idx);
+        if self.split_primary.as_ref() == Some(key) || self.split_secondary.as_ref() == Some(key) {
+            self.split_active = false;
+            self.split_primary = None;
+            self.split_secondary = None;
+        }
         if self.active_tab.as_ref() == Some(key) {
             if self.open_tabs.is_empty() {
                 self.active_tab = None;
@@ -1309,7 +1466,7 @@ impl NodusRoot {
             }
         }
         self.focus_active_editor(window, cx);
-        self.save_session_state();
+        self.save_session_state(cx);
         cx.notify();
     }
 
@@ -1617,7 +1774,7 @@ impl NodusRoot {
                         self.selected_entry = Some(new_rel);
                         self.dismiss_modal(window, cx);
                         self.refresh_workspace_sync(cx);
-                        self.save_session_state();
+                        self.save_session_state(cx);
                         self.push_toast(ToastKind::Success, "Renamed", cx);
                     }
                     Err(err) => self.push_toast(ToastKind::Error, err.to_string(), cx),
@@ -1699,6 +1856,9 @@ impl NodusRoot {
     }
 
     pub fn dismiss_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.modal, Some(ModalKind::FindReplace { .. })) {
+            self.clear_find_highlights(cx);
+        }
         self.search_request_id += 1;
         self.search_pending = false;
         self.modal = None;
@@ -2174,7 +2334,7 @@ impl NodusRoot {
             let next = (idx + 1) % self.open_tabs.len();
             self.active_tab = Some(self.open_tabs[next].key());
             self.focus_active_editor(window, cx);
-            self.save_session_state();
+            self.save_session_state(cx);
             cx.notify();
         }
     }
@@ -2193,7 +2353,7 @@ impl NodusRoot {
             };
             self.active_tab = Some(self.open_tabs[prev].key());
             self.focus_active_editor(window, cx);
-            self.save_session_state();
+            self.save_session_state(cx);
             cx.notify();
         }
     }
@@ -2235,19 +2395,20 @@ impl NodusRoot {
         cx: &mut Context<Self>,
     ) {
         self.backlinks_open = !self.backlinks_open;
-        self.save_session_state();
+        self.save_session_state(cx);
         cx.notify();
     }
 
     pub fn toggle_graph(&mut self, _: &ToggleGraph, _window: &mut Window, cx: &mut Context<Self>) {
         self.graph_open = !self.graph_open;
-        self.save_session_state();
+        self.save_session_state(cx);
         cx.notify();
     }
 
     pub fn set_theme(&mut self, _: &SetTheme, _window: &mut Window, cx: &mut Context<Self>) {
-        // Cycle through themes on each invocation.
-        let names: Vec<&str> = theme::ALL_THEMES.iter().map(|(name, _)| *name).collect();
+        // Cycle through themes on each invocation, including System.
+        let mut names = vec![theme::SYSTEM_THEME];
+        names.extend(theme::ALL_THEMES.iter().map(|(name, _)| *name));
         let current = self.theme_name();
         let next_index = names
             .iter()
@@ -2257,18 +2418,13 @@ impl NodusRoot {
         let mut preferences = self.preferences.clone();
         preferences.theme_name = names[next_index].to_string();
         self.apply_preferences(preferences, cx);
-        self.save_session_state();
+        self.save_session_state(cx);
         cx.notify();
     }
 
-    /// Returns the name of the currently active theme.
-    pub fn theme_name(&self) -> &'static str {
-        for (name, t) in theme::ALL_THEMES {
-            if self.theme == t {
-                return name;
-            }
-        }
-        "Dark"
+    /// Returns the saved theme preference, including `System`.
+    pub fn theme_name(&self) -> &str {
+        &self.preferences.theme_name
     }
 
     /// Handle file drop events from the OS (drag and drop files/folders onto the window).
@@ -2479,7 +2635,7 @@ impl NodusRoot {
                 self.remap_closed_paths(&source, &new_relative, cx);
                 self.remap_open_entries(&source, &new_relative, cx);
                 self.refresh_workspace_sync(cx);
-                self.save_session_state();
+                self.save_session_state(cx);
                 self.push_toast(
                     ToastKind::Success,
                     format!("Moved {} to {}", source.display(), target.display()),
@@ -2807,7 +2963,7 @@ impl NodusRoot {
                 self.apply_live_preview(false, cx);
             }
             self.focus_active_editor(window, cx);
-            self.save_session_state();
+            self.save_session_state(cx);
             cx.notify();
         }
     }
@@ -2836,7 +2992,7 @@ impl NodusRoot {
         }
         self.apply_live_preview(enabled, cx);
         self.focus_active_editor(window, cx);
-        self.save_session_state();
+        self.save_session_state(cx);
         cx.notify();
     }
 
@@ -2847,11 +3003,29 @@ impl NodusRoot {
     pub fn show_command_palette(
         &mut self,
         _: &CommandPalette,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.command_filter.clear();
+        self.command_selected = 0;
+        self.command_scroll.scroll_to_item(0);
+
+        let field = cx.new(|cx| TextField::new("Search commands...", cx));
+        let sub = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
+            TextFieldEvent::Changed(value) => {
+                this.command_filter = value.clone();
+                this.command_selected = 0;
+                this.command_scroll.scroll_to_item(0);
+                cx.notify();
+            }
+            TextFieldEvent::Submit(_) => this.run_selected_command(window, cx),
+            TextFieldEvent::Cancel => this.dismiss_modal(window, cx),
+        });
+        field.read(cx).focus(window);
+
         self.modal = Some(ModalKind::CommandPalette);
-        self.modal_field = None;
+        self.modal_field = Some(field);
+        self.modal_subscription = Some(sub);
         cx.notify();
     }
 
@@ -3303,13 +3477,7 @@ impl NodusRoot {
         _window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(active) = self.active_tab.clone() {
-            self.split_active = true;
-            self.split_vertical = true;
-            self.split_primary = Some(active);
-            self.split_secondary = None;
-            cx.notify();
-        }
+        self.begin_split(true, cx);
     }
 
     /// Split the editor area horizontally.
@@ -3319,12 +3487,59 @@ impl NodusRoot {
         _window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(active) = self.active_tab.clone() {
-            self.split_active = true;
-            self.split_vertical = false;
-            self.split_primary = Some(active);
-            self.split_secondary = None;
-            cx.notify();
+        self.begin_split(false, cx);
+    }
+
+    /// Put the active note in the primary pane and the next open note tab in
+    /// the secondary pane. Splitting needs two note tabs so both panes have
+    /// independent buffers.
+    fn begin_split(&mut self, vertical: bool, cx: &mut Context<Self>) {
+        let Some(active) = self.active_tab.clone() else {
+            return;
+        };
+        if self.editor_for_tab_key(&active).is_none() {
+            self.push_toast(ToastKind::Info, "Open a Markdown note before splitting", cx);
+            return;
+        }
+        let secondary = self.open_tabs.iter().find_map(|tab| {
+            let key = tab.key();
+            if key == active || tab.note().and_then(|note| note.editor.as_ref()).is_none() {
+                return None;
+            }
+            Some(key)
+        });
+        let Some(secondary) = secondary else {
+            self.push_toast(
+                ToastKind::Info,
+                "Open another note tab before splitting",
+                cx,
+            );
+            return;
+        };
+        self.split_active = true;
+        self.split_vertical = vertical;
+        self.split_primary = Some(active);
+        self.split_secondary = Some(secondary);
+        cx.notify();
+    }
+
+    /// Keep the split panes consistent when a note is opened from a focused
+    /// pane. Opening the note already in the other pane swaps the panes.
+    fn assign_split_note(&mut self, slot: Option<bool>, key: TabKey) {
+        match slot {
+            Some(true) => {
+                if self.split_secondary.as_ref() == Some(&key) {
+                    self.split_secondary = self.split_primary.clone();
+                }
+                self.split_primary = Some(key);
+            }
+            Some(false) => {
+                if self.split_primary.as_ref() == Some(&key) {
+                    self.split_primary = self.split_secondary.clone();
+                }
+                self.split_secondary = Some(key);
+            }
+            None => {}
         }
     }
 
@@ -3399,6 +3614,8 @@ impl Render for NodusRoot {
             .on_action(cx.listener(Self::open_code_capture))
             .on_action(cx.listener(Self::open_daily_note))
             .on_action(cx.listener(Self::show_command_palette))
+            .on_action(cx.listener(Self::find_in_note_action))
+            .on_action(cx.listener(Self::replace_in_note_action))
             .on_action(cx.listener(Self::split_vertical_action))
             .on_action(cx.listener(Self::split_horizontal_action))
             .on_action(cx.listener(Self::unsplit_action))
@@ -3439,10 +3656,10 @@ impl Render for NodusRoot {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     if this.resizing_sidebar {
                         this.resizing_sidebar = false;
-                        this.save_session_state();
+                        this.save_session_state(cx);
                     }
                 }),
             )
@@ -3734,7 +3951,13 @@ impl NodusRoot {
                     .items_center()
                     .gap(px(6.0))
                     .cursor_pointer()
-                    .hover(|s| if is_active { s } else { s.bg(theme::SURFACE_2) })
+                    .hover(|s| {
+                        if is_active {
+                            s
+                        } else {
+                            s.bg(theme::active().surface_2)
+                        }
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.active_tab = Some(select_key.clone());
                         if let Some(note) = select_key.note() {
@@ -3742,7 +3965,7 @@ impl NodusRoot {
                             this.history.visit(note.clone());
                         }
                         this.focus_active_editor(window, cx);
-                        this.save_session_state();
+                        this.save_session_state(cx);
                         cx.notify();
                     }))
                     .when(is_dirty, |el| {
@@ -3837,6 +4060,9 @@ impl NodusRoot {
                             revision,
                             scroll: &self.reading_scroll,
                             callouts: &self.reading_callouts,
+                            font_size: self.preferences.font_size,
+                            line_height: self.preferences.line_height,
+                            max_width: self.preferences.editor_width,
                         },
                         cx,
                     )
@@ -3895,7 +4121,7 @@ impl NodusRoot {
         }
     }
 
-    fn render_split_content(&self, _cx: &mut Context<Self>) -> AnyElement {
+    fn render_split_content(&self, cx: &mut Context<Self>) -> AnyElement {
         let primary_editor = self
             .split_primary
             .as_ref()
@@ -3905,10 +4131,45 @@ impl NodusRoot {
             .as_ref()
             .and_then(|key| self.editor_for_tab_key(key));
 
-        let primary =
-            primary_editor.map(|e| div().flex_1().min_h_0().child(e.clone()).into_any_element());
-        let secondary =
-            secondary_editor.map(|e| div().flex_1().min_h_0().child(e.clone()).into_any_element());
+        let pane = |id: &'static str, key: Option<TabKey>, editor: Option<Entity<NoteEditor>>| {
+            let editor = editor?;
+            let focus_key = key.clone();
+            Some(
+                div()
+                    .id(id)
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            let Some(key) = focus_key.clone() else {
+                                return;
+                            };
+                            if this.active_tab.as_ref() == Some(&key) {
+                                return;
+                            }
+                            this.active_tab = Some(key);
+                            this.focus_active_editor(window, cx);
+                            this.save_session_state(cx);
+                            cx.notify();
+                        }),
+                    )
+                    .child(editor)
+                    .into_any_element(),
+            )
+        };
+
+        let primary = pane(
+            "split-pane-primary",
+            self.split_primary.clone(),
+            primary_editor,
+        );
+        let secondary = pane(
+            "split-pane-secondary",
+            self.split_secondary.clone(),
+            secondary_editor,
+        );
 
         match (primary, secondary) {
             (Some(p), Some(s)) => {
@@ -3918,6 +4179,13 @@ impl NodusRoot {
                         .min_h_0()
                         .flex()
                         .child(p)
+                        .child(
+                            div()
+                                .w(px(1.0))
+                                .h_full()
+                                .flex_shrink_0()
+                                .bg(theme::active().border),
+                        )
                         .child(s)
                         .into_any_element()
                 } else {
@@ -3927,6 +4195,13 @@ impl NodusRoot {
                         .flex()
                         .flex_col()
                         .child(p)
+                        .child(
+                            div()
+                                .h(px(1.0))
+                                .w_full()
+                                .flex_shrink_0()
+                                .bg(theme::active().border),
+                        )
                         .child(s)
                         .into_any_element()
                 }
@@ -4352,6 +4627,7 @@ impl NodusRoot {
                 ModalKind::RenamePreview { plan } => self.render_rename_preview(plan, cx),
                 ModalKind::WorkspaceSwitcher => self.render_workspace_switcher(cx),
                 ModalKind::QuickSwitcher => render_quick_switcher(self, cx),
+                ModalKind::FindReplace { replace } => self.render_find_replace(replace, cx),
                 ModalKind::SearchPanel => render_search_panel(self, cx),
                 ModalKind::WikiLinkPicker {
                     target,
@@ -5134,227 +5410,7 @@ impl NodusRoot {
     }
 
     fn render_command_palette(&self, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .id("command-palette")
-            .max_h(px(620.0))
-            .overflow_y_scroll()
-            .w(px(420.0))
-            .p(px(14.0))
-            .rounded(px(9.0))
-            .bg(self.theme.overlay)
-            .border_1()
-            .border_color(self.theme.border_strong)
-            .flex()
-            .flex_col()
-            .gap(px(7.0))
-            .child(
-                div()
-                    .px(px(4.0))
-                    .py(px(3.0))
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(self.theme.fg)
-                    .child("Commands"),
-            )
-            .child(
-                secondary_button("command-resume", "Resume my thinking", self.theme).on_click(
-                    cx.listener(|this, _, window, cx| this.open_resume(&OpenResume, window, cx)),
-                ),
-            )
-            .child(
-                secondary_button("command-settings", "Settings and Preferences", self.theme)
-                    .on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))),
-            )
-            .child(
-                secondary_button(
-                    "command-bookmarks",
-                    "Bookmarks and Saved Searches",
-                    self.theme,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.show_bookmarks(window, cx))),
-            )
-            .child(
-                secondary_button("command-backups", "Workspace Backups", self.theme)
-                    .on_click(cx.listener(|this, _, window, cx| this.show_backups(window, cx))),
-            )
-            .child(
-                secondary_button("command-properties", "Edit Note Properties", self.theme)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if let Some(note) = this.active_note().cloned() {
-                            this.show_properties(note, window, cx);
-                        }
-                    })),
-            )
-            .child(
-                secondary_button("command-new-note", "Create a new note", self.theme).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.dismiss_modal(window, cx);
-                        this.open_new_note_modal(&NewNote, window, cx);
-                    }),
-                ),
-            )
-            .child(
-                secondary_button("command-report", "Report a problem", self.theme).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.dismiss_modal(window, cx);
-                        if let Err(error) = open::that(crate::diagnostics::report_url()) {
-                            this.push_toast(
-                                ToastKind::Error,
-                                format!("Could not open bug report: {error}"),
-                                cx,
-                            );
-                        }
-                    }),
-                ),
-            )
-            .child(
-                secondary_button(
-                    "command-diagnostics",
-                    "Open local diagnostics folder",
-                    self.theme,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.dismiss_modal(window, cx);
-                    let result = crate::diagnostics::directory().and_then(|path| {
-                        std::fs::create_dir_all(&path)?;
-                        open::that(path).map_err(anyhow::Error::from)
-                    });
-                    if let Err(error) = result {
-                        this.push_toast(
-                            ToastKind::Error,
-                            format!("Could not open diagnostics: {error}"),
-                            cx,
-                        );
-                    }
-                })),
-            )
-            .child(
-                secondary_button("command-recovery", "Recovery and Trash", self.theme)
-                    .on_click(cx.listener(|this, _, window, cx| this.show_recovery(window, cx))),
-            )
-            .child(
-                secondary_button(
-                    "command-daily-calendar",
-                    "Daily Notes and Tasks",
-                    self.theme,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.show_daily_notes(window, cx))),
-            )
-            .child(
-                secondary_button(
-                    "command-link-discovery",
-                    "Backlinks and Unlinked Mentions",
-                    self.theme,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    if let Some(note) = this.active_note().cloned() {
-                        this.show_link_discovery(note, window, cx);
-                    }
-                })),
-            )
-            .child(
-                secondary_button("command-daily-note", "Open today's daily note", self.theme)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.modal = None;
-                        this.open_daily_note(&DailyNote, window, cx);
-                    })),
-            )
-            .child(
-                secondary_button("command-search", "Search workspace", self.theme).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.modal = None;
-                        this.open_search_panel(&FindInWorkspace, window, cx);
-                    }),
-                ),
-            )
-            .child(
-                secondary_button("command-health", "Check Workspace Health", self.theme).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.open_vault_health(&OpenVaultHealth, window, cx);
-                    }),
-                ),
-            )
-            .child(
-                secondary_button("command-project-board", "Open Project Board", self.theme)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_project_board(&OpenProjectBoard, window, cx);
-                    })),
-            )
-            .child(
-                secondary_button("command-capture", "Quick Capture", self.theme).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.open_quick_capture(&QuickCapture, window, cx);
-                    }),
-                ),
-            )
-            .child(
-                secondary_button("command-history", "Version History", self.theme).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.open_note_history(&OpenHistory, window, cx);
-                    }),
-                ),
-            )
-            .child(
-                secondary_button("command-template", "Create from Template", self.theme).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.open_template_picker(&OpenTemplatePicker, window, cx);
-                    }),
-                ),
-            )
-            .child(
-                secondary_button(
-                    "command-developer-workspace",
-                    "Open Developer Workspace",
-                    self.theme,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.open_developer_workspace(&OpenDeveloperWorkspace, window, cx);
-                })),
-            )
-            .child(
-                secondary_button("command-capture-code", "Capture Code Range", self.theme)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_code_capture(&CaptureCodeRange, window, cx);
-                    })),
-            )
-            .child(
-                secondary_button("command-save", "Save Note", self.theme).on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.save_active_note(&Save, window, cx);
-                    },
-                )),
-            )
-            .child(
-                secondary_button(
-                    "command-sync",
-                    if self.syncing {
-                        "Syncing…"
-                    } else {
-                        "Sync Git Workspace"
-                    },
-                    self.theme,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.sync_vault(&SyncVault, window, cx);
-                })),
-            )
-            .child(
-                secondary_button("command-graph", "Toggle graph view", self.theme).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.modal = None;
-                        this.toggle_graph(&ToggleGraph, window, cx);
-                    }),
-                ),
-            )
-            .child(
-                secondary_button("command-reading", "Toggle reading mode", self.theme).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.modal = None;
-                        this.toggle_reading(&ToggleReading, window, cx);
-                    }),
-                ),
-            )
-            .into_any_element()
+        command_palette::render(self, cx)
     }
 
     fn render_workspace_switcher(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -5421,7 +5477,7 @@ impl NodusRoot {
                         .bg(if is_current {
                             theme::active().accent_soft
                         } else {
-                            theme::SURFACE_2
+                            theme::active().surface_2
                         })
                         .flex()
                         .items_center()
@@ -5508,7 +5564,7 @@ impl NodusRoot {
                                     .px(px(6.0))
                                     .py(px(2.0))
                                     .rounded(px(4.0))
-                                    .bg(theme::SURFACE_2)
+                                    .bg(theme::active().surface_2)
                                     .border_1()
                                     .border_color(theme::active().border)
                                     .text_xs()
@@ -5605,6 +5661,8 @@ fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("secondary-shift-u", Unsplit, None),
         KeyBinding::new("ctrl-1", FocusPrimary, None),
         KeyBinding::new("ctrl-2", FocusSecondary, None),
+        KeyBinding::new("secondary-1", FocusPrimary, None),
+        KeyBinding::new("secondary-2", FocusSecondary, None),
         // Source editor bindings (active when the editor has focus).
         KeyBinding::new("secondary-z", EditorUndo, Some("NodusEditor")),
         KeyBinding::new("secondary-z", EditorUndo, Some("NodusRoot")),

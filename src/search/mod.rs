@@ -4,6 +4,8 @@
 //! saved. Queries are debounced by the UI; this layer is synchronous and
 //! allocation-light so a search over 10,000 notes stays interactive.
 
+pub mod find;
+
 use std::collections::BTreeMap;
 use std::ops::Range;
 

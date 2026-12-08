@@ -1,8 +1,9 @@
 //! Design tokens with multiple themes.
 //!
-//! Defines a `Theme` struct and several famous color schemes (Dark, Nord,
-//! Dracula, Catppuccin Mocha, One Dark). The active theme lives on
-//! `NodusRoot.theme` and components read it through `root.theme()`.
+//! Defines a `Theme` struct and the available palettes (Nodus, Light, Dark,
+//! Nord, Dracula, Catppuccin Mocha, One Dark). The active theme lives on
+//! `NodusRoot.theme` and components read it through `root.theme()`. `System`
+//! resolves to the light or brand palette from the OS appearance.
 
 use gpui::Hsla;
 
@@ -244,16 +245,115 @@ impl Theme {
             ui_font: ".SystemUIFont",
         }
     }
+
+    /// Nodus — charcoal surfaces with the amber brand accent.
+    pub const fn nodus() -> Self {
+        Self {
+            bg: hsla(210.0 / 360.0, 1.0 / 24.0, 8.0 / 85.0, 1.0),
+            surface: hsla(210.0 / 360.0, 0.05, 0.125, 1.0),
+            surface_2: hsla(210.0 / 360.0, 0.06, 0.16, 1.0),
+            surface_hover: hsla(210.0 / 360.0, 0.07, 0.20, 1.0),
+            overlay: hsla(210.0 / 360.0, 0.05, 0.14, 1.0),
+            backdrop: hsla(210.0 / 360.0, 0.08, 0.02, 0.78),
+            fg: hsla(42.0 / 360.0, 0.15, 0.91, 1.0),
+            muted: hsla(42.0 / 360.0, 0.08, 0.64, 1.0),
+            dim: hsla(42.0 / 360.0, 0.06, 0.45, 1.0),
+            border: hsla(210.0 / 360.0, 0.08, 0.20, 1.0),
+            border_strong: hsla(210.0 / 360.0, 0.08, 0.29, 1.0),
+            // HSLA equivalent of brand Amber #F5B64C.
+            accent: hsla(37.633136 / 360.0, 0.894180, 0.629412, 1.0),
+            accent_soft: hsla(37.6 / 360.0, 0.90, 0.63, 0.16),
+            accent_dim: hsla(38.0 / 360.0, 0.55, 0.40, 1.0),
+            accent_fg: hsla(210.0 / 360.0, 0.06, 0.10, 1.0),
+            danger: hsla(2.0 / 360.0, 0.68, 0.63, 1.0),
+            danger_soft: hsla(2.0 / 360.0, 0.68, 0.63, 0.16),
+            success: hsla(145.0 / 360.0, 0.52, 0.56, 1.0),
+            success_soft: hsla(145.0 / 360.0, 0.52, 0.56, 0.16),
+            warning: hsla(42.0 / 360.0, 0.82, 0.60, 1.0),
+            link: hsla(205.0 / 360.0, 0.72, 0.70, 1.0),
+            wikilink: hsla(37.6 / 360.0, 0.90, 0.68, 1.0),
+            code_fg: hsla(165.0 / 360.0, 0.48, 0.68, 1.0),
+            code_bg: hsla(210.0 / 360.0, 0.06, 0.115, 1.0),
+            quote_bg: hsla(210.0 / 360.0, 0.05, 0.115, 0.7),
+            selection: hsla(37.6 / 360.0, 0.90, 0.63, 0.24),
+            active_line: hsla(210.0 / 360.0, 0.05, 0.115, 0.8),
+            match_bg: hsla(37.6 / 360.0, 0.90, 0.63, 0.30),
+            match_active_bg: hsla(37.6 / 360.0, 0.92, 0.58, 0.56),
+            mono_font: "Consolas",
+            ui_font: ".SystemUIFont",
+        }
+    }
+
+    /// Light — warm paper surfaces with a darker amber accent for contrast.
+    pub const fn light() -> Self {
+        Self {
+            bg: hsla(40.0 / 360.0, 0.33, 0.975, 1.0),
+            surface: hsla(40.0 / 360.0, 0.28, 0.947, 1.0),
+            surface_2: hsla(40.0 / 360.0, 0.24, 0.914, 1.0),
+            surface_hover: hsla(40.0 / 360.0, 0.22, 0.876, 1.0),
+            overlay: hsla(40.0 / 360.0, 0.38, 0.988, 1.0),
+            backdrop: hsla(210.0 / 360.0, 0.08, 0.09, 0.34),
+            fg: hsla(210.0 / 360.0, 0.04, 0.14, 1.0),
+            muted: hsla(40.0 / 360.0, 0.06, 0.40, 1.0),
+            dim: hsla(40.0 / 360.0, 0.05, 0.56, 1.0),
+            border: hsla(40.0 / 360.0, 0.16, 0.84, 1.0),
+            border_strong: hsla(40.0 / 360.0, 0.14, 0.72, 1.0),
+            accent: hsla(37.6 / 360.0, 0.72, 0.46, 1.0),
+            accent_soft: hsla(37.6 / 360.0, 0.72, 0.46, 0.16),
+            accent_dim: hsla(37.6 / 360.0, 0.60, 0.66, 1.0),
+            accent_fg: hsla(40.0 / 360.0, 0.25, 0.98, 1.0),
+            danger: hsla(2.0 / 360.0, 0.62, 0.42, 1.0),
+            danger_soft: hsla(2.0 / 360.0, 0.62, 0.42, 0.14),
+            success: hsla(150.0 / 360.0, 0.48, 0.32, 1.0),
+            success_soft: hsla(150.0 / 360.0, 0.48, 0.32, 0.14),
+            warning: hsla(35.0 / 360.0, 0.80, 0.38, 1.0),
+            link: hsla(208.0 / 360.0, 0.68, 0.38, 1.0),
+            wikilink: hsla(37.6 / 360.0, 0.72, 0.40, 1.0),
+            code_fg: hsla(174.0 / 360.0, 0.60, 0.28, 1.0),
+            code_bg: hsla(40.0 / 360.0, 0.20, 0.92, 1.0),
+            quote_bg: hsla(40.0 / 360.0, 0.20, 0.93, 0.8),
+            selection: hsla(37.6 / 360.0, 0.75, 0.50, 0.22),
+            active_line: hsla(40.0 / 360.0, 0.20, 0.94, 0.9),
+            match_bg: hsla(37.6 / 360.0, 0.80, 0.55, 0.34),
+            match_active_bg: hsla(37.6 / 360.0, 0.82, 0.48, 0.55),
+            mono_font: "Consolas",
+            ui_font: ".SystemUIFont",
+        }
+    }
 }
 
-/// All available themes.
-pub const ALL_THEMES: [(&str, Theme); 5] = [
+/// The theme name that follows the operating system's light/dark appearance.
+pub const SYSTEM_THEME: &str = "System";
+
+/// All concrete palettes available to the renderer.
+pub const ALL_THEMES: [(&str, Theme); 7] = [
+    ("Nodus", Theme::nodus()),
     ("Dark", Theme::dark()),
+    ("Light", Theme::light()),
     ("Nord", Theme::nord()),
     ("Dracula", Theme::dracula()),
     ("Catppuccin Mocha", Theme::catppuccin_mocha()),
     ("One Dark", Theme::one_dark()),
 ];
+
+/// Resolve a saved preference name to a concrete palette.
+///
+/// `System` maps to [`Theme::light`] on light appearances and [`Theme::nodus`]
+/// on dark appearances. Unknown names fall back to the brand palette.
+pub fn resolve(name: &str, system_is_light: bool) -> Theme {
+    if name == SYSTEM_THEME {
+        return if system_is_light {
+            Theme::light()
+        } else {
+            Theme::nodus()
+        };
+    }
+    ALL_THEMES
+        .iter()
+        .find(|(theme_name, _)| *theme_name == name)
+        .map(|(_, theme)| *theme)
+        .unwrap_or_else(Theme::nodus)
+}
 
 // Backward-compatible module-level constants pointing to the Dark theme.
 pub const BG: Hsla = Theme::dark().bg;
@@ -295,7 +395,7 @@ pub const UI_FONT: &str = ".SystemUIFont";
 
 std::thread_local! {
     #[allow(clippy::missing_const_for_thread_local)] // Initializer already uses a const block.
-    static ACTIVE_THEME: std::cell::Cell<Theme> = const { std::cell::Cell::new(Theme::dark()) };
+    static ACTIVE_THEME: std::cell::Cell<Theme> = const { std::cell::Cell::new(Theme::nodus()) };
 }
 
 /// Current palette on GPUI's UI thread, including legacy renderers.
@@ -305,4 +405,59 @@ pub fn active() -> Theme {
 
 pub fn set_active(theme: Theme) {
     ACTIVE_THEME.with(|active| active.set(theme));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nodus_brand_colors_match_amber_and_charcoal() {
+        let theme = Theme::nodus();
+        let accent = theme.accent.to_rgb();
+        let expected_accent = [245.0 / 255.0, 182.0 / 255.0, 76.0 / 255.0];
+        let actual_accent = [accent.r, accent.g, accent.b];
+        for (actual, expected) in actual_accent.iter().zip(expected_accent) {
+            assert!((actual - expected).abs() < 0.002, "accent: {accent:?}");
+        }
+        let bg = theme.bg.to_rgb();
+        let expected_bg = [
+            0x17 as f32 / 255.0,
+            0x18 as f32 / 255.0,
+            0x19 as f32 / 255.0,
+        ];
+        let actual_bg = [bg.r, bg.g, bg.b];
+        for (actual, expected) in actual_bg.iter().zip(expected_bg) {
+            assert!(
+                (actual - expected).abs() < 0.001,
+                "background: {bg:?}, actual: {actual_bg:?}, expected: {expected_bg:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_saved_theme_name_resolves_to_a_palette() {
+        assert!(crate::preferences::THEME_NAMES.contains(&SYSTEM_THEME));
+        for name in crate::preferences::THEME_NAMES {
+            if name == SYSTEM_THEME {
+                continue;
+            }
+            let theme = resolve(name, false);
+            assert_eq!(
+                theme,
+                ALL_THEMES
+                    .iter()
+                    .find(|(candidate, _)| *candidate == name)
+                    .map(|(_, theme)| *theme)
+                    .expect("preference theme must exist in ALL_THEMES")
+            );
+        }
+    }
+
+    #[test]
+    fn system_follows_appearance_and_unknown_names_fall_back_to_brand() {
+        assert_eq!(resolve(SYSTEM_THEME, true), Theme::light());
+        assert_eq!(resolve(SYSTEM_THEME, false), Theme::nodus());
+        assert_eq!(resolve("missing", false), Theme::nodus());
+    }
 }

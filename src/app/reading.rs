@@ -22,6 +22,9 @@ pub struct ReadingView<'a> {
     pub revision: u64,
     pub scroll: &'a gpui::ScrollHandle,
     pub callouts: &'a std::collections::HashMap<(NoteId, u64, usize), bool>,
+    pub font_size: f32,
+    pub line_height: f32,
+    pub max_width: f32,
 }
 
 pub fn render(view: ReadingView<'_>, cx: &mut Context<NodusRoot>) -> AnyElement {
@@ -33,7 +36,11 @@ pub fn render(view: ReadingView<'_>, cx: &mut Context<NodusRoot>) -> AnyElement 
         revision,
         scroll,
         callouts,
+        font_size,
+        line_height,
+        max_width,
     } = view;
+    let line_height = (font_size * line_height).max(1.0);
     let root_entity = cx.entity();
     let mut renderer = ReadingRenderer {
         note,
@@ -44,6 +51,8 @@ pub fn render(view: ReadingView<'_>, cx: &mut Context<NodusRoot>) -> AnyElement 
         math_count: 0,
         root_entity,
         callouts,
+        font_size,
+        line_height,
         cx,
     };
     let blocks: Vec<_> = document
@@ -53,7 +62,7 @@ pub fn render(view: ReadingView<'_>, cx: &mut Context<NodusRoot>) -> AnyElement 
             div()
                 .w_full()
                 .flex_shrink_0()
-                .max_w(px(780.0))
+                .max_w(px(max_width))
                 .child(renderer.block(block))
                 .into_any_element()
         })
@@ -75,6 +84,8 @@ struct ReadingRenderer<'a, 'b, 'c> {
     math_count: usize,
     root_entity: gpui::Entity<NodusRoot>,
     callouts: &'a std::collections::HashMap<(NoteId, u64, usize), bool>,
+    font_size: f32,
+    line_height: f32,
     cx: &'b mut Context<'c, NodusRoot>,
 }
 
@@ -171,7 +182,10 @@ impl ReadingRenderer<'_, '_, '_> {
             }
             Block::Paragraph(content) => {
                 let content = self.content(content, false);
-                div().text_base().child(content).into_any_element()
+                div()
+                    .text_size(px(self.font_size))
+                    .child(content)
+                    .into_any_element()
             }
             Block::Heading { level, content } => {
                 let content = self.content(content, true);
@@ -439,7 +453,11 @@ impl ReadingRenderer<'_, '_, '_> {
         }
         div()
             .text_color(self.theme.fg)
-            .line_height(px(if heading { 40.0 } else { 27.0 }))
+            .line_height(px(if heading {
+                self.line_height.max(34.0)
+            } else {
+                self.line_height
+            }))
             .flex()
             .flex_col()
             .gap(px(4.0))
@@ -799,7 +817,7 @@ impl NodusRoot {
                 );
             }
         }
-        self.save_session_state();
+        self.save_session_state(cx);
         cx.notify();
     }
 

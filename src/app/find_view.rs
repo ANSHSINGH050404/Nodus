@@ -1,0 +1,317 @@
+//! In-note Find and Replace modal (Ctrl/Cmd+F and Ctrl/Cmd+H).
+//!
+//! The modal edits the active source/live-preview buffer through the editor's
+//! match API. All match computation lives in `crate::search::find`; this module
+//! only wires text fields, buttons, keyboard focus, and status text.
+
+use super::*;
+use gpui::{AnyElement, Context, KeyDownEvent, Window, div, prelude::*, px};
+
+impl NodusRoot {
+    pub(super) fn find_in_note_action(
+        &mut self,
+        _: &FindInNote,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_find_replace(false, window, cx);
+    }
+
+    pub(super) fn replace_in_note_action(
+        &mut self,
+        _: &ReplaceInNote,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_find_replace(true, window, cx);
+    }
+
+    fn find_active_editor(&self) -> Option<Entity<NoteEditor>> {
+        self.active_tab_item()
+            .and_then(|tab| tab.note())
+            .filter(|note| !note.reading)
+            .and_then(|note| note.editor.clone())
+    }
+
+    /// Open the Find/Replace modal and seed it from the current selection.
+    pub(super) fn open_find_replace(
+        &mut self,
+        replace: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.find_active_editor() else {
+            self.push_toast(
+                ToastKind::Info,
+                "Open a note in Source or Live Preview to find text",
+                cx,
+            );
+            return;
+        };
+        let selected = {
+            let editor = editor.read(cx);
+            editor
+                .text()
+                .get(editor.selection())
+                .filter(|text| !text.contains('\n') && text.len() <= 256)
+                .unwrap_or_default()
+                .to_string()
+        };
+        self.find_field
+            .update(cx, |field, cx| field.set_text(selected.clone(), true, cx));
+        self.replace_field
+            .update(cx, |field, cx| field.set_text("", false, cx));
+        if selected.is_empty() {
+            editor.update(cx, |editor, cx| editor.clear_find(cx));
+        } else {
+            editor.update(cx, |editor, cx| editor.set_find_query(&selected, cx));
+        }
+        self.modal = Some(ModalKind::FindReplace { replace });
+        self.modal_field = Some(self.find_field.clone());
+        self.modal_subscription = None;
+        self.find_field.read(cx).focus(window);
+        cx.notify();
+    }
+
+    pub(super) fn find_field_changed(&mut self, value: String, cx: &mut Context<Self>) {
+        let query = value.trim_end_matches(['\r', '\n']).to_string();
+        if let Some(editor) = self.find_active_editor() {
+            editor.update(cx, |editor, cx| editor.set_find_query(&query, cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn find_next_action(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(editor) = self.find_active_editor() else {
+            return;
+        };
+        let query = self.find_field.read(cx).text().to_string();
+        editor.update(cx, |editor, cx| {
+            if query.is_empty() {
+                editor.clear_find(cx);
+            } else {
+                editor.set_find_query(&query, cx);
+                editor.find_next(forward, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    /// Remove find highlights when the modal closes.
+    pub(super) fn clear_find_highlights(&mut self, cx: &mut App) {
+        if let Some(editor) = self.find_active_editor() {
+            editor.update(cx, |editor, cx| editor.clear_find(cx));
+        }
+    }
+
+    pub(super) fn replace_current_action(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.find_active_editor() else {
+            return;
+        };
+        let query = self.find_field.read(cx).text().to_string();
+        let replacement = self.replace_field.read(cx).text().to_string();
+        editor.update(cx, |editor, cx| {
+            editor.set_find_query(&query, cx);
+            editor.replace_current(&replacement, cx);
+        });
+        cx.notify();
+    }
+
+    pub(super) fn replace_all_action(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.find_active_editor() else {
+            return;
+        };
+        let query = self.find_field.read(cx).text().to_string();
+        let replacement = self.replace_field.read(cx).text().to_string();
+        let replaced = editor.update(cx, |editor, cx| {
+            editor.set_find_query(&query, cx);
+            editor.replace_all(&replacement, cx)
+        });
+        if replaced > 0 {
+            self.push_toast(
+                ToastKind::Success,
+                format!(
+                    "Replaced {replaced} occurrence{}",
+                    if replaced == 1 { "" } else { "s" }
+                ),
+                cx,
+            );
+        } else {
+            self.push_toast(ToastKind::Info, "No matches to replace", cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn render_find_replace(&self, replace: bool, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let (count, active) = self
+            .find_active_editor()
+            .map(|editor| {
+                let editor = editor.read(cx);
+                (editor.find_match_count(), editor.find_active_match())
+            })
+            .unwrap_or((0, None));
+        let query_empty = self.find_field.read(cx).text().is_empty();
+        let status = find_status(query_empty, count, active);
+
+        let find_row = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.muted)
+                    .child("Find"),
+            )
+            .child(
+                div()
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                        if replace && event.keystroke.key == "tab" {
+                            this.replace_field.read(cx).focus(window);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(self.find_field.clone()),
+            );
+
+        let mut card = div()
+            .w(px(520.0))
+            .p(px(16.0))
+            .rounded(px(9.0))
+            .bg(theme.overlay)
+            .border_1()
+            .border_color(theme.border_strong)
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.fg)
+                            .child(if replace {
+                                "Find and replace"
+                            } else {
+                                "Find in note"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(if count == 0 && !query_empty {
+                                theme.danger
+                            } else {
+                                theme.muted
+                            })
+                            .child(status),
+                    ),
+            )
+            .child(find_row);
+
+        if replace {
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.muted)
+                            .child("Replace with"),
+                    )
+                    .child(
+                        div()
+                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                                if event.keystroke.key == "tab" {
+                                    this.find_field.read(cx).focus(window);
+                                    cx.stop_propagation();
+                                }
+                            }))
+                            .child(self.replace_field.clone()),
+                    ),
+            );
+        }
+
+        let mut actions = div()
+            .flex()
+            .items_center()
+            .gap(px(7.0))
+            .child(
+                secondary_button("find-prev", "Previous", theme)
+                    .on_click(cx.listener(|this, _, _, cx| this.find_next_action(false, cx))),
+            )
+            .child(
+                secondary_button("find-next", "Next", theme)
+                    .on_click(cx.listener(|this, _, _, cx| this.find_next_action(true, cx))),
+            );
+
+        if replace {
+            actions = actions
+                .child(
+                    secondary_button("find-replace-one", "Replace", theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.replace_current_action(cx))),
+                )
+                .child(
+                    secondary_button("find-replace-all", "Replace all", theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.replace_all_action(cx))),
+                );
+        }
+
+        card.child(
+            div()
+                .mt(px(2.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.dim)
+                        .child("Enter to find next · Esc to close"),
+                )
+                .child(actions.child(
+                    secondary_button("find-done", "Done", theme).on_click(
+                        cx.listener(|this, _, window, cx| this.dismiss_modal(window, cx)),
+                    ),
+                )),
+        )
+        .into_any_element()
+    }
+}
+
+fn find_status(query_empty: bool, count: usize, active: Option<usize>) -> String {
+    if query_empty {
+        "Type to find".into()
+    } else if count == 0 {
+        "No matches".into()
+    } else if let Some(active) = active {
+        format!("{} of {count} matches", (active + 1).min(count))
+    } else {
+        format!("{count} matches")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_reports_empty_missing_and_active_matches() {
+        assert_eq!(find_status(true, 0, None), "Type to find");
+        assert_eq!(find_status(false, 0, None), "No matches");
+        assert_eq!(find_status(false, 4, None), "4 matches");
+        assert_eq!(find_status(false, 4, Some(0)), "1 of 4 matches");
+        assert_eq!(find_status(false, 4, Some(9)), "4 of 4 matches");
+    }
+}

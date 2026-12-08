@@ -24,6 +24,14 @@ pub enum EditorMode {
     Reading,
 }
 
+/// Restored editor position for one note.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotePosition {
+    pub cursor: usize,
+    pub scroll_y: f32,
+}
+
 /// Persisted state for one workspace. A missing field in an older state file
 /// falls back to its default instead of failing to load.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -36,6 +44,8 @@ pub struct SessionState {
     pub sidebar_width: f32,
     pub backlinks_open: bool,
     pub graph_open: bool,
+    /// Per-note cursor and scroll offsets, keyed by note.
+    pub positions: BTreeMap<NoteId, NotePosition>,
 }
 
 impl Default for SessionState {
@@ -48,6 +58,7 @@ impl Default for SessionState {
             sidebar_width: 232.0,
             backlinks_open: true,
             graph_open: false,
+            positions: BTreeMap::new(),
         }
     }
 }
@@ -187,6 +198,12 @@ pub fn reconcile_session(session: &mut SessionState, notes: &[NoteId]) {
     let existing: std::collections::HashSet<&NoteId> = notes.iter().collect();
     session.tabs.retain(|note| existing.contains(note));
     session.tabs.dedup();
+    session.positions.retain(|note, _| existing.contains(note));
+    for position in session.positions.values_mut() {
+        if !position.scroll_y.is_finite() || position.scroll_y < 0.0 {
+            position.scroll_y = 0.0;
+        }
+    }
     if session
         .active
         .as_ref()
@@ -221,6 +238,13 @@ mod tests {
         session.tabs = vec![note("A.md"), note("Notes/B.md")];
         session.active = Some(note("Notes/B.md"));
         session.reading = true;
+        session.positions.insert(
+            note("Notes/B.md"),
+            NotePosition {
+                cursor: 42,
+                scroll_y: 180.0,
+            },
+        );
         state.save_to(&path).unwrap();
 
         let loaded = AppState::load_from(&path);
@@ -229,6 +253,13 @@ mod tests {
         assert_eq!(session.tabs.len(), 2);
         assert!(session.reading);
         assert_eq!(session.active, Some(note("Notes/B.md")));
+        assert_eq!(
+            session.positions.get(&note("Notes/B.md")),
+            Some(&NotePosition {
+                cursor: 42,
+                scroll_y: 180.0,
+            })
+        );
     }
 
     #[test]
@@ -332,9 +363,26 @@ mod tests {
             active: Some(note("Gone.md")),
             ..SessionState::default()
         };
+        session.positions.insert(
+            note("Gone.md"),
+            NotePosition {
+                cursor: 1,
+                scroll_y: 2.0,
+            },
+        );
+        session.positions.insert(
+            note("A.md"),
+            NotePosition {
+                cursor: 3,
+                scroll_y: f32::NAN,
+            },
+        );
         reconcile_session(&mut session, &[note("A.md")]);
         assert_eq!(session.tabs, vec![note("A.md")]);
         assert_eq!(session.active, Some(note("A.md")));
+        assert!(!session.positions.contains_key(&note("Gone.md")));
+        assert_eq!(session.positions[&note("A.md")].scroll_y, 0.0);
+        assert_eq!(session.positions[&note("A.md")].cursor, 3);
     }
 
     #[test]
