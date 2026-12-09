@@ -57,10 +57,13 @@ There is no automated GPUI UI test harness. Verify UI changes manually with
 
 ## Architecture and invariants
 
-Read [docs/architecture.md](docs/architecture.md) and the architecture decision
-records in [docs/adr/](docs/adr/) before changing core behavior. The normative
-product vocabulary is in [GLOSSARY.md](GLOSSARY.md); use "workspace" rather than
-"vault".
+Nodus has two layers. Workspace scanning, safe file operations, Markdown
+parsing, WikiLink resolution, search, graph construction, and persisted state
+form a UI-independent core. Rendering and input wiring live in `src/app/`. Keep
+new knowledge logic in the core and test it with `cargo test`.
+
+The normative product vocabulary is in [GLOSSARY.md](GLOSSARY.md); use
+"workspace" rather than "vault".
 
 - Keep knowledge logic UI-free and unit-tested in the core modules under `src/`
   (outside `src/app/`). Put rendering and input wiring in `src/app/`.
@@ -77,8 +80,7 @@ product vocabulary is in [GLOSSARY.md](GLOSSARY.md); use "workspace" rather than
 - Update tests with behavior changes, and keep commits small and focused.
 
 The documented non-goals for v1 are block WYSIWYG editing, executable plugins,
-hosted sync, a native mobile app, and a persistent database index. See
-[docs/architecture.md](docs/architecture.md) and the ADRs for the reasoning.
+hosted sync, a native mobile app, and a persistent database index.
 
 ## Website
 
