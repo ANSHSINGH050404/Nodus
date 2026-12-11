@@ -7,14 +7,14 @@ export default function GuidePage() {
   return <main className="guide-page" id="main-content">
     <Link className="brand" href="/">← Nodus home</Link>
     <h1>Your first connected notes.</h1>
-    <p>Start with a copy of a small workspace while you learn the app. Keep a separate backup of important notes and attachments.</p>
+    <p>No account is needed. Create a workspace for new notes, or open a folder of existing Markdown notes. Keep a separate backup of important notes and attachments.</p>
     <h2>Install on your platform</h2>
     <p><Link href="/download">Download the package for your platform</Link>. Each platform lists its available version and requirements. Use its checksum link to compare the SHA-256 hash before opening it.</p>
     <h3 id="install-windows">Windows</h3>
-    <p>Open the downloaded <code>Nodus-Setup-*.exe</code> from Downloads and follow Setup. Leave <strong>Launch Nodus</strong> selected at the end, or open Nodus from the Start menu. The current Windows installer is unsigned and may show an unknown-publisher warning; verify the checksum before installing.</p>
+    <p>Open the downloaded <code>Nodus-Setup-*.exe</code> from Downloads and follow Setup. Leave <strong>Launch Nodus</strong> selected at the end, or open Nodus from the Start menu. The current Windows installer is unsigned and may show an unknown-publisher warning; verify the checksum before installing. Read the <a href="https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation">Microsoft guidance for SmartScreen warnings</a> if Windows blocks the installer.</p>
     <h3 id="install-macos">macOS</h3>
     <p>Open the downloaded DMG, drag <strong>Nodus</strong> into <strong>Applications</strong>, then launch Nodus from Applications. If you chose the ZIP instead, extract it and move Nodus.app into Applications first. Eject the disk image after copying the app.</p>
-    <p>The current macOS 0.2.4 package is ad-hoc signed without a verified Developer ID and may be blocked by macOS. If macOS blocks the app, stop and check the downloaded version and checksum. See <Link href="/support">Support</Link> for help; do not disable system security protections.</p>
+    <p>The current macOS 0.2.9 package is ad-hoc signed without a verified Developer ID and may be blocked by macOS. Check the download source, version, and checksum. If you choose to trust the app, follow the <a href="https://support.apple.com/en-us/102445">Apple instructions for opening an app from an unidentified developer</a>. Keep system security protections enabled. See <Link href="/support">Support</Link> if you are unsure.</p>
     <h3 id="install-linux">Linux</h3>
     <p>Extract the tar.gz archive. Open a terminal in the extracted <strong>Nodus</strong> folder and run <code>./nodus</code>. The package requires x86-64 Linux with glibc 2.35 or newer, a graphical X11 or Wayland session, and a working Vulkan graphics driver.</p>
     <p>If it does not launch, read <code>README.txt</code> in that folder for runtime dependency installation, then run <code>./nodus</code> from the terminal to see the error. <code>runtime-requirements.txt</code> lists the package&apos;s required libraries. Keep both files when <Link href="/support">reporting a problem</Link>.</p>

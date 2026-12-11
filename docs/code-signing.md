@@ -26,10 +26,10 @@ signing or partial macOS credentials. Use ordinary CI builds for development.
 
 The release workflow supports two providers, in this order:
 
-1. **SignPath** — used when `SIGNPATH_API_TOKEN` is configured. Nodus is
-   applying to the [SignPath Foundation](https://signpath.org/), which provides
-   free code signing for open-source projects. The certificate is issued to
-   SignPath Foundation.
+1. **SignPath** — used when `SIGNPATH_API_TOKEN` is configured. The
+   [SignPath Foundation](https://signpath.org/) provides free code signing for
+   approved open-source projects. The certificate is issued to SignPath
+   Foundation.
 2. **PFX certificate** — used when the PFX secrets below are configured and
    SignPath is not.
 

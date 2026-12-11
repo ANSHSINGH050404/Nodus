@@ -10,12 +10,12 @@ import {
 test('published Windows installer and checksum use the same fixed release', () => {
   assert.equal(
     INSTALLER_URL,
-    'https://github.com/ANSHSINGH050404/Nodus/releases/download/v0.2.8/Nodus-Setup-0.2.8.exe',
+    'https://github.com/ANSHSINGH050404/Nodus/releases/download/v0.2.9/Nodus-Setup-0.2.9.exe',
   )
   assert.equal(CHECKSUM_URL, `${INSTALLER_URL}.sha256`)
   assert.equal(
     RELEASE_NOTES_URL,
-    'https://github.com/ANSHSINGH050404/Nodus/releases/tag/v0.2.8',
+    'https://github.com/ANSHSINGH050404/Nodus/releases/tag/v0.2.9',
   )
 })
 
@@ -25,13 +25,13 @@ test('other platforms point to published versioned packages and checksums', () =
     [
       {
         platform: 'macOS',
-        url: 'https://github.com/ANSHSINGH050404/Nodus/releases/download/v0.2.4/Nodus-0.2.4-macOS-universal.dmg',
-        checksumUrl: 'https://github.com/ANSHSINGH050404/Nodus/releases/download/v0.2.4/Nodus-0.2.4-macOS-universal.dmg.sha256',
+        url: 'https://github.com/ANSHSINGH050404/Nodus/releases/download/v0.2.9/Nodus-0.2.9-macOS-universal.dmg',
+        checksumUrl: 'https://github.com/ANSHSINGH050404/Nodus/releases/download/v0.2.9/Nodus-0.2.9-macOS-universal.dmg.sha256',
       },
       {
         platform: 'Linux',
-        url: 'https://github.com/ANSHSINGH050404/Nodus/releases/download/v0.2.8/Nodus-0.2.8-Linux-x86_64.tar.gz',
-        checksumUrl: 'https://github.com/ANSHSINGH050404/Nodus/releases/download/v0.2.8/Nodus-0.2.8-Linux-x86_64.tar.gz.sha256',
+        url: 'https://github.com/ANSHSINGH050404/Nodus/releases/download/v0.2.9/Nodus-0.2.9-Linux-x86_64.tar.gz',
+        checksumUrl: 'https://github.com/ANSHSINGH050404/Nodus/releases/download/v0.2.9/Nodus-0.2.9-Linux-x86_64.tar.gz.sha256',
       },
     ],
   )

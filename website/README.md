@@ -22,9 +22,10 @@ npm run verify:downloads
 ```
 
 Use `npm run start` to inspect the production site locally. Confirm that the
-header, hero, and closing Windows buttons resolve to the same installer and that
-platform downloads and checksums return files. The website checks do not verify
-installation or runtime behavior on macOS and Linux.
+header, hero, and closing download buttons lead to platform selection. Check
+that each platform links to its installation steps and that packages and
+checksums return files. The website checks do not verify native installation
+or runtime behavior.
 
 `test:browser` starts the prebuilt production server on port 3100 and checks all
 public routes on desktop and mobile Chromium, serious/critical axe findings,

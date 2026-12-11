@@ -11,6 +11,18 @@ export default function ChangelogPage() {
       <article>
         <h2>Version {RELEASE_VERSION}</h2>
         <section className="download-row">
+          <h3>A smoother start and safer closing</h3>
+          <ul>
+            <li>Pending edits are saved before a window closes. Save failures and conflicts keep the window open for review.</li>
+            <li>Application quit attempts to save every open note, even when another note cannot be saved.</li>
+            <li>New notes open in a writable mode with the editor focused, including when the previous note was in Reading mode.</li>
+            <li>Website downloads lead to the correct platform package, with installation, workspace creation, and first-note guidance.</li>
+          </ul>
+          <p>This release includes Windows x64, universal macOS, and Linux x86-64 (Ubuntu 22.04+, glibc 2.35+). The Windows installer is unsigned with maintainer approval. The macOS app is ad-hoc signed without Apple notarization and may be blocked on first launch. Review the <Link href="/guide">installation guide</Link> before installing.</p>
+          <p>Windows users on 0.2.2 or newer can update from inside Nodus. Users on 0.2.0 or 0.2.1 need a manual installation once. macOS and Linux updates use manual installation.</p>
+        </section>
+        <h2>Version 0.2.8</h2>
+        <section className="download-row">
           <h3>Find, themes, and a calmer Settings page</h3>
           <ul>
             <li>Find and replace in the active note with highlighted matches, wrapping next/previous navigation, and Replace All as a single undo step.</li>

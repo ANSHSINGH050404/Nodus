@@ -39,7 +39,7 @@ test('help links lead to useful pages and downloads stay external', async ({ pag
   await expect(page.getByRole('heading', { name: 'Get help with Nodus.' })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Open a bug report on GitHub' })).toHaveAttribute('href', /github.com.*issues\/new/)
   await page.getByRole('link', { name: 'Downloads', exact: true }).click()
-  await expect(page.getByRole('link', { name: 'Download installer for Windows' })).toHaveAttribute('href', 'https://github.com/ANSHSINGH050404/Nodus/releases/download/v0.2.8/Nodus-Setup-0.2.8.exe')
+  await expect(page.getByRole('link', { name: 'Download installer for Windows' })).toHaveAttribute('href', 'https://github.com/ANSHSINGH050404/Nodus/releases/download/v0.2.9/Nodus-Setup-0.2.9.exe')
   await expect(page.getByRole('link', { name: 'Download unsigned Windows preview', exact: true })).toHaveCount(0)
 })
 
