@@ -183,7 +183,7 @@ jobs:
           'Unsigned development installer. This is not a signed stable release. Windows may warn about an unknown publisher.' | Set-Content dist/DEVELOPMENT-BUILD.txt
           ./installer/verify-install.ps1 -Installer $installer
       - name: Upload verified development installer
-        uses: actions/upload-artifact@v7.0.2
+        uses: actions/upload-artifact@v7
         with:
           name: nodus-windows-development
           path: |
@@ -194,7 +194,7 @@ jobs:
           retention-days: 14
       - name: Retain development installer smoke logs
         if: always()
-        uses: actions/upload-artifact@v7.0.2
+        uses: actions/upload-artifact@v7
         with:
           name: windows-development-install-logs
           path: ${{ runner.temp }}/nodus-install-smoke/**/*.log
