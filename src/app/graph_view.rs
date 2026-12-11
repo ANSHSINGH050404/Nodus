@@ -264,8 +264,11 @@ impl NodusRoot {
                 continue;
             };
             let (x, y) = camera.screen(position);
-            let radius = (3.5 + (node.degree as f32).sqrt() * 1.2).min(10.0)
-                * self.graph_camera_zoom.sqrt().clamp(0.7, 1.6);
+            let radius = if node.degree == 0 {
+                2.4
+            } else {
+                (3.5 + (node.degree as f32).sqrt() * 1.2).min(10.0)
+            } * self.graph_camera_zoom.sqrt().clamp(0.7, 1.6);
             node_obstacles.push((
                 x - radius - 2.0,
                 y - radius - 2.0,
@@ -330,7 +333,13 @@ impl NodusRoot {
                             .bg(if selected || hot {
                                 theme.accent
                             } else {
-                                theme.fg.opacity(if related { 0.85 } else { 0.6 })
+                                theme.fg.opacity(if related {
+                                    0.85
+                                } else if node.degree == 0 {
+                                    0.28
+                                } else {
+                                    0.65
+                                })
                             })
                             .when(dimmed, |node| node.opacity(0.25))
                             .when(selected, |node| {
@@ -356,15 +365,26 @@ impl NodusRoot {
         for node in &graph.nodes {
             *title_counts.entry(node.title.as_str()).or_insert(0usize) += 1;
         }
+        let overview = self.graph_camera_zoom < 1.6;
+        let label_budget = ((camera.width * camera.height / 50_000.0) as usize).clamp(6, 18);
+        let mut overview_labels = 0;
         for (priority, _, index, x, y, radius) in label_candidates {
             let node = &graph.nodes[index];
+            if overview && priority == 3 && (node.degree < 2 || overview_labels >= label_budget) {
+                continue;
+            }
             let title = if title_counts[node.title.as_str()] > 1 {
                 node.note.as_path().with_extension("").display().to_string()
             } else {
                 node.title.clone()
             };
-            let text = clipped_title(&title);
-            let width = (text.chars().count() as f32 * 7.0 + 8.0).clamp(40.0, 190.0);
+            let text = if priority <= 1 {
+                title
+            } else {
+                clipped_title(&title)
+            };
+            let width = (text.chars().count() as f32 * 7.0 + 8.0)
+                .clamp(40.0, if priority <= 1 { 320.0 } else { 190.0 });
             let placement = LabelPlacement {
                 x,
                 y,
@@ -374,6 +394,9 @@ impl NodusRoot {
             }
             .place(camera, &occupied, &node_obstacles);
             if let Some((lx, ly)) = placement {
+                if priority == 3 {
+                    overview_labels += 1;
+                }
                 occupied.push((lx - 3.0, ly - 2.0, width + 6.0, 22.0));
                 elements.push(
                     div()
@@ -401,77 +424,122 @@ impl NodusRoot {
             }
         }
 
-        let header =
-            div()
-                .min_h(px(44.0))
-                .px(px(14.0))
-                .py(px(7.0))
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .border_b_1()
-                .border_color(theme.border)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(9.0))
-                        .child(icon("network", 15.0, theme.accent))
-                        .child(div().text_sm().child(if self.graph_local {
-                            "Local graph"
+        let compact_button = |id, label: &str, selected| {
+            secondary_button(id, label, theme)
+                .min_h_0()
+                .h(px(26.0))
+                .py_0()
+                .px(px(10.0))
+                .text_xs()
+                .rounded(px(4.0))
+                .border_color(theme::hsla(0.0, 0.0, 0.0, 0.0))
+                .bg(if selected {
+                    theme.overlay
+                } else {
+                    theme::hsla(0.0, 0.0, 0.0, 0.0)
+                })
+                .text_color(if selected { theme.fg } else { theme.muted })
+        };
+        let header = div()
+            .min_h(px(40.0))
+            .flex_shrink_0()
+            .px(px(16.0))
+            .py(px(4.0))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child("Graph"),
+                    )
+                    .child(div().text_xs().text_color(theme.muted).child(
+                        if self.graph_total_nodes > graph.nodes.len() {
+                            format!(
+                                "{} of {} notes · {} links",
+                                graph.nodes.len(),
+                                self.graph_total_nodes,
+                                graph.edges.len()
+                            )
                         } else {
-                            "Graph"
+                            format!("{} notes · {} links", graph.nodes.len(), graph.edges.len())
+                        },
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .when(self.graph_local, |controls| {
+                        controls.children((1..=3).map(|depth| {
+                            secondary_button(("graph-depth", depth), depth.to_string(), theme)
+                                .min_h_0()
+                                .h(px(26.0))
+                                .py_0()
+                                .px(px(8.0))
+                                .text_xs()
+                                .bg(if self.graph_depth == depth {
+                                    theme.surface_2
+                                } else {
+                                    theme.bg
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.graph_depth = depth;
+                                    this.graph_cache = None;
+                                    cx.notify();
+                                }))
                         }))
-                        .child(div().text_xs().text_color(theme.muted).child(format!(
-                            "{} of {} notes · {} links",
-                            graph.nodes.len(),
-                            self.graph_total_nodes,
-                            graph.edges.len()
-                        ))),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .when(self.graph_local, |controls| {
-                            controls.children((1..=3).map(|depth| {
-                                secondary_button(("graph-depth", depth), depth.to_string(), theme)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.graph_depth = depth;
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .p(px(2.0))
+                            .rounded(px(5.0))
+                            .bg(theme.surface_2)
+                            .child(
+                                compact_button("graph-local", "Local", self.graph_local).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.graph_local = true;
                                         this.graph_cache = None;
+                                        window.focus(&this.graph_focus);
                                         cx.notify();
-                                    }))
-                            }))
-                        })
-                        .child(secondary_button("graph-local", "Local", theme).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.graph_local = true;
-                                this.graph_cache = None;
-                                window.focus(&this.graph_focus);
-                                cx.notify();
-                            }),
-                        ))
-                        .child(secondary_button("graph-global", "Global", theme).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.graph_local = false;
-                                this.graph_cache = None;
-                                window.focus(&this.graph_focus);
-                                cx.notify();
-                            }),
-                        ))
-                        .child(
-                            secondary_button("graph-fit", "Fit", theme)
-                                .on_click(cx.listener(|this, _, _, cx| this.fit_graph(cx))),
-                        )
-                        .child(icon_button("graph-close", "x", false, theme).on_click(
-                            cx.listener(|this, _, window, cx| {
+                                    }),
+                                ),
+                            )
+                            .child(
+                                compact_button("graph-global", "Global", !self.graph_local)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.graph_local = false;
+                                        this.graph_cache = None;
+                                        window.focus(&this.graph_focus);
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        compact_button("graph-fit", "Fit", false)
+                            .on_click(cx.listener(|this, _, _, cx| this.fit_graph(cx))),
+                    )
+                    .child(
+                        icon_button_with_tooltip("graph-close", "x", "Close graph", false, theme)
+                            .size(px(28.0))
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_graph(&ToggleGraph, window, cx)
-                            }),
-                        )),
-                );
+                            })),
+                    ),
+            );
 
         let viewport = self.graph_viewport.clone();
         let has_focus = focused.is_some();

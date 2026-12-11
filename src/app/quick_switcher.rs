@@ -148,6 +148,7 @@ fn render_quick_switcher_row(
         }))
         .on_click(cx.listener(move |this, _, window, cx| {
             this.dismiss_modal(window, cx);
+            this.graph_open = false;
             this.open_note(clicked.clone(), true, window, cx);
         }))
         .px(px(10.0))
@@ -413,6 +414,7 @@ impl NodusRoot {
             self.dismiss_modal(window, cx);
             self.quick_switcher_filter.clear();
             self.quick_switcher_selected = 0;
+            self.graph_open = false;
             self.open_note(note.clone(), true, window, cx);
         }
     }

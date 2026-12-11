@@ -95,55 +95,22 @@ fn render_activity_rail(
     cx: &mut Context<NodusRoot>,
 ) -> impl IntoElement {
     let theme = root.theme;
-    let mode_button = |id: &'static str,
-                       target: SidebarMode,
-                       glyph: &'static str,
-                       label: &'static str| {
-        div()
-            .id(id)
-            .tab_index(0)
-            .key_context("NodusControl")
-            .border_1()
-            .border_color(hsla(0.0, 0.0, 0.0, 0.0))
-            .focus(|style| style.border_color(theme.fg))
-            .w_full()
-            .min_h(px(44.0))
-            .rounded(px(5.0))
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(3.0))
-            .cursor_pointer()
-            .when(mode == target && root.sidebar_open, |el| {
-                el.bg(theme.accent_soft)
-            })
-            .hover(|style| style.bg(theme.surface_hover))
-            .child(icon(
-                glyph,
-                16.0,
-                if mode == target && root.sidebar_open {
-                    theme.accent
-                } else {
-                    theme.muted
-                },
-            ))
-            .when(root.sidebar_open, |el| {
-                el.child(div().text_xs().text_color(theme.muted).child(label))
-            })
-            .on_click(
-                cx.listener(move |this, _, window, cx| this.set_sidebar_mode(target, window, cx)),
-            )
+    let mode_button = |id, target, glyph, label| {
+        icon_button_with_tooltip(id, glyph, label, root.sidebar_open && mode == target, theme)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.set_sidebar_mode(target, window, cx);
+            }))
     };
     div()
         .w(px(crate::app::theme::RAIL_WIDTH))
         .h_full()
-        .py(px(7.0))
+        .px(px(6.0))
+        .py(px(8.0))
         .bg(theme.surface)
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(5.0))
+        .gap(px(6.0))
         .child(mode_button(
             "rail-files",
             SidebarMode::Files,
@@ -154,78 +121,24 @@ fn render_activity_rail(
             "rail-search",
             SidebarMode::Search,
             "search",
-            "Search",
+            "Search notes",
         ))
         .child(mode_button("rail-tags", SidebarMode::Tags, "tag", "Tags"))
-        .child(rail_button(
-            "rail-graph",
-            "network",
-            "Graph",
-            root.graph_open,
-            theme,
-            cx,
-            |this, window, cx| this.toggle_graph(&ToggleGraph, window, cx),
-        ))
+        .child(
+            icon_button_with_tooltip("rail-graph", "network", "Graph", root.graph_open, theme)
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.toggle_graph(&ToggleGraph, window, cx)),
+                ),
+        )
         .child(div().flex_1())
-        .child(rail_button(
-            "rail-bookmarks",
-            "bookmark",
-            "Bookmarks",
-            false,
-            theme,
-            cx,
-            |this, window, cx| this.show_bookmarks(window, cx),
-        ))
-        .child(rail_button(
-            "rail-settings",
-            "settings",
-            "Settings",
-            false,
-            theme,
-            cx,
-            |this, window, cx| this.show_settings(window, cx),
-        ))
-}
-
-/// Labeled activity-rail button: icon over a caption, accent when active.
-/// The caption keeps first-run discoverability without relying on tooltips.
-fn rail_button<F>(
-    id: &'static str,
-    glyph: &'static str,
-    label: &'static str,
-    active: bool,
-    theme: Theme,
-    cx: &mut Context<NodusRoot>,
-    handler: F,
-) -> gpui::Stateful<gpui::Div>
-where
-    F: Fn(&mut NodusRoot, &mut Window, &mut Context<NodusRoot>) + 'static,
-{
-    div()
-        .id(id)
-        .tab_index(0)
-        .key_context("NodusControl")
-        .border_1()
-        .border_color(hsla(0.0, 0.0, 0.0, 0.0))
-        .focus(|style| style.border_color(theme.fg))
-        .w_full()
-        .min_h(px(44.0))
-        .rounded(px(5.0))
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(3.0))
-        .cursor_pointer()
-        .when(active, |el| el.bg(theme.accent_soft))
-        .hover(|style| style.bg(theme.surface_hover))
-        .child(icon(
-            glyph,
-            16.0,
-            if active { theme.accent } else { theme.muted },
-        ))
-        .child(div().text_xs().text_color(theme.muted).child(label))
-        .on_click(cx.listener(move |this, _, window, cx| handler(this, window, cx)))
+        .child(
+            icon_button_with_tooltip("rail-bookmarks", "bookmark", "Bookmarks", false, theme)
+                .on_click(cx.listener(|this, _, window, cx| this.show_bookmarks(window, cx))),
+        )
+        .child(
+            icon_button_with_tooltip("rail-settings", "settings", "Settings", false, theme)
+                .on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))),
+        )
 }
 
 fn render_sidebar_header(
@@ -706,8 +619,18 @@ fn render_tree_row(
     let row_path_move = row_path.clone();
     let row_path_up = row_path.clone();
 
+    let entry_tip = row.path.to_string_lossy().into_owned();
     div()
         .id(("tree-row", idx))
+        .when(!popup_open && drag_source.is_none(), |el| {
+            el.tooltip(move |_, cx| {
+                cx.new(|_| crate::app::components::LabelTooltip {
+                    label: entry_tip.clone(),
+                    theme,
+                })
+                .into()
+            })
+        })
         .group(group.clone())
         .w_full()
         .rounded(px(4.0))
@@ -803,8 +726,8 @@ fn render_tree_row(
         .child(
             div()
                 .flex_1()
-                .overflow_hidden()
-                .whitespace_nowrap()
+                .min_w_0()
+                .truncate()
                 .text_sm()
                 .font_weight(if is_active || kind == FileKind::Folder {
                     gpui::FontWeight::MEDIUM
@@ -865,7 +788,7 @@ mod layout_tests {
 
     #[test]
     fn compact_windows_leave_room_for_the_note_without_losing_panel_preferences() {
-        assert_eq!(fitted_sidebar_width(232.0, 720.0), 184.0);
+        assert_eq!(fitted_sidebar_width(232.0, 720.0), 196.0);
         assert_eq!(fitted_sidebar_width(232.0, 1280.0), 232.0);
         assert_eq!(fitted_sidebar_width(480.0, 1280.0), 480.0);
         assert_eq!(fitted_sidebar_width(232.0, 480.0), 180.0);

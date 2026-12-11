@@ -277,14 +277,19 @@ fn component_seeds(
     let mut positions = BTreeMap::new();
     for (index, group) in groups.iter().enumerate() {
         if group.len() == 1 {
-            let angle =
-                (index - connected) as f32 * std::f32::consts::TAU / isolate_count.max(1) as f32;
+            // Equal-radius seeds preserve a hollow ring under the symmetric
+            // forces. A sunflower distribution fills the available area while
+            // keeping placement deterministic and independent of frame timing.
+            let isolated_index = (index - connected) as f32;
+            let angle = isolated_index * 2.399_963_1;
+            let radius =
+                isolate_orbit * ((isolated_index + 0.5) / isolate_count.max(1) as f32).sqrt();
             let point = if groups.len() == 1 {
                 CENTER
             } else {
                 Point::new(
-                    CENTER.x + isolate_orbit * angle.cos(),
-                    CENTER.y + isolate_orbit * angle.sin(),
+                    CENTER.x + radius * angle.cos(),
+                    CENTER.y + radius * angle.sin(),
                 )
             };
             positions.insert(group[0].clone(), point);
@@ -337,6 +342,45 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn isolated_notes_do_not_form_a_hollow_ring() {
+        let mut fixture = graph(73);
+        fixture.edges.clear();
+        for group in 0..2 {
+            for member in 1..16 {
+                fixture.edges.push(GraphEdge {
+                    source: fixture.nodes[group * 16].note.clone(),
+                    target: fixture.nodes[group * 16 + member].note.clone(),
+                });
+            }
+        }
+        for member in 1..8 {
+            fixture.edges.push(GraphEdge {
+                source: fixture.nodes[member].note.clone(),
+                target: fixture.nodes[member + 1].note.clone(),
+            });
+        }
+        assert_eq!(fixture.edges.len(), 37);
+        let mut simulation = GraphSimulation::new();
+        simulation.reconcile(&fixture);
+        for _ in 0..600 {
+            simulation.step(1.0 / 60.0);
+        }
+        let radii: Vec<_> = fixture.nodes[32..]
+            .iter()
+            .map(|node| {
+                let point = simulation.position(&node.note).unwrap();
+                (point.x - CENTER.x).hypot(point.y - CENTER.y)
+            })
+            .collect();
+        let min = radii.iter().copied().fold(f32::MAX, f32::min);
+        let max = radii.iter().copied().fold(0.0_f32, f32::max);
+        assert!(
+            max - min > max * 0.35,
+            "isolated notes must occupy an area, not a perimeter: min={min:.1}, max={max:.1}"
+        );
     }
 
     #[test]

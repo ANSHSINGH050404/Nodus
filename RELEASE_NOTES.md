@@ -1,48 +1,33 @@
-# Nodus 0.2.10
+# Nodus 0.2.11
 
-A clearer native workspace, faster access to actions, and safer everyday editing.
+Corrections to graph presentation and workspace navigation following 0.2.10.
 
-Published without verified publisher signing, with maintainer approval. The
-Windows installer is unsigned and may show an unknown-publisher or SmartScreen
-warning. The macOS app is ad-hoc signed, is not Apple-notarized, and may be
-blocked by Gatekeeper. Verify the adjacent SHA-256 checksum before installing.
-See the [installation guide](https://nodus-pi-sand.vercel.app/guide) for platform
-steps.
+## Changes
 
-## Interface and navigation
+- Replace wrapping navigation captions with a compact icon rail and full-label
+  tooltips. Long workspace names use ellipses, and entries have full-path
+  tooltips instead of hard-cut names.
+- Give the active note path the available header width. Hide writing-mode and
+  backlink controls while the graph is displayed.
+- Give the graph its own active tab. Closing it returns to the current note;
+  Ctrl/Cmd+W no longer closes a background note while viewing the graph.
+- Return to note content when selecting a note tab, choosing a note in the
+  explorer, Quick Switcher, or workspace search, or switching tabs by keyboard.
+- Distribute unlinked notes across an area instead of forcing them onto a large
+  perimeter circle. A 73-note, 37-link regression fixture covers this behavior.
+- Reduce overview label density and emphasize connected notes. Zooming and
+  focusing reveal more labels. All notes remain in the graph.
+- Use compact graph controls with a visible Local/Global selection.
 
-- More consistent controls, spacing, typography, and selected states across the
-  light and dark themes, with contrast regression coverage.
-- Labeled workspace navigation and writing-mode controls, a visible command
-  palette action, and a compact navigation rail when the sidebar is collapsed.
-- An explorer that adapts to smaller windows while preserving its saved width.
-  Open tabs scroll horizontally, and long titles retain their full-path tooltips.
-- Search results scroll independently of the search field. Empty states offer a
-  useful next step, and search pickers support Page Up and Page Down.
-- A broader command palette with keyword matching and shortcut hints. Quick
-  Switcher ranks note matches and offers note creation from the current query.
-- F6 and Shift+F6 enter control navigation; Tab and Shift+Tab move between shared
-  controls. Dialog traversal stays inside the dialog, controls show keyboard
-  focus, and Escape returns to the active editor.
-- Clearer save, conflict, missing-note, and notification feedback.
+## Signing and installation
 
-## Editing and file safety
+Published using the same signing status approved for the previous release.
+The Windows installer is unsigned and may show an unknown-publisher or
+SmartScreen warning. The universal macOS app is ad-hoc signed without Apple
+notarization and may be blocked by Gatekeeper. Verify the adjacent SHA-256
+checksum and follow the [installation guide](https://nodus-pi-sand.vercel.app/guide).
 
-- Track IME composition ranges and UTF-16 selections, and defer autosave until
-  composition finishes.
-- Preserve local Markdown destinations through note renames and moves. Incoming
-  link writes check content revisions, and unsupported folder or attachment
-  operations refuse changes that would silently break links.
-- Extract links and tags with Markdown code ranges, and keep YAML tag lists
-  scoped to the tags property.
-- Refresh workspace snapshots off the UI thread, discard stale results, and
-  retain deleted open notes in Recovery and Trash.
-- Check for a clean Git worktree before syncing and provide actionable failure
-  feedback.
-
-## Updating
-
-Save your work and keep a separate backup before installing an update. Windows
-0.2.2 and newer support the in-app updater once the installer is published.
-Windows 0.2.0 and 0.2.1 require manual installation once. macOS and Linux use
-manual installation. Workspace notes and attachments remain ordinary files.
+Windows 0.2.2 and newer support in-app updates. Windows 0.2.0 and 0.2.1 require
+manual installation once. macOS and Linux use manual installation. Notes and
+attachments remain ordinary files in the workspace; this update introduces no
+workspace metadata or note-format migration.

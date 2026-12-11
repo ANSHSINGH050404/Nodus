@@ -1479,10 +1479,12 @@ impl NodusRoot {
             }
             FileKind::Note => {
                 if let Some(note) = NoteId::parse(relative) {
+                    self.graph_open = false;
                     self.open_note(note, true, window, cx);
                 }
             }
             FileKind::Image => {
+                self.graph_open = false;
                 self.open_image(relative, window, cx);
             }
             FileKind::Other => {
@@ -2391,12 +2393,20 @@ impl NodusRoot {
     }
 
     pub fn close_active_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.graph_open {
+            self.toggle_graph(&ToggleGraph, window, cx);
+            return;
+        }
         if let Some(key) = self.active_tab.clone() {
             self.close_tab_by_key(&key, window, cx);
         }
     }
 
     pub fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.graph_open && !self.open_tabs.is_empty() {
+            self.toggle_graph(&ToggleGraph, window, cx);
+            return;
+        }
         if self.open_tabs.len() <= 1 {
             return;
         }
@@ -2412,6 +2422,10 @@ impl NodusRoot {
     }
 
     pub fn prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.graph_open && !self.open_tabs.is_empty() {
+            self.toggle_graph(&ToggleGraph, window, cx);
+            return;
+        }
         if self.open_tabs.len() <= 1 {
             return;
         }
@@ -2471,8 +2485,13 @@ impl NodusRoot {
         cx.notify();
     }
 
-    pub fn toggle_graph(&mut self, _: &ToggleGraph, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn toggle_graph(&mut self, _: &ToggleGraph, window: &mut Window, cx: &mut Context<Self>) {
         self.graph_open = !self.graph_open;
+        if self.graph_open {
+            window.focus(&self.graph_focus);
+        } else {
+            self.focus_active_editor(window, cx);
+        }
         self.save_session_state(cx);
         cx.notify();
     }
@@ -3878,8 +3897,7 @@ impl NodusRoot {
                                     .min_w_0()
                                     .text_sm()
                                     .text_color(self.theme.fg)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
+                                    .truncate()
                                     .child(ws_name),
                             )
                             .child(icon("chevron-down", 12.0, self.theme.dim)),
@@ -3918,11 +3936,9 @@ impl NodusRoot {
                     .id("hdr-active-path")
                     .flex_1()
                     .min_w_0()
-                    .max_w(px(180.0))
-                    .text_sm()
+                    .text_xs()
                     .text_color(self.theme.muted)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
+                    .truncate()
                     .tooltip(move |_, cx| {
                         cx.new(|_| crate::app::components::LabelTooltip {
                             label: path_tip.to_string(),
@@ -3937,7 +3953,7 @@ impl NodusRoot {
                     .flex()
                     .items_center()
                     .gap(px(3.0))
-                    .when(self.active_note().is_some(), |el| {
+                    .when(self.active_note().is_some() && !self.graph_open, |el| {
                         // Document-mode segmented control. Only the active
                         // segment carries its text label; inactive segments
                         // are icon-only with tooltips. That keeps the
@@ -4050,18 +4066,22 @@ impl NodusRoot {
                                 ),
                         )
                     })
-                    .child(
-                        icon_button_with_tooltip(
-                            "hdr-backlinks",
-                            "link",
-                            "Toggle backlinks",
-                            self.backlinks_open,
-                            self.theme,
+                    .when(!self.graph_open, |el| {
+                        el.child(
+                            icon_button_with_tooltip(
+                                "hdr-backlinks",
+                                "link",
+                                "Toggle backlinks",
+                                self.backlinks_open,
+                                self.theme,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.toggle_backlinks(&ToggleBacklinks, window, cx)
+                                },
+                            )),
                         )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_backlinks(&ToggleBacklinks, window, cx)
-                        })),
-                    )
+                    })
                     .when(update_active, |el| {
                         el.child(
                             icon_button_with_tooltip(
@@ -4116,7 +4136,7 @@ impl NodusRoot {
             .flex()
             .flex_col()
             .bg(self.theme.bg)
-            .when(!self.open_tabs.is_empty(), |el| {
+            .when(!self.open_tabs.is_empty() || self.graph_open, |el| {
                 el.child(self.render_tab_bar(cx))
             })
             .child(self.render_active_content(window, cx))
@@ -4134,9 +4154,43 @@ impl NodusRoot {
             .flex()
             .items_center()
             .overflow_x_scroll()
+            .when(self.graph_open, |bar| {
+                bar.child(
+                    div()
+                        .h_full()
+                        .flex_shrink_0()
+                        .px(px(12.0))
+                        .border_r_1()
+                        .border_color(self.theme.border)
+                        .bg(self.theme.bg)
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(icon("network", 14.0, self.theme.accent))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .child("Graph"),
+                        )
+                        .child(
+                            icon_button_with_tooltip(
+                                "graph-tab-close",
+                                "x",
+                                "Close graph (Ctrl/Cmd+W)",
+                                false,
+                                self.theme,
+                            )
+                            .size(px(24.0))
+                            .on_click(cx.listener(
+                                |this, _, window, cx| this.toggle_graph(&ToggleGraph, window, cx),
+                            )),
+                        ),
+                )
+            })
             .children(self.open_tabs.iter().enumerate().map(|(idx, tab)| {
                 let key = tab.key();
-                let is_active = active_key.as_ref() == Some(&key);
+                let is_active = !self.graph_open && active_key.as_ref() == Some(&key);
                 let is_dirty = tab.is_dirty(cx);
                 let title: SharedString = tab.title().into();
                 let close_key = key.clone();
@@ -4191,6 +4245,7 @@ impl NodusRoot {
                         }
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        this.graph_open = false;
                         this.active_tab = Some(select_key.clone());
                         if let Some(note) = select_key.note() {
                             this.selected_entry = Some(note.as_path().to_path_buf());

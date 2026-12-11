@@ -4,11 +4,21 @@ Use a new version. Published assets are immutable. Release workflows refuse to
 replace files on a published GitHub release. The `docs/` directory is local and
 ignored by Git; this file keeps the publication instructions in the repository.
 
+## 0.2.11 follow-up release
+
+The maintainer requested a follow-up release of the graph and navigation
+corrections under the session's existing signing choice: unsigned Windows and
+ad-hoc-signed, unnotarized macOS packages on the normal release channel. The
+version-specific workflow exception now includes v0.2.11. Other tags still
+require signing credentials. Verify platform packages, installation and upgrade
+checks, startup checks, and checksums before publishing. Update advertised
+website downloads only after the packages are public.
+
 ## Approved unsigned 0.2.10 release
 
 The maintainer explicitly approved publishing Windows 0.2.10 unsigned and macOS
 0.2.10 ad-hoc signed without Apple notarization to the normal release channel.
-The version-specific workflow exception covers only v0.2.9 and v0.2.10; all other
+Version-specific exceptions are recorded in the release workflows; other
 stable tags still require publisher signing credentials. Release notes must
 state the signing status. Publish only after CI, package/runtime checks, Windows
 installation and historical-upgrade checks, and asset checksum verification pass.

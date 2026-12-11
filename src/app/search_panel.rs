@@ -387,6 +387,7 @@ impl NodusRoot {
             self.search_query.clear();
             self.search_results.clear();
             self.search_selected = 0;
+            self.graph_open = false;
             self.open_note(hit.note, true, window, cx);
         }
     }
