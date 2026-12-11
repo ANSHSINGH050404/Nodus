@@ -459,11 +459,28 @@ impl NodusRoot {
         let close_handle = cx.entity();
         window.on_window_should_close(cx, move |_, cx| {
             close_handle.update(cx, |this, cx| {
+                if !this.save_all_for_backup(cx) {
+                    return false;
+                }
                 this.capture_editor_positions(cx);
                 this.save_session_state(cx);
-            });
-            true
+                true
+            })
         });
+        cx.on_app_quit(|this, cx| {
+            let notes: Vec<_> = this
+                .open_tabs
+                .iter()
+                .filter_map(|tab| tab.note().map(|tab| tab.note.clone()))
+                .collect();
+            for note in notes {
+                this.save_note(&note, cx);
+            }
+            this.capture_editor_positions(cx);
+            this.save_session_state(cx);
+            async {}
+        })
+        .detach();
 
         window.set_window_title("Nodus");
         if let Some(path) = initial_workspace {
@@ -1730,7 +1747,10 @@ impl NodusRoot {
                         runtime.index.add(note_id.clone(), "");
                         runtime.developer.update_note(note_id.clone(), "");
                         self.dismiss_modal(window, cx);
-                        self.open_note(note_id, true, window, cx);
+                        self.reading_scroll.scroll_to_item(0);
+                        self.open_note_internal(note_id, false, true, cx);
+                        self.focus_active_editor(window, cx);
+                        self.save_session_state(cx);
                         self.push_toast(ToastKind::Success, "Note created", cx);
                     }
                     Err(err) => self.push_toast(ToastKind::Error, err.to_string(), cx),

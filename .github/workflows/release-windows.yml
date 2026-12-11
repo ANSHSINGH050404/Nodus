@@ -13,6 +13,7 @@ jobs:
   release:
     runs-on: windows-2025
     env:
+      NODUS_ALLOW_UNSIGNED_RELEASE: ${{ github.ref_name == 'v0.2.9' }}
       # SignPath is used when SIGNPATH_API_TOKEN is configured.
       SIGNPATH_CONFIGURED: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
       # A PFX certificate remains supported as a fallback.
@@ -42,7 +43,10 @@ jobs:
         shell: pwsh
         run: |
           if ($env:SIGNPATH_CONFIGURED -ne 'true' -and $env:PFX_SIGNING_CONFIGURED -ne 'true') {
-            throw 'Tagged releases require SignPath or PFX signing credentials. Use CI artifacts for unsigned development builds.'
+            if ($env:NODUS_ALLOW_UNSIGNED_RELEASE -ne 'true') {
+              throw 'Tagged releases require SignPath or PFX signing credentials. Use CI artifacts for unsigned development builds.'
+            }
+            Write-Output '::warning::The maintainer approved an unsigned v0.2.9 release. Windows may show an unknown-publisher warning.'
           }
 
       - name: Add Windows SDK shader compiler
@@ -118,6 +122,7 @@ jobs:
           ./installer/sign.ps1 'target\x86_64-pc-windows-msvc\release\nodus-updater.exe'
 
       - name: Verify both application signatures
+        if: env.SIGNPATH_CONFIGURED == 'true' || env.PFX_SIGNING_CONFIGURED == 'true'
         shell: pwsh
         run: |
           foreach ($name in @('nodus.exe', 'nodus-updater.exe')) {
@@ -181,11 +186,15 @@ jobs:
           $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  Nodus-Setup-$env:NODUS_VERSION.exe" | Set-Content "$installer.sha256" -Encoding ascii
 
-      - name: Verify signed installer and installed upgrade
+      - name: Verify installer and installed upgrade
         shell: pwsh
         run: |
           $installer = "dist\Nodus-Setup-$env:NODUS_VERSION.exe"
-          if ((Get-AuthenticodeSignature $installer).Status -ne 'Valid') { throw 'Installer signature is invalid' }
+          if ($env:SIGNPATH_CONFIGURED -eq 'true' -or $env:PFX_SIGNING_CONFIGURED -eq 'true') {
+            if ((Get-AuthenticodeSignature $installer).Status -ne 'Valid') { throw 'Installer signature is invalid' }
+          } elseif ($env:NODUS_ALLOW_UNSIGNED_RELEASE -ne 'true') {
+            throw 'Unsigned installer was not approved for this tag'
+          }
           ./installer/verify-install.ps1 -Installer $installer
 
       - name: Verify historical manual and helper upgrades

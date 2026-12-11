@@ -1,4 +1,5 @@
 import Image from 'next/image'
+import Link from 'next/link'
 export const metadata = { alternates: { canonical: '/' } }
 import {
   ArrowDownRight,
@@ -18,12 +19,8 @@ import QuickSwitcher from './quick-switcher'
 import SiteHeader from './site-header'
 import SoundInvite from './sound-invite'
 import {
-  CHECKSUM_URL,
   GITHUB_URL,
-  INSTALLER_URL,
-  INSTALLER_FILENAME,
   PLATFORM_DOWNLOADS,
-  RELEASE_NOTES_URL,
   RELEASE_VERSION,
 } from './release'
 
@@ -67,7 +64,7 @@ export default function Home() {
               V{RELEASE_VERSION} — AVAILABLE NOW
             </span>
             <span className="eyebrow-rule" aria-hidden="true" />
-            <span>WINDOWS 10 / 11 · X64</span>
+            <span>WINDOWS · MACOS · LINUX</span>
           </div>
 
           <h1 id="hero-title">
@@ -83,10 +80,10 @@ export default function Home() {
           </p>
 
           <div className="hero-actions">
-            <a className="button button-primary" href={INSTALLER_URL}>
-              <span>Download for Windows</span>
+            <Link className="button button-primary" href="/download">
+              <span>Download Nodus</span>
               <ArrowDownRight size={16} aria-hidden="true" />
-            </a>
+            </Link>
             <a className="button button-quiet" href="#workspace">
               <span>Explore the workspace</span>
               <ArrowDownRight size={15} aria-hidden="true" />
@@ -94,7 +91,7 @@ export default function Home() {
           </div>
 
           <div className="hero-under">
-            <span className="hero-meta">FREE · NO ACCOUNT · WINDOWS X64</span>
+            <span className="hero-meta">FREE · NO ACCOUNT · LOCAL FILES</span>
             <SoundInvite />
           </div>
         </div>
@@ -110,7 +107,7 @@ export default function Home() {
             </span>
             <span>Scroll to explore</span>
           </a>
-          <span className="hero-coord">SAMPLE VAULT / FIELD NOTES</span>
+          <span className="hero-coord">SAMPLE WORKSPACE / FIELD NOTES</span>
           <span className="hero-coord">NODUS · EST. 2026</span>
         </div>
       </section>
@@ -354,7 +351,7 @@ export default function Home() {
 
               <div className="vault-columns">
                 <div className="vault-files">
-                  <span className="vault-files-label">VAULT</span>
+                  <span className="vault-files-label">WORKSPACE</span>
                   <div className="tree-row tree-root">
                     <Folder size={14} aria-hidden="true" />
                     <span>field-notes</span>
@@ -472,16 +469,16 @@ export default function Home() {
             Nodus is under active development. The local-first core is taking shape,
             one thoughtful feature at a time.
           </p>
-          <a className="button button-primary button-large" href={INSTALLER_URL}>
-            <span>Download Nodus for Windows</span>
+          <Link className="button button-primary button-large" href="/download">
+            <span>Download Nodus</span>
             <ArrowDownRight size={17} aria-hidden="true" />
-          </a>
+          </Link>
           <div className="closing-meta">
             <span>
-              V{RELEASE_VERSION} · FREE · WINDOWS 10/11 X64 · NO ACCOUNT
+              FREE · WINDOWS / MACOS / LINUX · NO ACCOUNT
             </span>
             <span>
-              <a href={CHECKSUM_URL}>Verify checksum</a>
+              <Link href="/download">Packages and checksums</Link>
               <i>·</i>
               <a href="/changelog">
                 Changelog <ArrowUpRight size={11} aria-hidden="true" />
@@ -491,9 +488,9 @@ export default function Home() {
           <div className="install-guide" aria-labelledby="install-title">
             <h3 id="install-title">From download to your first note</h3>
             <ol>
-              <li>Save <code>{INSTALLER_FILENAME}</code> to your computer.</li>
-              <li>Open it from Downloads and follow the setup steps.</li>
-              <li>Launch Nodus and choose Open Workspace to select your notes folder.</li>
+              <li><Link href="/download">Choose the download for your platform</Link> and follow its installation steps.</li>
+              <li>Launch Nodus. Choose <strong>Create Workspace</strong> for a new folder, or <strong>Open Workspace</strong> for existing Markdown notes.</li>
+              <li>Use <strong>New Note</strong> or Ctrl/Cmd+N, enter a name, and start writing. Autosave saves after typing pauses; Ctrl/Cmd+S saves immediately.</li>
             </ol>
             <p className="install-note">
               The Windows installer is unsigned. Windows may show an unknown
@@ -512,10 +509,10 @@ export default function Home() {
                 </div>
               ))}
             </div>
-            <a href={`${RELEASE_NOTES_URL}#assets`}>
-              All release files and installation notes
+            <Link href="/guide">
+              Installation and first-note guide
               <ArrowUpRight size={12} aria-hidden="true" />
-            </a>
+            </Link>
           </div>
           <div className="closing-signoff" aria-hidden="true">
             <span>MARKDOWN IN</span>

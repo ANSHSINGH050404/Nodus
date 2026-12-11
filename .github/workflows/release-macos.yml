@@ -14,8 +14,10 @@ jobs:
     runs-on: macos-latest
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
+      NODUS_ALLOW_UNSIGNED_RELEASE: ${{ github.ref_name == 'v0.2.9' }}
       NODUS_MACOS_SIGNING_CONFIGURED: ${{ secrets.NODUS_MACOS_CERTIFICATE_P12_BASE64 != '' && secrets.NODUS_MACOS_CERTIFICATE_PASSWORD != '' }}
       NODUS_MACOS_NOTARY_CONFIGURED: ${{ secrets.NODUS_MACOS_APPLE_ID != '' && secrets.NODUS_MACOS_TEAM_ID != '' && secrets.NODUS_MACOS_NOTARY_PASSWORD != '' }}
+      NODUS_MACOS_CREDENTIALS_PRESENT: ${{ secrets.NODUS_MACOS_CERTIFICATE_P12_BASE64 != '' || secrets.NODUS_MACOS_CERTIFICATE_PASSWORD != '' || secrets.NODUS_MACOS_APPLE_ID != '' || secrets.NODUS_MACOS_TEAM_ID != '' || secrets.NODUS_MACOS_NOTARY_PASSWORD != '' }}
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -32,8 +34,15 @@ jobs:
       - name: Require Developer ID signing and notarization
         run: |
           if [[ "${NODUS_MACOS_SIGNING_CONFIGURED}" != "true" || "${NODUS_MACOS_NOTARY_CONFIGURED}" != "true" ]]; then
-            echo "Tagged releases require Developer ID signing and Apple notarization credentials. Use CI artifacts for development builds." >&2
-            exit 1
+            if [[ "${NODUS_MACOS_CREDENTIALS_PRESENT}" == "true" ]]; then
+              echo "Signing and notarization credentials are only partially configured." >&2
+              exit 1
+            fi
+            if [[ "${NODUS_ALLOW_UNSIGNED_RELEASE}" != "true" ]]; then
+              echo "Tagged releases require Developer ID signing and Apple notarization credentials. Use CI artifacts for development builds." >&2
+              exit 1
+            fi
+            echo "::warning::The maintainer approved an ad-hoc signed, unnotarized v0.2.9 release. macOS may block first launch."
           fi
 
       - uses: dtolnay/rust-toolchain@stable
@@ -117,6 +126,28 @@ jobs:
           for artifact in Nodus-*-macOS-*.dmg Nodus-*-macOS-*.zip; do
             shasum -a 256 "${artifact}" > "${artifact}.sha256"
           done
+
+      - name: Verify packaged app remains running
+        run: |
+          smoke_home="$(mktemp -d "${RUNNER_TEMP}/nodus-macos-home.XXXXXX")"
+          startup_log="${RUNNER_TEMP}/nodus-macos-startup.log"
+          HOME="${smoke_home}" ./dist/Nodus.app/Contents/MacOS/Nodus > "${startup_log}" 2>&1 &
+          app_pid=$!
+          trap 'kill "${app_pid}" 2>/dev/null || true; wait "${app_pid}" 2>/dev/null || true' EXIT
+          sleep 5
+          if ! kill -0 "${app_pid}" 2>/dev/null; then
+            cat "${startup_log}"
+            echo 'Packaged Nodus exited during startup.' >&2
+            exit 1
+          fi
+
+      - name: Retain macOS startup log
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: macos-startup-log
+          path: ${{ runner.temp }}/nodus-macos-startup.log
+          if-no-files-found: ignore
 
       - name: Publish draft GitHub release
         env:
