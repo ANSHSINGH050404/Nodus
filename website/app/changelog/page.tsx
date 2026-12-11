@@ -11,6 +11,18 @@ export default function ChangelogPage() {
       <article>
         <h2>Version {RELEASE_VERSION}</h2>
         <section className="download-row">
+          <h3>Graph and navigation corrections</h3>
+          <ul>
+            <li>A compact navigation rail with full-label tooltips, and more room for the active note path.</li>
+            <li>The graph has its own active tab. Closing it returns to the note instead of closing a background note.</li>
+            <li>Selecting a note through tabs, the explorer, Quick Switcher, or workspace search returns to note content.</li>
+            <li>Unlinked notes spread across the canvas rather than forming a large perimeter ring. Overview labels are quieter; zoom or focus a note to reveal more.</li>
+            <li>Compact graph controls show the current Local or Global selection clearly.</li>
+          </ul>
+          <p>Windows is unsigned with maintainer approval. The universal macOS app is ad-hoc signed without Apple notarization. Linux requires glibc 2.35 or newer. See the <Link href="/guide">installation guide</Link> and verify package checksums.</p>
+        </section>
+        <h2>Version 0.2.10</h2>
+        <section className="download-row">
           <h3>A clearer workspace and safer editing</h3>
           <ul>
             <li>Consistent light and dark themes, native typography, labeled navigation, and clearer writing modes.</li>
