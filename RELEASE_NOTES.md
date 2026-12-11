@@ -2,6 +2,13 @@
 
 A clearer native workspace, faster access to actions, and safer everyday editing.
 
+Published without verified publisher signing, with maintainer approval. The
+Windows installer is unsigned and may show an unknown-publisher or SmartScreen
+warning. The macOS app is ad-hoc signed, is not Apple-notarized, and may be
+blocked by Gatekeeper. Verify the adjacent SHA-256 checksum before installing.
+See the [installation guide](https://nodus-pi-sand.vercel.app/guide) for platform
+steps.
+
 ## Interface and navigation
 
 - More consistent controls, spacing, typography, and selected states across the
@@ -39,9 +46,3 @@ Save your work and keep a separate backup before installing an update. Windows
 0.2.2 and newer support the in-app updater once the installer is published.
 Windows 0.2.0 and 0.2.1 require manual installation once. macOS and Linux use
 manual installation. Workspace notes and attachments remain ordinary files.
-
-## Publication status
-
-Release preparation is in progress. Platform package checks and the signing
-status must be confirmed before this release is published. Existing public
-website downloads remain on 0.2.9 until verified 0.2.10 packages are available.

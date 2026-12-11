@@ -13,7 +13,7 @@ jobs:
   release:
     runs-on: windows-2025
     env:
-      NODUS_ALLOW_UNSIGNED_RELEASE: ${{ github.ref_name == 'v0.2.9' }}
+      NODUS_ALLOW_UNSIGNED_RELEASE: ${{ github.ref_name == 'v0.2.9' || github.ref_name == 'v0.2.10' }}
       # SignPath is used when SIGNPATH_API_TOKEN is configured.
       SIGNPATH_CONFIGURED: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
       # A PFX certificate remains supported as a fallback.
@@ -46,7 +46,7 @@ jobs:
             if ($env:NODUS_ALLOW_UNSIGNED_RELEASE -ne 'true') {
               throw 'Tagged releases require SignPath or PFX signing credentials. Use CI artifacts for unsigned development builds.'
             }
-            Write-Output '::warning::The maintainer approved an unsigned v0.2.9 release. Windows may show an unknown-publisher warning.'
+            Write-Output "::warning::The maintainer approved an unsigned $env:GITHUB_REF_NAME release. Windows may show an unknown-publisher warning."
           }
 
       - name: Add Windows SDK shader compiler

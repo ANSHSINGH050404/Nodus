@@ -14,7 +14,7 @@ jobs:
     runs-on: macos-latest
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
-      NODUS_ALLOW_UNSIGNED_RELEASE: ${{ github.ref_name == 'v0.2.9' }}
+      NODUS_ALLOW_UNSIGNED_RELEASE: ${{ github.ref_name == 'v0.2.9' || github.ref_name == 'v0.2.10' }}
       NODUS_MACOS_SIGNING_CONFIGURED: ${{ secrets.NODUS_MACOS_CERTIFICATE_P12_BASE64 != '' && secrets.NODUS_MACOS_CERTIFICATE_PASSWORD != '' }}
       NODUS_MACOS_NOTARY_CONFIGURED: ${{ secrets.NODUS_MACOS_APPLE_ID != '' && secrets.NODUS_MACOS_TEAM_ID != '' && secrets.NODUS_MACOS_NOTARY_PASSWORD != '' }}
       NODUS_MACOS_CREDENTIALS_PRESENT: ${{ secrets.NODUS_MACOS_CERTIFICATE_P12_BASE64 != '' || secrets.NODUS_MACOS_CERTIFICATE_PASSWORD != '' || secrets.NODUS_MACOS_APPLE_ID != '' || secrets.NODUS_MACOS_TEAM_ID != '' || secrets.NODUS_MACOS_NOTARY_PASSWORD != '' }}
@@ -42,7 +42,7 @@ jobs:
               echo "Tagged releases require Developer ID signing and Apple notarization credentials. Use CI artifacts for development builds." >&2
               exit 1
             fi
-            echo "::warning::The maintainer approved an ad-hoc signed, unnotarized v0.2.9 release. macOS may block first launch."
+            echo "::warning::The maintainer approved an ad-hoc signed, unnotarized ${GITHUB_REF_NAME} release. macOS may block first launch."
           fi
 
       - uses: dtolnay/rust-toolchain@stable
