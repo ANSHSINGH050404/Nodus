@@ -1,6 +1,7 @@
 //! Note identity and the pure text-editing buffer used by the editor.
 
 mod buffer;
+pub(crate) mod composition;
 
 pub use buffer::{EditKind, NoteBuffer};
 

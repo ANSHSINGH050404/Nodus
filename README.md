@@ -364,7 +364,7 @@ Open **Settings** from the header or Ctrl/Cmd+, to change the persisted theme, e
 
 Open **Bookmarks** from the header or Ctrl/Cmd+Shift+M to save the active note, selected folder, or current workspace search. Bookmarks are stored per workspace.
 
-Renaming or moving a Markdown note opens a preview of incoming WikiLink changes. Confirm to apply the checked changes and preserve note history. Relative Markdown/image paths are not rewritten by this operation; review them when moving notes between folders. Folder operations retain their existing behavior.
+Renaming or moving a Markdown note opens a preview of incoming WikiLink changes. Confirm to apply the checked changes and preserve note history. Local Markdown links, reference definitions, and image paths are adjusted when renaming or moving notes. Folder and attachment renames or moves are refused when they would break note links; move Markdown notes individually to use the rewrite preview.
 
 In Reading mode, hover over a resolved WikiLink or local Markdown note link to read a bounded note excerpt without navigating. Open unsaved target notes use their editor text.
 

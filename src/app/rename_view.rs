@@ -111,10 +111,10 @@ impl NodusRoot {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut panel=self.panel_shell("Rename or move note",format!("{} -> {}",plan.old,plan.new),cx)
-            .child(div().text_sm().text_color(self.theme.fg).child(format!("{} links in {} notes will be updated. Aliases, headings, and embeds are preserved.",plan.link_count(),plan.edits.iter().filter(|edit|edit.links>0).count())))
+            .child(div().text_sm().text_color(self.theme.fg).child(format!("{} links in {} notes will be updated. Labels, headings, and embeds are preserved.",plan.link_count(),plan.edits.iter().filter(|edit|edit.links>0).count())))
             .child(div().text_xs().text_color(self.theme.muted).child("Changed files are checked again before applying. Existing note history keeps the original contents."));
         if plan.old.parent() != plan.new.parent() {
-            panel = panel.child(div().text_xs().text_color(self.theme.muted).child("This updates WikiLinks. Relative Markdown links and image paths are unchanged; review them after moving."));
+            panel = panel.child(div().text_xs().text_color(self.theme.muted).child("Local Markdown links and image paths are adjusted to keep pointing to the same files."));
         }
         for (index, edit) in plan.edits.iter().filter(|edit| edit.links > 0).enumerate() {
             let note = edit.note.clone();

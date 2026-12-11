@@ -108,6 +108,7 @@ pub struct NoteTab {
     pub editor_subscription: Option<Subscription>,
     pub disk_mtime: Option<SystemTime>,
     pub disk_revision: [u8; 32],
+    pub disk_missing: bool,
     pub editor_mode: EditorMode,
     pub reading: bool,
     pub cursor: usize,

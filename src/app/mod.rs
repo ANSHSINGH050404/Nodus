@@ -18,6 +18,7 @@ mod properties_view;
 pub mod quick_switcher;
 pub mod reading;
 mod recovery_view;
+mod refresh;
 mod rename_view;
 mod resume_view;
 pub mod search_panel;
@@ -125,6 +126,7 @@ pub struct NodusRoot {
     backup_result: Option<PathBuf>,
     pub scanning: bool,
     load_request: u64,
+    refresh_request: u64,
     pub workspace_setup: WorkspaceSetup,
     pub setup_request: u64,
     pub previous_session: SessionState,
@@ -338,6 +340,7 @@ impl NodusRoot {
             backup_result: None,
             scanning: false,
             load_request: 0,
+            refresh_request: 0,
             workspace_setup: WorkspaceSetup::Welcome,
             setup_request: 0,
             previous_session: SessionState::default(),
@@ -1375,6 +1378,7 @@ impl NodusRoot {
                     editor_subscription: Some(editor_subscription),
                     disk_mtime: mtime,
                     disk_revision,
+                    disk_missing: false,
                     editor_mode: if self.live_preview {
                         EditorMode::LivePreview
                     } else {
@@ -1787,6 +1791,14 @@ impl NodusRoot {
                     self.push_toast(ToastKind::Error, "Name cannot be empty", cx);
                     return;
                 }
+                if let Err(error) = crate::note_rename::ensure_entry_relocation_safe(
+                    &root,
+                    runtime.index.links(),
+                    &relative,
+                ) {
+                    self.push_toast(ToastKind::Error, error.to_string(), cx);
+                    return;
+                }
                 match rename_entry(&root, &relative, new_name) {
                     Ok(new_rel) => {
                         self.remap_closed_paths(&relative, &new_rel, cx);
@@ -1809,60 +1821,6 @@ impl NodusRoot {
             return;
         };
         self.trash_workspace_entry(relative, window, cx);
-    }
-
-    pub fn refresh_workspace_sync(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_search_request = self.sidebar_search_request.wrapping_add(1);
-        self.sidebar_search_results.clear();
-        let query = self.sidebar_search_query.clone();
-        let Some(runtime) = &mut self.runtime else {
-            return;
-        };
-        match runtime.workspace.refresh() {
-            Ok(ws) => {
-                let (notes, unreadable) = ws.read_all_notes();
-                let note_text: HashMap<NoteId, String> = notes.iter().cloned().collect();
-                runtime.developer.rebuild_references(&notes);
-                runtime.index = NoteIndex::build(notes).into();
-                runtime.unreadable = unreadable;
-                runtime.workspace = ws;
-                for item in &mut self.open_tabs {
-                    let TabItem::Note(tab) = item else {
-                        continue;
-                    };
-                    let Some(text) = note_text.get(&tab.note) else {
-                        continue;
-                    };
-                    let path = runtime.workspace.note_path(&tab.note);
-                    let mtime = modified_time(&path);
-                    let revision = content_revision(text);
-                    if revision == tab.disk_revision {
-                        continue;
-                    }
-                    if let Some(editor) = &tab.editor {
-                        if editor.read(cx).is_dirty() {
-                            tab.conflict = Some(ConflictState {
-                                disk_text: text.clone(),
-                            });
-                        } else {
-                            editor.update(cx, |editor, _| {
-                                editor.reload(text.clone());
-                                editor.mark_saved();
-                            });
-                            tab.disk_mtime = mtime;
-                            tab.disk_revision = revision;
-                            tab.conflict = None;
-                        }
-                    }
-                }
-                self.rebuild_tree_rows();
-                cx.notify();
-            }
-            Err(err) => {
-                self.push_toast(ToastKind::Error, format!("Refresh failed: {err}"), cx);
-            }
-        }
-        self.schedule_sidebar_search(query, cx);
     }
 
     pub fn reveal_selected(&mut self, cx: &mut Context<Self>) {
@@ -1940,27 +1898,29 @@ impl NodusRoot {
         cx.spawn(async move |weak, cx| {
             let _lease = lease;
             let synced_root = root.clone();
-            let result = cx.background_executor().spawn(async move {
-                let pull = crate::process::background_command("git").args(["-C"]).arg(&root).args(["pull", "--rebase"]).env("GIT_TERMINAL_PROMPT", "0").output()?;
-                if !pull.status.success() { anyhow::bail!("pull failed"); }
-                let push = crate::process::background_command("git").args(["-C"]).arg(&root).args(["push"]).env("GIT_TERMINAL_PROMPT", "0").output()?;
-                if !push.status.success() { anyhow::bail!("push failed"); }
-                Ok::<(), anyhow::Error>(())
-            }).await;
+            let result = cx
+                .background_executor()
+                .spawn(async move { crate::process::sync_git_workspace(&root) })
+                .await;
             let _ = weak.update(cx, |this, cx| {
                 this.syncing = false;
-                if this.runtime.as_ref().is_some_and(|runtime| runtime.workspace.root() == synced_root) {
+                if this
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|runtime| runtime.workspace.root() == synced_root)
+                {
                     this.refresh_workspace_sync(cx);
                 }
                 match result {
                     Ok(()) => {
                         this.push_toast(ToastKind::Success, "Workspace synced", cx);
                     }
-                    Err(_) => this.push_toast(ToastKind::Error, "Git sync failed. Check the remote, credentials, and uncommitted changes in your Git client.", cx),
+                    Err(error) => this.push_toast(ToastKind::Error, error.to_string(), cx),
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     fn schedule_autosave(&mut self, note: NoteId, cx: &mut Context<Self>) {
@@ -2005,6 +1965,18 @@ impl NodusRoot {
                         if last_edit.is_some_and(|at| at.elapsed() < Duration::from_millis(600)) {
                             return true;
                         }
+                        if this.syncing {
+                            return true;
+                        }
+                        if this.open_tabs.iter().filter_map(TabItem::note).any(|tab| {
+                            tab.note == note
+                                && tab
+                                    .editor
+                                    .as_ref()
+                                    .is_some_and(|editor| editor.read(cx).is_composing())
+                        }) {
+                            return true;
+                        }
                         this.autosave_pending.remove(&note);
                         this.save_note(&note, cx);
                         false
@@ -2019,6 +1991,10 @@ impl NodusRoot {
     }
 
     fn save_note(&mut self, note: &NoteId, cx: &mut Context<Self>) -> bool {
+        if self.syncing {
+            self.push_toast(ToastKind::Info, "Saving is paused until Git sync finishes. Edits remain in the editor and recovery drafts.", cx);
+            return false;
+        }
         let Some((editor, expected_revision, conflict)) =
             self.open_tabs.iter().find_map(|tab| match tab {
                 TabItem::Note(tab) if &tab.note == note => {
@@ -2032,6 +2008,40 @@ impl NodusRoot {
         let Some(editor) = editor else {
             return false;
         };
+        if editor.read(cx).is_composing() {
+            self.push_toast(
+                ToastKind::Info,
+                "Finish text input before saving this note",
+                cx,
+            );
+            return false;
+        }
+        if self
+            .open_tabs
+            .iter()
+            .filter_map(TabItem::note)
+            .any(|tab| &tab.note == note && tab.disk_missing)
+        {
+            let Some(runtime) = &self.runtime else {
+                return false;
+            };
+            let result = crate::recovery::RecoveryStore::for_workspace(runtime.workspace.root())
+                .and_then(|store| store.capture_current_draft(note, editor.read(cx).text()));
+            return match result {
+                Ok(_) => {
+                    self.push_toast(ToastKind::Info, "This note is missing on disk. A recovery copy is saved in Recovery and Trash; restore it as a separate note.", cx);
+                    true
+                }
+                Err(error) => {
+                    self.push_toast(
+                        ToastKind::Error,
+                        format!("Could not preserve the missing note: {error}"),
+                        cx,
+                    );
+                    false
+                }
+            };
+        }
         let text = editor.read(cx).text().to_string();
         if !editor.read(cx).is_dirty() {
             return true;
@@ -2244,7 +2254,6 @@ impl NodusRoot {
         cx: &mut Context<Self>,
     ) {
         self.refresh_workspace_sync(cx);
-        self.push_toast(ToastKind::Info, "Workspace refreshed", cx);
     }
 
     pub fn open_new_note_modal(
@@ -2645,6 +2654,12 @@ impl NodusRoot {
         };
 
         let root = runtime.workspace.root().to_path_buf();
+        if let Err(error) =
+            crate::note_rename::ensure_entry_relocation_safe(&root, runtime.index.links(), &source)
+        {
+            self.push_toast(ToastKind::Error, error.to_string(), cx);
+            return;
+        }
         let result = move_entry(&root, &source, &target);
 
         match result {
@@ -4477,6 +4492,9 @@ impl NodusRoot {
         };
 
         let right_text: SharedString = match self.active_tab_item() {
+            Some(TabItem::Note(nt)) if nt.disk_missing => {
+                "Missing on disk - text retained in Recovery and Trash".into()
+            }
             Some(TabItem::Note(nt)) if nt.reading => {
                 "Reading view · read-only · Ctrl/Cmd+E to edit".into()
             }
@@ -4491,7 +4509,9 @@ impl NodusRoot {
                     .map(|e| e.line_col(cursor))
                     .unwrap_or((0, 0));
                 let words = editor.as_ref().map(|e| e.word_count()).unwrap_or(0);
-                let status = if nt.conflict.is_some() {
+                let status = if nt.disk_missing {
+                    "Missing on disk — copy retained in Recovery and Trash"
+                } else if nt.conflict.is_some() {
                     "Conflict"
                 } else if dirty {
                     "Unsaved"

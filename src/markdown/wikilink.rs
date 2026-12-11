@@ -1,8 +1,7 @@
 //! WikiLink extraction.
 //!
-//! Links are scanned line by line so fenced code blocks, frontmatter, and
-//! inline code can be skipped without a full Markdown parse. A WikiLink never
-//! spans a line.
+//! A Markdown parse excludes code and frontmatter before line-local link
+//! candidates enter the index. A WikiLink never spans a line.
 
 use std::ops::Range;
 
@@ -42,100 +41,29 @@ impl WikiLink {
 /// and YAML frontmatter.
 pub fn extract_wikilinks(text: &str) -> Vec<WikiLink> {
     let mut links = Vec::new();
-    let mut in_frontmatter = false;
-    let mut fence: Option<(char, usize)> = None;
-    let mut offset = 0usize;
-    let mut line_number = 0usize;
-
-    for line in text.split_inclusive('\n') {
-        let line_start = offset;
+    let excluded = super::source::excluded_ranges(text);
+    let mut offset = 0;
+    for (line_number, line) in text.split_inclusive('\n').enumerate() {
+        scan_line(
+            line.trim_end_matches(['\r', '\n']),
+            offset,
+            line_number,
+            &mut links,
+        );
         offset += line.len();
-        let without_newline = line.strip_suffix('\n').unwrap_or(line);
-        let line_text = without_newline
-            .strip_suffix('\r')
-            .unwrap_or(without_newline);
-        let trimmed = line_text.trim_start();
-
-        if line_number == 0 && trimmed == "---" {
-            in_frontmatter = true;
-            line_number += 1;
-            continue;
-        }
-        if in_frontmatter {
-            if trimmed == "---" || trimmed == "..." {
-                in_frontmatter = false;
-            }
-            line_number += 1;
-            continue;
-        }
-
-        if let Some((fence_char, fence_len)) = fence {
-            let run = trimmed.chars().take_while(|ch| *ch == fence_char).count();
-            if run >= fence_len && trimmed[run..].trim().is_empty() {
-                fence = None;
-            }
-            line_number += 1;
-            continue;
-        }
-        if let Some((fence_char, fence_len)) = opening_fence(trimmed) {
-            fence = Some((fence_char, fence_len));
-            line_number += 1;
-            continue;
-        }
-
-        scan_line(line_text, line_start, line_number, &mut links);
-        line_number += 1;
     }
-
+    links.retain(|link| {
+        !excluded
+            .iter()
+            .any(|range| range.start < link.range.end && link.range.start < range.end)
+    });
     links
-}
-
-fn opening_fence(trimmed: &str) -> Option<(char, usize)> {
-    let mut chars = trimmed.chars();
-    let first = chars.next()?;
-    if first != '`' && first != '~' {
-        return None;
-    }
-    let len = trimmed.chars().take_while(|ch| *ch == first).count();
-    if len < 3 {
-        return None;
-    }
-    // An info string is allowed after the fence.
-    Some((first, len))
 }
 
 fn scan_line(line: &str, line_start: usize, line_number: usize, links: &mut Vec<WikiLink>) {
     let bytes = line.as_bytes();
     let mut index = 0usize;
     while index < bytes.len() {
-        // Skip inline code spans. A run of N backticks is closed by N backticks.
-        if bytes[index] == b'`' {
-            let run = bytes[index..]
-                .iter()
-                .take_while(|byte| **byte == b'`')
-                .count();
-            let content_start = index + run;
-            let mut search = content_start;
-            let mut closed = None;
-            while search < bytes.len() {
-                if bytes[search] == b'`' {
-                    let close_run = bytes[search..]
-                        .iter()
-                        .take_while(|byte| **byte == b'`')
-                        .count();
-                    if close_run == run {
-                        closed = Some(search + close_run);
-                        break;
-                    }
-                    search += close_run;
-                } else {
-                    search += 1;
-                }
-            }
-            index = closed.unwrap_or(content_start);
-            continue;
-        }
-
         let embed = bytes[index] == b'!' && bytes.get(index + 1) == Some(&b'[');
         let bracket_start = if embed { index + 1 } else { index };
         if bytes.get(bracket_start) == Some(&b'[')
@@ -230,6 +158,19 @@ pub fn parse_wikilink_inner(inner: &str) -> Option<(String, Option<String>, Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_regions_do_not_contribute_links_but_offsets_are_preserved() {
+        let text = "\u{feff}---\nvalue: [[Metadata]]\n...\n\n    [[Indented]]\n\n> ```\n> [[Quoted]]\n> ```\n\n`multi\n[[Inline]]\nline`\n\n[[Visible]]";
+        let links = extract_wikilinks(text);
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].target, "Visible");
+        assert_eq!(&text[links[0].range.clone()], "[[Visible]]");
+        assert_eq!(
+            links[0].line,
+            text[..links[0].range.start].matches('\n').count()
+        );
+    }
 
     #[test]
     fn extracts_plain_and_aliased_links() {

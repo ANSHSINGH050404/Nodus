@@ -13,7 +13,7 @@ use crate::{
     history::HistoryStore,
     markdown::extract_wikilinks,
     notes::{NoteId, note_file_name},
-    workspace::{atomic_write, safe_join},
+    workspace::{atomic_write_if_unchanged, content_revision, safe_join},
 };
 
 #[derive(Clone, Debug)]
@@ -35,6 +35,28 @@ impl RenamePlan {
     pub fn link_count(&self) -> usize {
         self.edits.iter().map(|edit| edit.links).sum()
     }
+}
+
+/// Until folder and attachment moves have a rewrite preview, protect their links.
+pub fn ensure_entry_relocation_safe(root: &Path, index: &LinkIndex, entry: &Path) -> Result<()> {
+    for note in index.notes() {
+        let text = fs::read_to_string(checked_path(root, note.as_path())?)?;
+        let wiki_affected =
+            extract_wikilinks(&text)
+                .iter()
+                .any(|link| match index.resolve(&link.target) {
+                    LinkResolution::Note(target) => target.as_path().starts_with(entry),
+                    LinkResolution::Ambiguous(targets) => targets
+                        .iter()
+                        .any(|target| target.as_path().starts_with(entry)),
+                    LinkResolution::Missing => Path::new(&link.target).starts_with(entry),
+                });
+        ensure!(
+            !wiki_affected && !crate::markdown::paths::relocation_affects_links(&text, note, entry),
+            "This operation would break links in {note}. Move or rename Markdown notes individually to update their links; update attachment links before moving the attachment."
+        );
+    }
+    Ok(())
 }
 
 pub fn build_plan(root: &Path, index: &LinkIndex, old: &NoteId, name: &str) -> Result<RenamePlan> {
@@ -98,7 +120,7 @@ pub fn build_plan_to(
     for (note, original) in documents {
         let suppressed = code_ranges(&original);
         let mut updated = original.clone();
-        let mut replacements = Vec::new();
+        let mut replacements = crate::markdown::paths::moved_note_links(&original, &note, old, new);
         for link in extract_wikilinks(&original) {
             if fresh.resolve(&link.target) != LinkResolution::Note(old.clone())
                 || suppressed
@@ -116,9 +138,7 @@ pub fn build_plan_to(
             let segment = &raw[inner_start..target_end];
             let leading = segment.len() - segment.trim_start().len();
             let trailing = segment.len() - segment.trim_end().len();
-            let destination = if link.target.to_ascii_lowercase().ends_with(".md")
-                || link.target.to_ascii_lowercase().ends_with(".markdown")
-            {
+            let destination = if crate::notes::is_markdown_path(Path::new(&link.target)) {
                 new.to_string()
             } else {
                 new.as_path()
@@ -137,6 +157,7 @@ pub fn build_plan_to(
             replacements.push((link.range, replacement));
         }
         let links = replacements.len();
+        replacements.sort_by_key(|(range, _)| range.start);
         for (range, replacement) in replacements.into_iter().rev() {
             updated.replace_range(range, &replacement);
         }
@@ -159,14 +180,14 @@ pub fn build_plan_to(
 /// Original note remains present until every incoming link update succeeds.
 /// On failure, restore only files that still match this operation's own writes.
 pub fn apply_plan(root: &Path, plan: &RenamePlan, history: &HistoryStore) -> Result<()> {
-    apply_with_writer(root, plan, history, atomic_write)
+    apply_with_writer(root, plan, history, atomic_write_if_unchanged)
 }
 
 fn apply_with_writer(
     root: &Path,
     plan: &RenamePlan,
     history: &HistoryStore,
-    mut write: impl FnMut(&Path, &str) -> Result<()>,
+    mut write: impl FnMut(&Path, &str, [u8; 32]) -> Result<()>,
 ) -> Result<()> {
     let source = plan
         .edits
@@ -200,7 +221,11 @@ fn apply_with_writer(
     let result = (|| -> Result<()> {
         for edit in plan.edits.iter().filter(|edit| edit.note != plan.old) {
             check_original(root, edit)?;
-            write(&checked_path(root, edit.note.as_path())?, &edit.updated)?;
+            write(
+                &checked_path(root, edit.note.as_path())?,
+                &edit.updated,
+                content_revision(&edit.original),
+            )?;
             applied.push(edit);
         }
         check_original(root, source)?;
@@ -216,7 +241,11 @@ fn apply_with_writer(
         for edit in applied.into_iter().rev() {
             let path = checked_path(root, edit.note.as_path())?;
             if fs::read_to_string(&path).ok().as_deref() == Some(edit.updated.as_str()) {
-                if let Err(error) = atomic_write(&path, &edit.original) {
+                if let Err(error) = atomic_write_if_unchanged(
+                    &path,
+                    &edit.original,
+                    content_revision(&edit.updated),
+                ) {
                     rollback_errors.push(error.to_string());
                 }
             } else {
@@ -303,6 +332,34 @@ fn code_ranges(markdown: &str) -> Vec<std::ops::Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn external_edit_between_validation_and_replacement_is_preserved() {
+        let (root, index) = fixture(&[("Old.md", "original"), ("Source.md", "[[Old]]")]);
+        let plan = build_plan(root.path(), &index, &note("Old.md"), "New").unwrap();
+        let history = HistoryStore::for_workspace(root.path()).unwrap();
+        let result = apply_with_writer(root.path(), &plan, &history, |path, text, expected| {
+            fs::write(path, "external edit").unwrap();
+            atomic_write_if_unchanged(path, text, expected)
+        });
+        assert!(result.is_err());
+        assert_eq!(
+            fs::read_to_string(root.path().join("Source.md")).unwrap(),
+            "external edit"
+        );
+        assert!(root.path().join("Old.md").exists());
+        assert!(!root.path().join("New.md").exists());
+    }
+
+    #[test]
+    fn linked_folders_and_attachments_cannot_be_silently_relocated() {
+        let (root, index) = fixture(&[
+            ("Folder/Note.md", ""),
+            ("Source.md", "[[Folder/Note]] ![asset](image.png)"),
+        ]);
+        assert!(ensure_entry_relocation_safe(root.path(), &index, Path::new("Folder")).is_err());
+        assert!(ensure_entry_relocation_safe(root.path(), &index, Path::new("image.png")).is_err());
+        assert!(ensure_entry_relocation_safe(root.path(), &index, Path::new("Unlinked")).is_ok());
+    }
     fn note(name: &str) -> NoteId {
         NoteId::parse(name).unwrap()
     }
@@ -333,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn moving_between_folders_updates_self_and_incoming_links_only() {
+    fn moving_between_folders_preserves_markdown_and_wikilink_destinations() {
         let (root, index) = fixture(&[
             ("A/Old.md", "[[A/Old#Section|self]] [asset](image.png)"),
             ("Source.md", "![[A/Old]] [old](A/Old.md)"),
@@ -345,11 +402,11 @@ mod tests {
         apply_plan(root.path(), &plan, &history).unwrap();
         assert_eq!(
             fs::read_to_string(root.path().join("B/Old.md")).unwrap(),
-            "[[B/Old#Section|self]] [asset](image.png)"
+            "[[B/Old#Section|self]] [asset](../A/image.png)"
         );
         assert_eq!(
             fs::read_to_string(root.path().join("Source.md")).unwrap(),
-            "![[B/Old]] [old](A/Old.md)"
+            "![[B/Old]] [old](B/Old.md)"
         );
         assert!(!root.path().join("A/Old.md").exists());
     }
@@ -364,12 +421,12 @@ mod tests {
         let plan = build_plan(root.path(), &index, &note("Old.md"), "New").unwrap();
         let history = HistoryStore::for_workspace(root.path()).unwrap();
         let mut writes = 0;
-        let result = apply_with_writer(root.path(), &plan, &history, |path, text| {
+        let result = apply_with_writer(root.path(), &plan, &history, |path, text, expected| {
             writes += 1;
             if writes == 2 {
                 bail!("simulated disk failure");
             }
-            atomic_write(path, text)
+            atomic_write_if_unchanged(path, text, expected)
         });
         assert!(result.is_err());
         assert_eq!(

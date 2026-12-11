@@ -8,69 +8,71 @@ use crate::notes::NoteId;
 /// Heading markers, code spans, and URL fragments are ignored.
 pub fn extract_tags(markdown: &str) -> Vec<String> {
     let mut tags = Vec::new();
+    let excluded = crate::markdown::source::excluded_ranges(markdown);
     let mut frontmatter = false;
-    let mut in_fence = false;
-    for (line_index, line) in markdown.lines().enumerate() {
-        let trimmed = line.trim_start();
-        if line_index == 0 && trimmed.trim() == "---" {
+    let mut tag_list = false;
+    let mut offset = 0;
+    for (line_index, line) in markdown.split_inclusive('\n').enumerate() {
+        let line_start = offset;
+        offset += line.len();
+        let trimmed = line.trim();
+        if line_index == 0 && trimmed.trim_start_matches('\u{feff}') == "---" {
             frontmatter = true;
-            continue;
-        } else if trimmed.trim() == "---" && frontmatter {
-            frontmatter = false;
             continue;
         }
         if frontmatter {
-            if let Some((key, value)) = line.trim().split_once(':') {
-                if key.trim().eq_ignore_ascii_case("tags") {
-                    let value = value.trim().trim_matches(['[', ']']);
-                    for part in value.split([',', ' ', '\t']) {
-                        let tag = part
+            if matches!(trimmed, "---" | "...") {
+                frontmatter = false;
+                tag_list = false;
+                continue;
+            }
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if !line.starts_with([' ', '\t']) {
+                tag_list = false;
+                if let Some((key, value)) = trimmed.split_once(':') {
+                    if key.eq_ignore_ascii_case("tags") {
+                        tag_list = value.trim().is_empty();
+                        for part in value
                             .trim()
-                            .trim_matches(['\'', '"', ','])
-                            .trim_start_matches('#');
-                        if !tag.is_empty() {
-                            tags.push(tag.to_lowercase());
+                            .trim_matches(['[', ']'])
+                            .split([',', ' ', '\t'])
+                        {
+                            push_tag(&mut tags, part);
                         }
                     }
-                    continue;
+                }
+            } else if tag_list {
+                if let Some(value) = trimmed.strip_prefix("- ") {
+                    push_tag(&mut tags, value);
+                } else {
+                    tag_list = false;
                 }
             }
-            if let Some(value) = line.trim().strip_prefix("-") {
-                let tag = value
-                    .trim()
-                    .trim_matches(['\'', '"'])
-                    .trim_start_matches('#');
-                if !tag.is_empty() {
-                    tags.push(tag.to_lowercase());
-                }
-            }
-            continue;
-        }
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
             continue;
         }
         let bytes = line.as_bytes();
         let mut i = 0;
-        let mut in_code = false;
         while i < bytes.len() {
-            if bytes[i] == b'`' {
-                in_code = !in_code;
+            let absolute = line_start + i;
+            if let Some(range) = excluded.iter().find(|range| range.contains(&absolute)) {
+                i = (range.end - line_start).min(bytes.len());
+                continue;
+            }
+            if bytes[i] != b'#' {
                 i += 1;
                 continue;
             }
-            if bytes[i] != b'#' || in_code {
-                i += 1;
-                continue;
-            }
+            let slashes = bytes[..i]
+                .iter()
+                .rev()
+                .take_while(|byte| **byte == b'\\')
+                .count();
             let boundary = i == 0
-                || !(bytes[i - 1].is_ascii_alphanumeric()
-                    || bytes[i - 1] == b'_'
-                    || bytes[i - 1] == b'/');
-            if !boundary
+                || !(bytes[i - 1].is_ascii_alphanumeric() || matches!(bytes[i - 1], b'_' | b'/'));
+            if slashes % 2 == 1
+                || !boundary
                 || bytes
                     .get(i + 1)
                     .is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'_')
@@ -96,6 +98,16 @@ pub fn extract_tags(markdown: &str) -> Vec<String> {
     tags
 }
 
+fn push_tag(tags: &mut Vec<String>, value: &str) {
+    let tag = value
+        .trim()
+        .trim_matches(['\'', '"', ','])
+        .trim_start_matches('#');
+    if !tag.is_empty() {
+        tags.push(tag.to_lowercase());
+    }
+}
+
 /// Group note IDs by tag, with each note counted once per tag.
 pub fn tag_map(notes: &[(NoteId, String)]) -> BTreeMap<String, Vec<NoteId>> {
     let mut result: BTreeMap<String, Vec<NoteId>> = BTreeMap::new();
@@ -110,6 +122,21 @@ pub fn tag_map(notes: &[(NoteId, String)]) -> BTreeMap<String, Vec<NoteId>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn yaml_lists_only_contribute_when_they_belong_to_tags() {
+        assert_eq!(
+            extract_tags(
+                "\u{feff}---\nauthors:\n  - Alice\ntags:\n  - Work\nrelated:\n  - Project\n...\n#visible"
+            ),
+            vec!["visible", "work"]
+        );
+    }
+
+    #[test]
+    fn code_regions_and_escaped_hashes_do_not_create_tags() {
+        let text = "````\n```\n#hidden\n````\n\n> ~~~\n> #quoted\n> ~~~\n\n    #indented\n\n`multi\n#inline\nline`\n\n\\#escaped #visible";
+        assert_eq!(extract_tags(text), vec!["visible"]);
+    }
     #[test]
     fn extracts_tags_and_skips_code_headings_urls() {
         assert_eq!(

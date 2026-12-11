@@ -41,6 +41,7 @@ pub struct NoteEditor {
     reading_document: OnceCell<Rc<crate::markdown::reading::ReadingDocument>>,
     focus_handle: FocusHandle,
     buffer: NoteBuffer,
+    composition: crate::notes::composition::Composition,
     highlighted: Vec<HighlightedLine>,
     line_offsets: Vec<usize>,
     #[allow(dead_code)]
@@ -77,6 +78,7 @@ impl NoteEditor {
             reading_document: OnceCell::new(),
             focus_handle: cx.focus_handle(),
             buffer,
+            composition: Default::default(),
             highlighted,
             line_offsets,
             shaped: Vec::new(),
@@ -336,6 +338,10 @@ impl NoteEditor {
         self.buffer.is_dirty()
     }
 
+    pub fn is_composing(&self) -> bool {
+        self.composition.range(&self.buffer).is_some()
+    }
+
     pub fn mark_saved(&mut self) {
         self.buffer.mark_saved();
     }
@@ -372,6 +378,7 @@ impl NoteEditor {
 
     /// Replace the document text (e.g. after an external reload).
     pub fn reload(&mut self, text: impl Into<String>) {
+        self.composition.clear();
         self.reading_document.take();
         let text = text.into();
         self.buffer.reload(text);
@@ -824,6 +831,7 @@ impl NoteEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.composition.clear();
         window.focus(&self.focus_handle);
         let byte = self.byte_for_point(window, event.position);
         if event.modifiers.shift {
@@ -899,10 +907,15 @@ impl EntityInputHandler for NoteEditor {
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        None
+        self.composition
+            .range(&self.buffer)
+            .map(|range| self.range_to_utf16(&range))
     }
 
-    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.composition.clear();
+        cx.notify();
+    }
 
     fn replace_text_in_range(
         &mut self,
@@ -913,18 +926,9 @@ impl EntityInputHandler for NoteEditor {
     ) {
         let range = range_utf16
             .as_ref()
-            .map(|range_utf16| self.range_from_utf16(range_utf16))
-            .unwrap_or_else(|| self.buffer.selection());
-
-        let clean = new_text.to_string();
-        let kind = if clean.is_empty() {
-            EditKind::Delete
-        } else if range.is_empty() {
-            EditKind::Insert
-        } else {
-            EditKind::Replace
-        };
-        self.buffer.replace_range(range, &clean, kind);
+            .map(|range| self.range_from_utf16(range));
+        self.composition
+            .replace(&mut self.buffer, range, new_text, None, false);
         self.note_edited(cx);
     }
 
@@ -932,16 +936,20 @@ impl EntityInputHandler for NoteEditor {
         &mut self,
         range_utf16: Option<Range<usize>>,
         new_text: &str,
-        _new_selected_range_utf16: Option<Range<usize>>,
+        new_selected_range_utf16: Option<Range<usize>>,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let range = range_utf16
             .as_ref()
-            .map(|range_utf16| self.range_from_utf16(range_utf16))
-            .unwrap_or_else(|| self.buffer.selection());
-        self.buffer
-            .replace_range(range, new_text, EditKind::Replace);
+            .map(|range| self.range_from_utf16(range));
+        self.composition.replace(
+            &mut self.buffer,
+            range,
+            new_text,
+            new_selected_range_utf16,
+            true,
+        );
         self.note_edited(cx);
     }
 
