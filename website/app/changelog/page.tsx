@@ -11,6 +11,19 @@ export default function ChangelogPage() {
       <article>
         <h2>Version {RELEASE_VERSION}</h2>
         <section className="download-row">
+          <h3>A clearer workspace and safer editing</h3>
+          <ul>
+            <li>Consistent light and dark themes, native typography, labeled navigation, and clearer writing modes.</li>
+            <li>An adaptive explorer, scrollable tabs and search results, and useful empty states.</li>
+            <li>A broader command palette with shortcut hints, ranked Quick Switcher matches, and note creation from search.</li>
+            <li>F6 enters control navigation. Tab and Shift+Tab traverse shared controls with visible focus; dialog navigation stays inside the dialog, and Escape returns to writing.</li>
+            <li>More reliable input composition and autosave, revision-checked rename and move operations, and preserved local Markdown links.</li>
+            <li>Workspace refresh runs off the UI thread, protects stale results, and retains deleted open notes in recovery storage.</li>
+          </ul>
+          <p>Windows x64 is unsigned with maintainer approval. The universal macOS app is ad-hoc signed without Apple notarization. Linux x86-64 requires glibc 2.35 or newer. Review the <Link href="/guide">installation guide</Link> and verify the package checksum before installing.</p>
+        </section>
+        <h2>Version 0.2.9</h2>
+        <section className="download-row">
           <h3>A smoother start and safer closing</h3>
           <ul>
             <li>Pending edits are saved before a window closes. Save failures and conflicts keep the window open for review.</li>
@@ -138,7 +151,7 @@ export default function ChangelogPage() {
           <h3>Desktop downloads</h3>
           <p>Windows installer, universal macOS DMG and ZIP, and Linux x86-64 archive, with SHA-256 checksums. The Linux package requires glibc 2.44 or newer.</p>
         </section>
-        <p className="download-version">Windows and Linux are version 0.2.8. macOS remains on version 0.2.4.</p>
+        <p className="download-version">Windows, macOS, and Linux packages are version {RELEASE_VERSION}.</p>
         <p className="download-version"><Link href="/download">Download Nodus</Link> · <a href={RELEASE_NOTES_URL}>Full release notes on GitHub</a></p>
       </article>
     </main>

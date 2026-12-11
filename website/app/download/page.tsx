@@ -22,7 +22,7 @@ export default function DownloadPage() {
             <a href={url} aria-label={`${action} for ${platform}`}>{action}</a>
             {alternate && <> · <a href={alternate}>Universal ZIP</a></>}
             <p>{instruction}</p>
-            {platform === 'macOS' && <p>The current 0.2.9 package is ad-hoc signed without a verified Developer ID and may be blocked by macOS. Review the installation steps before downloading.</p>}
+            {platform === 'macOS' && <p>The current 0.2.10 package is ad-hoc signed without a verified Developer ID and may be blocked by macOS. Review the installation steps before downloading.</p>}
             <p><Link href={`/guide#install-${platform.toLowerCase()}`}>{platform} installation steps</Link></p>
             <details><summary>Verify download</summary><a href={url + '.sha256'}>{action.replace('Download ', '')} checksum</a>
               {alternate && <> · <a href={alternate + '.sha256'}>ZIP checksum</a></>}

@@ -17,7 +17,7 @@ The installer runs per-user, does not require administrator rights, and can be
 removed from **Settings → Apps**.
 
 macOS 11 and newer users can download the universal DMG or ZIP from the
-[0.2.4 release](https://github.com/ANSHSINGH050404/Nodus/releases/tag/v0.2.4). New tagged releases require signing and notarization credentials.
+[0.2.10 release](https://github.com/ANSHSINGH050404/Nodus/releases/tag/v0.2.10). The app is ad-hoc signed without Apple notarization and may be blocked on first launch. See the website installation guide before installing.
 Previously published builds may be unsigned. Release builds publish a SHA256 checksum next to
 every archive so you can verify the download.
 
@@ -27,9 +27,9 @@ signature does not guarantee that SmartScreen immediately trusts a new publisher
 
 ## Code signing policy
 
-The normal Windows 0.2.8 release is unsigned, published with maintainer approval
+The normal Windows 0.2.10 release is unsigned, published with maintainer approval
 from the tested CI installer. Windows may show a SmartScreen warning.
-Automated Windows release workflows require Authenticode signatures; macOS uses Developer ID
+Future Windows release tags require Authenticode signatures unless explicitly approved; macOS uses Developer ID
 signing plus Apple notarization. New tagged releases fail if required credentials
 or signature checks are missing. See
 [RELEASING.md](RELEASING.md) for signing setup, packaging, and publication.
