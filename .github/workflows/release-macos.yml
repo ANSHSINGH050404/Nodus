@@ -19,7 +19,7 @@ jobs:
       NODUS_MACOS_NOTARY_CONFIGURED: ${{ secrets.NODUS_MACOS_APPLE_ID != '' && secrets.NODUS_MACOS_TEAM_ID != '' && secrets.NODUS_MACOS_NOTARY_PASSWORD != '' }}
       NODUS_MACOS_CREDENTIALS_PRESENT: ${{ secrets.NODUS_MACOS_CERTIFICATE_P12_BASE64 != '' || secrets.NODUS_MACOS_CERTIFICATE_PASSWORD != '' || secrets.NODUS_MACOS_APPLE_ID != '' || secrets.NODUS_MACOS_TEAM_ID != '' || secrets.NODUS_MACOS_NOTARY_PASSWORD != '' }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
 
       - name: Check release tag
         run: |

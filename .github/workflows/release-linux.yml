@@ -23,7 +23,7 @@ jobs:
             libxcb-randr0-dev libxcb-xfixes0-dev libxcb-shape0-dev libxcb-xkb-dev \
             libxkbcommon-dev libxkbcommon-x11-dev libzstd-dev \
             pkg-config cmake clang lld xvfb xauth mesa-vulkan-drivers
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
       - name: Check release tag
         shell: bash
         run: |
