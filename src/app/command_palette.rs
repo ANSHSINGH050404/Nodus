@@ -37,68 +37,237 @@ pub(super) enum Command {
     ToggleReading,
     FindInNote,
     ReplaceInNote,
+    OpenWorkspace,
+    ToggleSidebar,
+    ToggleLivePreview,
+    CycleTheme,
+    SplitVertical,
+    SplitHorizontal,
+    Unsplit,
+    NextTab,
+    PrevTab,
+    GoBack,
+    GoForward,
+    CloseTab,
+    CheckUpdates,
+    ShowShortcuts,
 }
 
 impl Command {
-    pub(super) const ALL: [Command; 27] = [
+    pub(super) const ALL: [Command; 41] = [
+        Command::NewNote,
+        Command::SearchWorkspace,
+        Command::DailyNote,
+        Command::QuickCapture,
+        Command::ToggleGraph,
+        Command::ToggleReading,
+        Command::ToggleLivePreview,
         Command::Resume,
         Command::Settings,
         Command::Bookmarks,
-        Command::Backups,
         Command::Properties,
-        Command::NewNote,
-        Command::NewFolder,
-        Command::ReportProblem,
-        Command::Diagnostics,
-        Command::Recovery,
-        Command::DailyNotes,
+        Command::History,
         Command::LinkDiscovery,
-        Command::DailyNote,
-        Command::SearchWorkspace,
         Command::WorkspaceHealth,
         Command::ProjectBoard,
-        Command::QuickCapture,
-        Command::History,
+        Command::DailyNotes,
         Command::Template,
+        Command::Recovery,
+        Command::Backups,
         Command::DeveloperWorkspace,
         Command::CaptureCode,
+        Command::ReportProblem,
+        Command::Diagnostics,
         Command::Save,
         Command::Sync,
-        Command::ToggleGraph,
-        Command::ToggleReading,
         Command::FindInNote,
         Command::ReplaceInNote,
+        Command::NewFolder,
+        Command::OpenWorkspace,
+        Command::ToggleSidebar,
+        Command::CycleTheme,
+        Command::SplitVertical,
+        Command::SplitHorizontal,
+        Command::Unsplit,
+        Command::NextTab,
+        Command::PrevTab,
+        Command::GoBack,
+        Command::GoForward,
+        Command::CloseTab,
+        Command::CheckUpdates,
+        Command::ShowShortcuts,
     ];
 
     pub(super) fn label(self) -> &'static str {
         match self {
             Command::Resume => "Resume my thinking",
-            Command::Settings => "Settings and Preferences",
-            Command::Bookmarks => "Bookmarks and Saved Searches",
-            Command::Backups => "Workspace Backups",
-            Command::Properties => "Edit Note Properties",
-            Command::NewNote => "Create a new note",
-            Command::NewFolder => "Create a new folder",
+            Command::Settings => "Settings",
+            Command::Bookmarks => "Bookmarks",
+            Command::Backups => "Workspace backups",
+            Command::Properties => "Edit note properties",
+            Command::NewNote => "New note",
+            Command::NewFolder => "New folder",
             Command::ReportProblem => "Report a problem",
-            Command::Diagnostics => "Open local diagnostics folder",
-            Command::Recovery => "Recovery and Trash",
-            Command::DailyNotes => "Daily Notes and Tasks",
-            Command::LinkDiscovery => "Backlinks and Unlinked Mentions",
+            Command::Diagnostics => "Open diagnostics folder",
+            Command::Recovery => "Recovery and trash",
+            Command::DailyNotes => "Daily notes and tasks",
+            Command::LinkDiscovery => "Backlinks and unlinked mentions",
             Command::DailyNote => "Open today's daily note",
             Command::SearchWorkspace => "Search workspace",
-            Command::WorkspaceHealth => "Check Workspace Health",
-            Command::ProjectBoard => "Open Project Board",
-            Command::QuickCapture => "Quick Capture",
-            Command::History => "Version History",
-            Command::Template => "Create from Template",
-            Command::DeveloperWorkspace => "Open Developer Workspace",
-            Command::CaptureCode => "Capture Code Range",
-            Command::Save => "Save Note",
-            Command::Sync => "Sync Git Workspace",
+            Command::WorkspaceHealth => "Check workspace health",
+            Command::ProjectBoard => "Open project board",
+            Command::QuickCapture => "Quick capture",
+            Command::History => "Version history",
+            Command::Template => "Create from template",
+            Command::DeveloperWorkspace => "Open developer workspace",
+            Command::CaptureCode => "Capture code range",
+            Command::Save => "Save note",
+            Command::Sync => "Sync Git workspace",
             Command::ToggleGraph => "Toggle graph view",
             Command::ToggleReading => "Toggle reading mode",
             Command::FindInNote => "Find in note",
             Command::ReplaceInNote => "Find and replace in note",
+            Command::OpenWorkspace => "Open workspace",
+            Command::ToggleSidebar => "Toggle sidebar",
+            Command::ToggleLivePreview => "Toggle live preview",
+            Command::CycleTheme => "Cycle color theme",
+            Command::SplitVertical => "Split editor vertically",
+            Command::SplitHorizontal => "Split editor horizontally",
+            Command::Unsplit => "Remove split",
+            Command::NextTab => "Next tab",
+            Command::PrevTab => "Previous tab",
+            Command::GoBack => "Go back",
+            Command::GoForward => "Go forward",
+            Command::CloseTab => "Close tab",
+            Command::CheckUpdates => "Check for updates",
+            Command::ShowShortcuts => "Keyboard shortcuts",
+        }
+    }
+
+    pub(super) fn icon(self) -> &'static str {
+        match self {
+            Command::Resume => "clock",
+            Command::Settings => "settings",
+            Command::Bookmarks => "bookmark",
+            Command::Backups => "folder",
+            Command::Properties => "edit",
+            Command::NewNote => "plus",
+            Command::NewFolder => "folder-plus",
+            Command::ReportProblem => "alert-triangle",
+            Command::Diagnostics => "info",
+            Command::Recovery => "refresh",
+            Command::DailyNotes => "calendar",
+            Command::LinkDiscovery => "link",
+            Command::DailyNote => "calendar",
+            Command::SearchWorkspace => "search",
+            Command::WorkspaceHealth => "check",
+            Command::ProjectBoard => "list",
+            Command::QuickCapture => "edit",
+            Command::History => "clock",
+            Command::Template => "file-text",
+            Command::DeveloperWorkspace => "code",
+            Command::CaptureCode => "code",
+            Command::Save => "check",
+            Command::Sync => "refresh",
+            Command::ToggleGraph => "network",
+            Command::ToggleReading => "book-open",
+            Command::FindInNote => "search",
+            Command::ReplaceInNote => "replace",
+            Command::OpenWorkspace => "folder-open",
+            Command::ToggleSidebar => "sidebar",
+            Command::ToggleLivePreview => "edit",
+            Command::CycleTheme => "palette",
+            Command::SplitVertical => "split-vertical",
+            Command::SplitHorizontal => "split-horizontal",
+            Command::Unsplit => "x",
+            Command::NextTab => "chevron-right",
+            Command::PrevTab => "arrow-left",
+            Command::GoBack => "arrow-left",
+            Command::GoForward => "arrow-right",
+            Command::CloseTab => "x",
+            Command::CheckUpdates => "update",
+            Command::ShowShortcuts => "help",
+        }
+    }
+
+    /// Primary keyboard shortcut, shown as a trailing hint. `None` for
+    /// commands that are only reachable from the palette (or menus).
+    pub(super) fn shortcut(self) -> Option<&'static str> {
+        Some(match self {
+            Command::OpenWorkspace => "Ctrl/Cmd+O",
+            Command::Settings => "Ctrl/Cmd+,",
+            Command::Bookmarks => "Ctrl/Cmd+Shift+M",
+            Command::NewNote => "Ctrl/Cmd+N",
+            Command::NewFolder => "Ctrl/Cmd+Shift+N",
+            Command::QuickCapture => "Ctrl/Cmd+Shift+C",
+            Command::DailyNote => "Ctrl/Cmd+D",
+            Command::SearchWorkspace => "Ctrl/Cmd+Shift+F",
+            Command::FindInNote => "Ctrl/Cmd+F",
+            Command::ReplaceInNote => "Ctrl/Cmd+H",
+            Command::Save => "Ctrl/Cmd+S",
+            Command::ToggleReading => "Ctrl/Cmd+E",
+            Command::ToggleLivePreview => "Ctrl/Cmd+Shift+E",
+            Command::ToggleSidebar => "Ctrl/Cmd+B",
+            Command::ToggleGraph => "Ctrl/Cmd+G",
+            Command::CycleTheme => "Ctrl/Cmd+T",
+            Command::SplitVertical => "Ctrl/Cmd+\\",
+            Command::SplitHorizontal => "Ctrl/Cmd+-",
+            Command::Unsplit => "Ctrl/Cmd+Shift+U",
+            Command::NextTab => "Ctrl+Tab",
+            Command::PrevTab => "Ctrl+Shift+Tab",
+            Command::GoBack => "Alt+←",
+            Command::GoForward => "Alt+→",
+            Command::CloseTab => "Ctrl/Cmd+W",
+            Command::ShowShortcuts => "F1",
+            _ => return None,
+        })
+    }
+
+    /// Extra search terms matched (fuzzy) in addition to the label, so
+    /// "preferences", "kanban", or "inbox" find the right command.
+    fn keywords(self) -> &'static str {
+        match self {
+            Command::Resume => "session decisions context thinking",
+            Command::Settings => "preferences options appearance font",
+            Command::Bookmarks => "saved searches shortcuts",
+            Command::Backups => "snapshot archive verify restore copy",
+            Command::Properties => "frontmatter metadata yaml fields",
+            Command::NewNote => "create note file page",
+            Command::NewFolder => "create directory folder",
+            Command::ReportProblem => "bug issue feedback support",
+            Command::Diagnostics => "logs debug folder local data",
+            Command::Recovery => "trash drafts deleted restore recover",
+            Command::DailyNotes => "calendar journal tasks settings",
+            Command::LinkDiscovery => "mentions unlinked incoming links",
+            Command::DailyNote => "today journal calendar",
+            Command::SearchWorkspace => "find grep text contents",
+            Command::WorkspaceHealth => "orphans unresolved missing attachments check",
+            Command::ProjectBoard => "kanban status board frontmatter cards",
+            Command::QuickCapture => "inbox jot capture note quickly",
+            Command::History => "versions snapshots restore previous undo",
+            Command::Template => "starter scaffold new note from",
+            Command::DeveloperWorkspace => "git branch changed files code repository",
+            Command::CaptureCode => "code range lines source snippet",
+            Command::Save => "write disk persist",
+            Command::Sync => "git push pull remote",
+            Command::ToggleGraph => "network nodes links view",
+            Command::ToggleReading => "preview read mode source",
+            Command::FindInNote => "search text locate",
+            Command::ReplaceInNote => "search replace text substitute",
+            Command::OpenWorkspace => "folder existing switch browse",
+            Command::ToggleSidebar => "files panel hide show rail",
+            Command::ToggleLivePreview => "inline markdown edit preview",
+            Command::CycleTheme => "color appearance dark light palette",
+            Command::SplitVertical => "pane side by side columns editor",
+            Command::SplitHorizontal => "pane stacked rows editor",
+            Command::Unsplit => "pane close split single",
+            Command::NextTab => "advance switch open tab",
+            Command::PrevTab => "switch open tab previous",
+            Command::GoBack => "history previous note back",
+            Command::GoForward => "history next note forward",
+            Command::CloseTab => "close active tab",
+            Command::CheckUpdates => "version download upgrade release",
+            Command::ShowShortcuts => "keys keyboard help bindings",
         }
     }
 
@@ -112,16 +281,33 @@ impl Command {
                 | Command::Resume
                 | Command::Backups
                 | Command::Bookmarks
+                | Command::OpenWorkspace
+                | Command::ToggleSidebar
+                | Command::CycleTheme
+                | Command::CheckUpdates
+                | Command::ShowShortcuts
         )
     }
 }
 
-/// Filter the command list with the same fuzzy matching used by Quick Switcher.
+/// Filter the command list with the same fuzzy matching used by Quick
+/// Switcher, falling back to each command's keyword list.
 pub(super) fn matching_commands(filter: &str) -> Vec<Command> {
     Command::ALL
         .iter()
         .copied()
-        .filter(|command| quick_switcher::fuzzy_match(filter, command.label()))
+        .filter(|command| {
+            // Keywords match per word: a single keyword like "kanban" or
+            // "inbox" should hit, but a subsequence scattered across
+            // several words ("backup" in "bug issue feedback support")
+            // must not produce false positives.
+            quick_switcher::fuzzy_match(filter, command.label())
+                || command
+                    .keywords()
+                    .split_whitespace()
+                    .any(|word| quick_switcher::fuzzy_match(filter, word))
+                || (filter.contains(' ') && quick_switcher::fuzzy_match(filter, command.keywords()))
+        })
         .collect()
 }
 
@@ -147,28 +333,29 @@ pub(super) fn render(root: &NodusRoot, cx: &mut Context<NodusRoot>) -> AnyElemen
                     this.command_selected =
                         quick_switcher::next_selection(this.command_selected, count, false)
                 }
+                "pageup" => this.command_selected = this.command_selected.saturating_sub(8),
+                "pagedown" => {
+                    this.command_selected = this
+                        .command_selected
+                        .saturating_add(8)
+                        .min(count.saturating_sub(1))
+                }
                 _ => return,
             }
             this.command_scroll.scroll_to_item(this.command_selected);
             cx.stop_propagation();
             cx.notify();
         }))
-        .w(px(460.0))
-        .p(px(14.0))
-        .rounded(px(9.0))
+        .w(px(theme::PICKER_WIDTH))
+        .p(px(theme::PANEL_PADDING))
+        .rounded(px(theme::PANEL_RADIUS))
         .bg(theme::active().overlay)
         .border_1()
         .border_color(theme::active().border_strong)
+        .shadow_lg()
         .flex()
         .flex_col()
-        .gap(px(8.0))
-        .child(
-            div()
-                .text_base()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(theme::active().fg)
-                .child("Commands"),
-        )
+        .gap(px(theme::SPACE_2))
         .when_some(root.modal_field.as_ref(), |el, field| {
             el.child(field.clone())
         })
@@ -216,18 +403,21 @@ fn render_command_row(
     selected: bool,
     cx: &mut Context<NodusRoot>,
 ) -> AnyElement {
-    let fg = if selected {
-        theme::active().accent_fg
-    } else {
-        theme::active().fg
-    };
+    let theme = theme::active();
+    let fg = theme.fg;
     let bg = if selected {
-        theme::active().accent
+        theme.accent_soft
     } else {
         theme::hsla(0.0, 0.0, 0.0, 0.0)
     };
     div()
         .id(("command-row", index))
+        .on_mouse_move(cx.listener(move |this, _, _, cx| {
+            if this.command_selected != index {
+                this.command_selected = index;
+                cx.notify();
+            }
+        }))
         .on_click(cx.listener(move |this, _, window, cx| {
             this.run_selected_command_at(command, window, cx);
         }))
@@ -239,17 +429,23 @@ fn render_command_row(
         .text_sm()
         .flex()
         .items_center()
-        .justify_between()
         .cursor_pointer()
-        .hover(|s| s.bg(theme::active().surface_hover))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(icon("terminal", 13.0, fg))
-                .child(command.label()),
-        )
+        .hover(|s| {
+            s.bg(if selected {
+                theme.accent_soft
+            } else {
+                theme.surface_hover
+            })
+        })
+        .child(icon(
+            command.icon(),
+            14.0,
+            if selected { theme.accent } else { theme.muted },
+        ))
+        .child(div().flex_1().min_w_0().child(command.label()))
+        .when_some(command.shortcut(), |el, shortcut| {
+            el.child(crate::app::components::shortcut_hint(shortcut, theme))
+        })
         .into_any_element()
 }
 
@@ -339,6 +535,20 @@ impl NodusRoot {
             Command::ToggleReading => self.toggle_reading(&ToggleReading, window, cx),
             Command::FindInNote => self.find_in_note_action(&FindInNote, window, cx),
             Command::ReplaceInNote => self.replace_in_note_action(&ReplaceInNote, window, cx),
+            Command::OpenWorkspace => self.open_workspace_action(&OpenWorkspace, window, cx),
+            Command::ToggleSidebar => self.toggle_sidebar(&ToggleSidebar, window, cx),
+            Command::ToggleLivePreview => self.toggle_live_preview(&ToggleLivePreview, window, cx),
+            Command::CycleTheme => self.set_theme(&SetTheme, window, cx),
+            Command::SplitVertical => self.split_vertical_action(&SplitVertical, window, cx),
+            Command::SplitHorizontal => self.split_horizontal_action(&SplitHorizontal, window, cx),
+            Command::Unsplit => self.unsplit_action(&Unsplit, window, cx),
+            Command::NextTab => self.next_tab(&NextTab, window, cx),
+            Command::PrevTab => self.prev_tab(&PrevTab, window, cx),
+            Command::GoBack => self.navigate_back(&NavigateBack, window, cx),
+            Command::GoForward => self.navigate_forward(&NavigateForward, window, cx),
+            Command::CloseTab => self.close_active_tab(&CloseTab, window, cx),
+            Command::CheckUpdates => self.check_for_updates(cx, true),
+            Command::ShowShortcuts => self.show_shortcuts(&ShowShortcuts, window, cx),
         }
     }
 }
@@ -355,8 +565,19 @@ mod tests {
     #[test]
     fn filters_by_fuzzy_label_match() {
         assert_eq!(matching_commands("backup"), vec![Command::Backups]);
-        assert_eq!(matching_commands("settings"), vec![Command::Settings]);
+        // "settings" also matches DailyNotes via its keyword list; the
+        // Settings command itself must rank first.
+        let settings = matching_commands("settings");
+        assert_eq!(settings.first(), Some(&Command::Settings));
         assert!(matching_commands("zzzzz").is_empty());
+    }
+
+    #[test]
+    fn filters_by_keywords() {
+        assert!(matching_commands("kanban").contains(&Command::ProjectBoard));
+        assert!(matching_commands("inbox").contains(&Command::QuickCapture));
+        assert!(matching_commands("preferences").contains(&Command::Settings));
+        assert!(matching_commands("orphans").contains(&Command::WorkspaceHealth));
     }
 
     #[test]
@@ -379,7 +600,13 @@ mod tests {
     fn only_general_commands_work_without_a_workspace() {
         assert!(!Command::Settings.needs_workspace());
         assert!(!Command::Resume.needs_workspace());
+        assert!(!Command::OpenWorkspace.needs_workspace());
+        assert!(!Command::ToggleSidebar.needs_workspace());
+        assert!(!Command::CycleTheme.needs_workspace());
+        assert!(!Command::CheckUpdates.needs_workspace());
         assert!(Command::NewNote.needs_workspace());
         assert!(Command::Save.needs_workspace());
+        assert!(Command::NextTab.needs_workspace());
+        assert!(Command::SplitVertical.needs_workspace());
     }
 }

@@ -3,7 +3,6 @@
 //! Uses the workspace's SearchIndex to find notes matching the query,
 //! ranked by title relevance and body frequency.
 
-use crate::app::components::secondary_button;
 use gpui::{AnyElement, Context, HighlightStyle, StyledText, Window, div, prelude::*, px};
 
 use crate::app::theme;
@@ -30,28 +29,29 @@ pub fn render_search_panel(root: &NodusRoot, cx: &mut Context<NodusRoot>) -> Any
                 "up" if count > 0 => {
                     this.search_selected = this.search_selected.saturating_sub(1);
                 }
+                "pageup" => this.search_selected = this.search_selected.saturating_sub(8),
+                "pagedown" => {
+                    this.search_selected = this
+                        .search_selected
+                        .saturating_add(8)
+                        .min(count.saturating_sub(1))
+                }
                 _ => return,
             }
             this.search_scroll.scroll_to_item(this.search_selected);
             cx.stop_propagation();
             cx.notify();
         }))
-        .w(px(520.0))
-        .p(px(16.0))
-        .rounded(px(8.0))
+        .w(px(theme::PICKER_WIDTH))
+        .p(px(theme::PANEL_PADDING))
+        .rounded(px(theme::PANEL_RADIUS))
         .bg(theme::active().overlay)
         .border_1()
         .border_color(theme::active().border_strong)
+        .shadow_lg()
         .flex()
         .flex_col()
-        .gap(px(10.0))
-        .child(
-            div()
-                .text_base()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(theme::active().fg)
-                .child("Search"),
-        )
+        .gap(px(theme::SPACE_2))
         .when_some(root.modal_field.as_ref(), |el, field| {
             el.child(field.clone())
         })
@@ -65,7 +65,8 @@ pub fn render_search_panel(root: &NodusRoot, cx: &mut Context<NodusRoot>) -> Any
                 ]
                 .into_iter()
                 .map(|(id, label, operator)| {
-                    secondary_button(id, label, root.theme).on_click(cx.listener(
+                    let active = !operator.is_empty() && root.search_query.contains(operator);
+                    filter_chip(id, label, active, root.theme).on_click(cx.listener(
                         move |this, _, window, cx| {
                             let query = if operator.is_empty() {
                                 String::new()
@@ -137,7 +138,7 @@ pub fn render_search_panel(root: &NodusRoot, cx: &mut Context<NodusRoot>) -> Any
                 .text_xs()
                 .text_color(theme::active().muted)
                 .child(format!(
-                    "{} result{} · ↑↓ to navigate · ⏎ to open · Esc to close",
+                    "{} result{} · ↑↓ navigate · ⏎ open · Esc close",
                     root.search_results.len(),
                     if root.search_results.len() == 1 {
                         ""
@@ -149,6 +150,37 @@ pub fn render_search_panel(root: &NodusRoot, cx: &mut Context<NodusRoot>) -> Any
         .into_any_element()
 }
 
+/// Compact operator chip for the search panel (Title / Folder / Tag / Clear).
+/// Quiet at rest, accent-tinted while its operator is present in the query.
+fn filter_chip(
+    id: &'static str,
+    label: &'static str,
+    active: bool,
+    theme: theme::Theme,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .px(px(8.0))
+        .py(px(3.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(if active {
+            theme.accent_dim
+        } else {
+            theme.border
+        })
+        .bg(if active {
+            theme.accent_soft
+        } else {
+            theme::hsla(0.0, 0.0, 0.0, 0.0)
+        })
+        .text_xs()
+        .text_color(if active { theme.accent } else { theme.muted })
+        .cursor_pointer()
+        .hover(|s| s.bg(theme.surface_hover))
+        .child(label)
+}
+
 /// Render a single search result row.
 fn render_search_row(
     hit: &SearchHit,
@@ -156,19 +188,21 @@ fn render_search_row(
     selected: bool,
     cx: &mut Context<NodusRoot>,
 ) -> AnyElement {
-    let fg = if selected {
-        theme::active().accent_fg
-    } else {
-        theme::active().fg
-    };
+    let fg = theme::active().fg;
     let bg = if selected {
-        theme::active().accent
+        theme::active().accent_soft
     } else {
         theme::hsla(0.0, 0.0, 0.0, 0.0)
     };
 
     div()
         .id(("search-result", index))
+        .on_mouse_move(cx.listener(move |this, _, _, cx| {
+            if this.search_selected != index {
+                this.search_selected = index;
+                cx.notify();
+            }
+        }))
         .on_click(cx.listener(move |this, _, window, cx| {
             this.search_selected = index;
             this.open_selected_search_result(window, cx);
@@ -183,13 +217,27 @@ fn render_search_row(
         .flex_col()
         .gap(px(2.0))
         .cursor_pointer()
-        .hover(|s| s.bg(theme::active().surface_hover))
+        .hover(|s| {
+            s.bg(if selected {
+                theme::active().accent_soft
+            } else {
+                theme::active().surface_hover
+            })
+        })
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(icon("file-text", 13.0, fg))
+                .child(icon(
+                    "file-text",
+                    13.0,
+                    if selected {
+                        theme::active().accent
+                    } else {
+                        theme::active().muted
+                    },
+                ))
                 .child(
                     div()
                         .text_sm()
@@ -214,7 +262,7 @@ fn render_search_row(
         .child(
             div()
                 .text_xs()
-                .text_color(fg)
+                .text_color(theme::active().dim)
                 .child(hit.note.as_path().display().to_string()),
         )
         .into_any_element()

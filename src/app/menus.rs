@@ -158,7 +158,7 @@ impl NodusRoot {
                         .occlude()
                         .w(px(242.0))
                         .p(px(5.0))
-                        .rounded(px(8.0))
+                        .rounded(px(crate::app::theme::PANEL_RADIUS))
                         .bg(theme.overlay)
                         .border_1()
                         .border_color(theme.border_strong)
@@ -175,7 +175,7 @@ impl NodusRoot {
                                 };
                                 div()
                                     .id(("popup-action", index))
-                                    .h(px(31.0))
+                                    .h(px(crate::app::theme::CONTROL_HEIGHT))
                                     .px(px(8.0))
                                     .rounded(px(4.0))
                                     .flex()
@@ -205,7 +205,21 @@ impl NodusRoot {
                                             theme.muted
                                         },
                                     ))
-                                    .child(label)
+                                    .child(div().flex_1().min_w_0().child(label))
+                                    .when_some(
+                                        match action {
+                                            MenuAction::Commands => Some("Ctrl/Cmd+Shift+P"),
+                                            MenuAction::Theme => Some("Ctrl/Cmd+T"),
+                                            MenuAction::Rename => Some("F2"),
+                                            MenuAction::Help => Some("F1"),
+                                            _ => None,
+                                        },
+                                        |el, shortcut| {
+                                            el.child(crate::app::components::shortcut_hint(
+                                                shortcut, theme,
+                                            ))
+                                        },
+                                    )
                             },
                         )),
                 ),

@@ -168,7 +168,10 @@ impl NodusRoot {
             .child(
                 div()
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                        if replace && event.keystroke.key == "tab" {
+                        if replace
+                            && event.keystroke.key == "tab"
+                            && !event.keystroke.modifiers.shift
+                        {
                             this.replace_field.read(cx).focus(window);
                             cx.stop_propagation();
                         }
@@ -178,11 +181,12 @@ impl NodusRoot {
 
         let mut card = div()
             .w(px(520.0))
-            .p(px(16.0))
-            .rounded(px(9.0))
+            .p(px(crate::app::theme::PANEL_PADDING))
+            .rounded(px(crate::app::theme::PANEL_RADIUS))
             .bg(theme.overlay)
             .border_1()
             .border_color(theme.border_strong)
+            .shadow_lg()
             .flex()
             .flex_col()
             .gap(px(10.0))

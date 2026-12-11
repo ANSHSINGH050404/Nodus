@@ -45,6 +45,8 @@ actions!(
         SplitVertical,
         SplitHorizontal,
         Unsplit,
+        FocusNextControl,
+        FocusPreviousControl,
         FocusPrimary,
         FocusSecondary,
         SetTheme,

@@ -479,7 +479,7 @@ impl Element for FieldTextElement {
         let style = window.text_style();
 
         let (display_text, text_color, is_placeholder) = if content.is_empty() {
-            (field.placeholder.clone(), theme::active().dim, true)
+            (field.placeholder.clone(), theme::active().muted, true)
         } else {
             (content, style.color, false)
         };
@@ -607,11 +607,19 @@ impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus_handle.is_focused(window);
         div()
+            .tab_index(0)
             .w_full()
+            .h(px(theme::CONTROL_HEIGHT))
             .px(px(10.0))
             .py(px(6.0))
-            .rounded(px(6.0))
-            .bg(theme::active().surface)
+            .flex()
+            .items_center()
+            .rounded(px(theme::CONTROL_RADIUS))
+            .bg(if focused {
+                theme::active().surface_2
+            } else {
+                theme::active().surface
+            })
             .border_1()
             .border_color(if focused {
                 theme::active().accent

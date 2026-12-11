@@ -221,19 +221,35 @@ impl NodusRoot {
                             .gap(px(6.0))
                             .flex_shrink_0()
                             .child(
-                                secondary_button("settings-font-dec", "−", theme)
-                                    .when(!can_dec, |el| el.opacity(0.45))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                icon_button_with_tooltip(
+                                    "settings-font-dec",
+                                    "minus",
+                                    "Decrease font size",
+                                    false,
+                                    theme,
+                                )
+                                .when(!can_dec, |el| el.opacity(0.45))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         this.step_font_size(-1.0, cx);
-                                    })),
+                                    },
+                                )),
                             )
                             .child(div().w(px(58.0)).child(self.settings_font_field.clone()))
                             .child(
-                                secondary_button("settings-font-inc", "+", theme)
-                                    .when(!can_inc, |el| el.opacity(0.45))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                icon_button_with_tooltip(
+                                    "settings-font-inc",
+                                    "plus",
+                                    "Increase font size",
+                                    false,
+                                    theme,
+                                )
+                                .when(!can_inc, |el| el.opacity(0.45))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         this.step_font_size(1.0, cx);
-                                    })),
+                                    },
+                                )),
                             )
                             .child(
                                 secondary_button("settings-font-save", "Apply", theme).on_click(
@@ -279,11 +295,19 @@ impl NodusRoot {
                             .gap(px(6.0))
                             .flex_shrink_0()
                             .child(
-                                secondary_button("settings-line-dec", "−", theme)
-                                    .when(!can_line_dec, |el| el.opacity(0.45))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                icon_button_with_tooltip(
+                                    "settings-line-dec",
+                                    "minus",
+                                    "Decrease line height",
+                                    false,
+                                    theme,
+                                )
+                                .when(!can_line_dec, |el| el.opacity(0.45))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         this.step_line_height(-0.1, cx);
-                                    })),
+                                    },
+                                )),
                             )
                             .child(
                                 div()
@@ -294,11 +318,19 @@ impl NodusRoot {
                                     .child(format!("{:.1}×", self.preferences.line_height)),
                             )
                             .child(
-                                secondary_button("settings-line-inc", "+", theme)
-                                    .when(!can_line_inc, |el| el.opacity(0.45))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                icon_button_with_tooltip(
+                                    "settings-line-inc",
+                                    "plus",
+                                    "Increase line height",
+                                    false,
+                                    theme,
+                                )
+                                .when(!can_line_inc, |el| el.opacity(0.45))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         this.step_line_height(0.1, cx);
-                                    })),
+                                    },
+                                )),
                             ),
                     ),
             )
@@ -339,11 +371,19 @@ impl NodusRoot {
                             .gap(px(6.0))
                             .flex_shrink_0()
                             .child(
-                                secondary_button("settings-width-dec", "−", theme)
-                                    .when(!can_width_dec, |el| el.opacity(0.45))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                icon_button_with_tooltip(
+                                    "settings-width-dec",
+                                    "minus",
+                                    "Decrease editor width",
+                                    false,
+                                    theme,
+                                )
+                                .when(!can_width_dec, |el| el.opacity(0.45))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         this.step_editor_width(-40.0, cx);
-                                    })),
+                                    },
+                                )),
                             )
                             .child(
                                 div()
@@ -357,11 +397,19 @@ impl NodusRoot {
                                     )),
                             )
                             .child(
-                                secondary_button("settings-width-inc", "+", theme)
-                                    .when(!can_width_inc, |el| el.opacity(0.45))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                icon_button_with_tooltip(
+                                    "settings-width-inc",
+                                    "plus",
+                                    "Increase editor width",
+                                    false,
+                                    theme,
+                                )
+                                .when(!can_width_inc, |el| el.opacity(0.45))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         this.step_editor_width(40.0, cx);
-                                    })),
+                                    },
+                                )),
                             ),
                     ),
             )
@@ -564,10 +612,11 @@ impl NodusRoot {
             .id("settings-panel")
             .w(px(760.0))
             .max_h(px(640.0))
-            .rounded(px(10.0))
+            .rounded(px(crate::app::theme::MODAL_RADIUS))
             .bg(theme.overlay)
             .border_1()
             .border_color(theme.border_strong)
+            .shadow_lg()
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -628,7 +677,7 @@ fn settings_section(title: &'static str, card: impl IntoElement, theme: Theme) -
 
 fn settings_card(theme: Theme) -> gpui::Div {
     div()
-        .rounded(px(8.0))
+        .rounded(px(theme::PANEL_RADIUS))
         .bg(theme.surface)
         .border_1()
         .border_color(theme.border)

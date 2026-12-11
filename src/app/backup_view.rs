@@ -240,7 +240,7 @@ impl NodusRoot {
     }
 
     pub(super) fn render_backups(&self, cx: &mut Context<Self>) -> AnyElement {
-        div().w(px(540.0)).p(px(18.0)).rounded(px(8.0)).bg(self.theme.overlay)
+        div().w(px(540.0)).p(px(18.0)).rounded(px(crate::app::theme::PANEL_RADIUS)).bg(self.theme.overlay)
             .border_1().border_color(self.theme.border_strong).flex().flex_col().gap(px(12.0))
             .child(div().text_base().child("Workspace Backups"))
             .child(div().text_sm().child("Backups include notes, attachments, and empty folders. Hidden files, Git metadata, node_modules, and target are excluded. Save a copy on another disk or device to protect against drive loss. Restores create a separate workspace."))
@@ -267,7 +267,7 @@ impl NodusRoot {
         comparison: Option<(usize, usize)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        div().w(px(500.0)).p(px(18.0)).rounded(px(8.0)).bg(self.theme.overlay).flex().flex_col().gap(px(12.0))
+        div().w(px(500.0)).p(px(18.0)).rounded(px(crate::app::theme::PANEL_RADIUS)).bg(self.theme.overlay).flex().flex_col().gap(px(12.0))
             .child(div().text_base().child("Restore verified backup?"))
             .child(div().text_sm().child(format!("{name}: {files} files, {bytes} bytes. Source: {}", source.display())))
             .when_some(comparison, |el, (missing, changed)| el.child(div().text_sm().child(format!("Compared with the current workspace: {missing} missing files, {changed} changed files."))))

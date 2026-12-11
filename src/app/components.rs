@@ -4,7 +4,7 @@ use gpui::{AnyElement, Context, Div, Hsla, Render, Stateful, Window, div, prelud
 
 use crate::app::{
     assets::icon,
-    theme::{Theme, hsla},
+    theme::{self, Theme, hsla},
 };
 
 pub fn icon_button(id: &'static str, icon_name: &str, active: bool, theme: Theme) -> Stateful<Div> {
@@ -16,15 +16,20 @@ pub fn icon_button(id: &'static str, icon_name: &str, active: bool, theme: Theme
     };
     div()
         .id(id)
-        .w(px(26.0))
-        .h(px(26.0))
-        .rounded(px(5.0))
+        .tab_index(0)
+        .key_context("NodusControl")
+        .border_1()
+        .border_color(hsla(0.0, 0.0, 0.0, 0.0))
+        .focus(|style| style.border_color(theme.fg))
+        .size(px(theme::CONTROL_HEIGHT))
+        .rounded(px(theme::CONTROL_RADIUS))
         .flex()
         .items_center()
         .justify_center()
         .bg(bg)
         .cursor_pointer()
         .hover(|s| s.bg(theme.surface_hover))
+        .active(|s| s.bg(theme.surface_2))
         .child(icon(icon_name, 14.0, fg))
 }
 
@@ -51,18 +56,24 @@ pub fn icon_button_with_optional_tooltip(
     let label = label.into();
     let button = div()
         .id(id)
-        .size(px(28.0))
-        .rounded(px(5.0))
+        .tab_index(0)
+        .key_context("NodusControl")
+        .border_1()
+        .border_color(hsla(0.0, 0.0, 0.0, 0.0))
+        .focus(|style| style.border_color(theme.fg))
+        .size(px(theme::CONTROL_HEIGHT))
+        .rounded(px(theme::CONTROL_RADIUS))
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .when(active, |el| el.bg(theme.surface_2))
+        .when(active, |el| el.bg(theme.accent_soft))
         .hover(|s| s.bg(theme.surface_hover))
+        .active(|s| s.bg(theme.surface_2))
         .child(icon(
             icon_name,
             16.0,
-            if active { theme.fg } else { theme.muted },
+            if active { theme.accent } else { theme.muted },
         ));
     if show_tooltip {
         button.tooltip(move |_, cx| {
@@ -87,7 +98,7 @@ impl Render for IconTooltip {
         div()
             .px(px(9.0))
             .py(px(5.0))
-            .rounded(px(5.0))
+            .rounded(px(theme::CONTROL_RADIUS))
             .bg(self.theme.overlay)
             .border_1()
             .border_color(self.theme.border_strong)
@@ -120,16 +131,12 @@ pub fn empty_state(
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(px(10.0))
+        .gap(px(theme::SPACE_3))
         .p(px(24.0))
         .child(
             div()
                 .w(px(44.0))
                 .h(px(44.0))
-                .rounded(px(10.0))
-                .bg(theme.surface_2)
-                .border_1()
-                .border_color(theme.border)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -155,7 +162,7 @@ pub fn empty_state(
                 .mt(px(6.0))
                 .flex()
                 .items_center()
-                .gap(px(8.0))
+                .gap(px(theme::SPACE_2))
                 .children(actions),
         )
 }
@@ -167,16 +174,95 @@ pub fn primary_button(
 ) -> Stateful<Div> {
     div()
         .id(id)
-        .px(px(12.0))
+        .tab_index(0)
+        .key_context("NodusControl")
+        .border_1()
+        .border_color(hsla(0.0, 0.0, 0.0, 0.0))
+        .focus(|style| style.border_color(theme.fg))
+        .px(px(theme::SPACE_3))
+        .min_h(px(theme::CONTROL_HEIGHT))
         .py(px(6.0))
-        .rounded(px(6.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(theme::CONTROL_RADIUS))
         .bg(theme.accent)
         .text_sm()
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(theme.accent_fg)
         .cursor_pointer()
         .hover(|s| s.opacity(0.9))
+        .active(|s| s.opacity(0.8))
         .child(label.into())
+}
+
+/// Destructive-action button (delete confirmations). Pairs with
+/// [`secondary_button`] for the cancel action in the same dialog row.
+pub fn danger_button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<String>,
+    theme: Theme,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .tab_index(0)
+        .key_context("NodusControl")
+        .border_1()
+        .border_color(hsla(0.0, 0.0, 0.0, 0.0))
+        .focus(|style| style.border_color(theme.fg))
+        .px(px(theme::SPACE_3))
+        .h(px(theme::CONTROL_HEIGHT))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(theme::CONTROL_RADIUS))
+        .bg(theme.danger)
+        .text_sm()
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(theme.bg)
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.9))
+        .active(|s| s.opacity(0.8))
+        .child(label.into())
+}
+
+/// Small keyboard-shortcut hint (e.g. `Ctrl+P`) shown at the trailing edge
+/// of picker rows. Uses a quiet bordered chip instead of accent color so
+/// selection state stays readable.
+pub fn shortcut_hint(label: impl Into<String>, theme: Theme) -> impl IntoElement {
+    div()
+        .px(px(5.0))
+        .py(px(1.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface_2)
+        .text_xs()
+        .text_color(theme.muted)
+        .flex_shrink_0()
+        .child(label.into())
+}
+
+/// Tooltip view for arbitrary labels (tab full paths, truncated names).
+pub struct LabelTooltip {
+    pub label: String,
+    pub theme: Theme,
+}
+
+impl Render for LabelTooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(9.0))
+            .py(px(5.0))
+            .rounded(px(theme::CONTROL_RADIUS))
+            .bg(self.theme.overlay)
+            .border_1()
+            .border_color(self.theme.border_strong)
+            .shadow_lg()
+            .text_sm()
+            .text_color(self.theme.fg)
+            .child(self.label.clone())
+    }
 }
 
 pub fn secondary_button(
@@ -186,9 +272,18 @@ pub fn secondary_button(
 ) -> Stateful<Div> {
     div()
         .id(id)
-        .px(px(12.0))
+        .tab_index(0)
+        .key_context("NodusControl")
+        .border_1()
+        .border_color(hsla(0.0, 0.0, 0.0, 0.0))
+        .focus(|style| style.border_color(theme.fg))
+        .px(px(theme::SPACE_3))
+        .min_h(px(theme::CONTROL_HEIGHT))
         .py(px(6.0))
-        .rounded(px(6.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(theme::CONTROL_RADIUS))
         .bg(theme.surface_2)
         .border_1()
         .border_color(theme.border_strong)
@@ -196,5 +291,6 @@ pub fn secondary_button(
         .text_color(theme.fg)
         .cursor_pointer()
         .hover(|s| s.bg(theme.surface_hover))
+        .active(|s| s.bg(theme.surface_2))
         .child(label.into())
 }
