@@ -12,9 +12,16 @@ use std::path::{Component, Path, PathBuf};
 ///
 /// The path is never absolute and never escapes the workspace. Two notes are the
 /// same note when their normalized relative paths are equal.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]
 pub struct NoteId(PathBuf);
+
+impl<'de> Deserialize<'de> for NoteId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::parse(String::deserialize(deserializer)?)
+            .ok_or_else(|| serde::de::Error::custom("invalid workspace-relative note path"))
+    }
+}
 
 impl NoteId {
     /// Build an id from a workspace-relative path. Separators are normalized to
@@ -25,7 +32,10 @@ impl NoteId {
         if path.is_absolute() {
             return None;
         }
-        let raw = path.to_string_lossy().replace('\\', "/");
+        let raw = path.to_str()?.replace('\\', "/");
+        if raw.starts_with('/') {
+            return None;
+        }
         let mut parts = Vec::new();
         for part in raw.split('/') {
             match part {
@@ -34,10 +44,14 @@ impl NoteId {
                 part => parts.push(part),
             }
         }
-        if parts.is_empty() {
+        // Check the first *normalized* component on every platform. A leading
+        // "./" must not hide a drive-relative name from deserialization.
+        let first = parts.first()?.as_bytes();
+        if first.get(1) == Some(&b':') && first[0].is_ascii_alphabetic() {
             return None;
         }
-        Some(Self(PathBuf::from(parts.join("/"))))
+        let normalized = PathBuf::from(parts.join("/"));
+        is_contained_relative(&normalized).then_some(Self(normalized))
     }
 
     /// Build an id from a path known to be inside `root`.
@@ -222,6 +236,39 @@ mod tests {
         let absolute = std::env::current_dir().unwrap().join("secret.md");
         assert!(NoteId::parse(absolute).is_none());
         assert!(NoteId::parse("").is_none());
+    }
+
+    #[test]
+    fn review_normalized_note_ids_reject_drive_prefixes_and_round_trip() {
+        for raw in ["./C:report.md", ".//./z:/report.md", r".\D:report.md"] {
+            assert!(NoteId::parse(raw).is_none(), "{raw}");
+            assert!(serde_json::from_value::<NoteId>(serde_json::json!(raw)).is_err());
+        }
+        for raw in ["./Reports/C.md", r".\folder\file.md", "./a//b.md"] {
+            let id = NoteId::parse(raw).unwrap();
+            let encoded = serde_json::to_string(&id).unwrap();
+            assert_eq!(serde_json::from_str::<NoteId>(&encoded).unwrap(), id);
+        }
+    }
+
+    #[test]
+    fn audit_deserialization_enforces_note_identity() {
+        for invalid in [
+            "",
+            "../other.md",
+            "/rooted.md",
+            "C:report.md",
+            "C:/external.md",
+        ] {
+            assert!(NoteId::parse(invalid).is_none(), "{invalid}");
+            assert!(
+                serde_json::from_value::<NoteId>(serde_json::json!(invalid)).is_err(),
+                "{invalid}"
+            );
+        }
+        let restored: NoteId =
+            serde_json::from_value(serde_json::json!("folder/./Note.md")).unwrap();
+        assert_eq!(restored.to_string(), "folder/Note.md");
     }
 
     #[test]

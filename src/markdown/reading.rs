@@ -105,6 +105,7 @@ pub fn parse(markdown: &str) -> ReadingDocument {
         &mut Parser::new_ext(source, options).into_offset_iter(),
         source,
         source_offset,
+        0,
     );
     ReadingDocument {
         blocks: blocks(&nodes),
@@ -143,18 +144,49 @@ enum Node<'a> {
     },
 }
 
+// Lists require item nodes and tables require row and cell nodes. If a
+// required child would be flattened, preserve the entire structure literally.
+fn exceeds_depth(tag: &Tag<'_>, depth: usize) -> bool {
+    const MAX_DEPTH: usize = 32;
+    let required_children = match tag {
+        Tag::List(_) => 1,
+        Tag::Table(_) => 2,
+        _ => 0,
+    };
+    depth + required_children >= MAX_DEPTH
+}
+
 fn collect_nodes<'a>(
     events: &mut impl Iterator<Item = (Event<'a>, std::ops::Range<usize>)>,
     source: &'a str,
     source_offset: usize,
+    depth: usize,
 ) -> Vec<Node<'a>> {
     let mut nodes = Vec::new();
     while let Some((event, range)) = events.next() {
         match event {
+            // The line limit does not bound nesting within one line. Keep
+            // deeply nested markup literal, including during rendering/drop.
+            Event::Start(tag) if exceeds_depth(&tag, depth) => {
+                let mut open = 1usize;
+                for (inner, _) in events.by_ref() {
+                    match inner {
+                        Event::Start(_) => open += 1,
+                        Event::End(_) => open -= 1,
+                        _ => {}
+                    }
+                    if open == 0 {
+                        break;
+                    }
+                }
+                nodes.push(Node::Leaf(Event::Text(source[range].into())));
+            }
             Event::Start(tag) => {
-                let mut children = collect_nodes(events, source, source_offset);
+                let mut children = collect_nodes(events, source, source_offset, depth + 1);
                 if matches!(tag, Tag::BlockQuote(_)) {
-                    if let Some((kind, collapsed, title)) = callout_header(&source[range.clone()]) {
+                    if let Some((kind, collapsed, title)) =
+                        callout_header(&source[range.clone()], depth + 1)
+                    {
                         remove_callout_header(&mut children);
                         nodes.push(Node::Callout {
                             kind,
@@ -310,7 +342,7 @@ fn append_paragraph_blocks(nodes: &[Node<'_>], out: &mut Vec<Block>) {
     }
 }
 
-fn callout_header(source: &str) -> Option<(String, Option<bool>, Vec<Inline>)> {
+fn callout_header(source: &str, depth: usize) -> Option<(String, Option<bool>, Vec<Inline>)> {
     let line = source
         .lines()
         .next()?
@@ -353,6 +385,7 @@ fn callout_header(source: &str) -> Option<(String, Option<bool>, Vec<Inline>)> {
             .into_offset_iter(),
             title,
             0,
+            depth,
         ))
     };
     Some((kind, collapsed, title))
@@ -481,6 +514,62 @@ mod tests {
 
     fn text(spans: &[Inline]) -> String {
         spans.iter().map(|span| span.text.as_str()).collect()
+    }
+
+    #[test]
+    fn review_preserves_nested_list_and_table_contents_at_the_depth_limit() {
+        for (depth, source, expected) in [
+            (31, "- HELLO", "- HELLO"),
+            (30, "| Head |\n| --- |\n| Value |", "Value"),
+            (31, "| Head |\n| --- |\n| Value |", "Value"),
+        ] {
+            let prefix = "> ".repeat(depth);
+            let quoted = source
+                .lines()
+                .map(|line| format!("{prefix}{line}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let document = parse(&format!("{quoted}\n\nnext"));
+            let mut block = &document.blocks[0];
+            for _ in 0..depth {
+                let Block::Quote(children) = block else {
+                    panic!("expected quote")
+                };
+                block = &children[0];
+            }
+            let Block::Paragraph(spans) = block else {
+                panic!("lost structure at depth {depth}: {block:?}")
+            };
+            let literal = text(spans);
+            assert!(literal.contains(expected), "{literal}");
+            if source.contains("Head") {
+                assert!(literal.contains("Head"));
+            }
+            assert!(
+                matches!(&document.blocks[1], Block::Paragraph(spans) if text(spans) == "next")
+            );
+        }
+    }
+
+    #[test]
+    fn deep_quotes_fall_back_to_literal_text_and_resume_at_the_next_block() {
+        let markdown = format!("{}end\n\nnext", "> ".repeat(10_000));
+        let document = parse(&markdown);
+        let mut block = &document.blocks[0];
+        for _ in 0..32 {
+            let Block::Quote(children) = block else {
+                panic!("expected quote")
+            };
+            block = &children[0];
+        }
+        let Block::Paragraph(spans) = block else {
+            panic!("expected literal remainder")
+        };
+        assert!(text(spans).trim_end().ends_with("end"));
+        let Block::Paragraph(next) = &document.blocks[1] else {
+            panic!("expected next block")
+        };
+        assert_eq!(text(next), "next");
     }
 
     #[test]

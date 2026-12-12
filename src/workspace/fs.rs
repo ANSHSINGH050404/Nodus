@@ -95,7 +95,13 @@ pub fn create_note_with_contents(
     let file_name =
         note_file_name(title).with_context(|| format!("{title:?} is not a valid note title"))?;
     let path = unique_path(&parent_abs, &file_name);
-    let mut temp = tempfile::NamedTempFile::new_in(&parent_abs).with_context(|| {
+    write_new_note(&path, contents)?;
+    NoteId::from_absolute(root, &path).context("created note escaped the workspace")
+}
+
+pub(super) fn write_new_note(path: &Path, contents: &str) -> Result<()> {
+    let parent_abs = path.parent().context("missing note parent")?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent_abs).with_context(|| {
         format!(
             "could not create a temporary file in {}",
             parent_abs.display()
@@ -107,10 +113,10 @@ pub fn create_note_with_contents(
     temp.as_file()
         .sync_all()
         .context("could not sync the new note")?;
-    temp.persist_noclobber(&path)
+    temp.persist_noclobber(path)
         .map_err(|error| error.error)
         .with_context(|| format!("could not create {}", path.display()))?;
-    NoteId::from_absolute(root, &path).context("created note escaped the workspace")
+    Ok(())
 }
 
 /// Create a new folder, choosing a unique name when one exists.
@@ -272,7 +278,7 @@ pub fn safe_join(root: &Path, relative: &Path) -> Result<PathBuf> {
         // operations built from paths supplied by callers, or a symlinked
         // parent could make a create/read escape the workspace.
         match fs::symlink_metadata(&result) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
+            Ok(metadata) if is_link(&metadata) => {
                 bail!("symbolic links are not allowed in workspace paths");
             }
             Ok(_) => {}
@@ -284,6 +290,23 @@ pub fn safe_join(root: &Path, relative: &Path) -> Result<PathBuf> {
         }
     }
     Ok(result)
+}
+
+#[cfg(windows)]
+fn is_reparse_point(attributes: u32) -> bool {
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+pub(super) fn is_link(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if is_reparse_point(metadata.file_attributes()) {
+            return true;
+        }
+    }
+    metadata.file_type().is_symlink()
 }
 
 /// Choose `name`, `name 2`, `name 3`, ... in `directory`.
@@ -448,6 +471,18 @@ mod tests {
         let renamed = rename_entry(root, Path::new("Old.md"), "New").unwrap();
         assert_eq!(renamed, Path::new("New.md"));
         assert!(root.join("New.md").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn review_reparse_filter_covers_files_and_directories() {
+        const ARCHIVE: u32 = 0x20;
+        const DIRECTORY: u32 = 0x10;
+        const REPARSE_POINT: u32 = 0x400;
+        for kind in [ARCHIVE, DIRECTORY] {
+            assert!(is_reparse_point(kind | REPARSE_POINT));
+            assert!(!is_reparse_point(kind));
+        }
     }
 
     #[test]

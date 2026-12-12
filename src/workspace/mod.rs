@@ -5,6 +5,7 @@
 //! this module writes to the workspace.
 
 mod fs;
+pub(crate) mod import;
 mod lease;
 pub use lease::WorkspaceLease;
 
@@ -176,7 +177,7 @@ impl Workspace {
     }
 
     pub fn read_note(&self, note: &NoteId) -> Result<String> {
-        fs::read_note(&self.note_path(note))
+        fs::read_note(&safe_join(&self.root, note.as_path())?)
     }
 
     /// Read every note for indexing. Unreadable notes are reported instead of
@@ -216,7 +217,15 @@ fn scan_children(
     let mut nodes = Vec::new();
     for entry in entries {
         let entry = entry.with_context(|| format!("could not read {}", directory.display()))?;
-        let name = entry.file_name().to_string_lossy().into_owned();
+        // Never substitute a different path when a native filename cannot
+        // round-trip through a normalized note identifier.
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        #[cfg(unix)]
+        if name.contains('\\') {
+            continue;
+        }
         if is_ignored(&name) {
             continue;
         }
@@ -226,6 +235,10 @@ fn scan_children(
         // Symlinks are skipped: following them can escape the workspace or
         // create cycles, and the tree should reflect real folders only.
         if file_type.is_symlink() {
+            continue;
+        }
+        #[cfg(windows)]
+        if fs::is_link(&entry.metadata()?) {
             continue;
         }
         let child_relative = relative.join(&name);
