@@ -11,6 +11,17 @@ export default function ChangelogPage() {
       <article>
         <h2>Version {RELEASE_VERSION}</h2>
         <section className="download-row">
+          <h3>Safer saves and Markdown imports</h3>
+          <ul>
+            <li>If an open note disappears from disk, saving or closing it keeps a separate recovery copy. Nodus warns you if it cannot save recovery or session data.</li>
+            <li>When edits conflict, choosing the disk version keeps your local edits in history.</li>
+            <li>Drop Markdown files or folders into a workspace to review them before copying. Nodus skips existing notes and folders that overlap the workspace.</li>
+            <li>Reading mode preserves deeply nested list and table content as literal text at the nesting limit.</li>
+          </ul>
+          <p>The Windows installer is unsigned. The universal macOS app is ad-hoc signed without Apple notarization. Linux requires glibc 2.35 or newer. See the <Link href="/guide">installation guide</Link> and verify the SHA-256 checksum for your download.</p>
+        </section>
+        <h2>Version 0.2.11</h2>
+        <section className="download-row">
           <h3>Graph and navigation corrections</h3>
           <ul>
             <li>A compact navigation rail with full-label tooltips, and more room for the active note path.</li>
