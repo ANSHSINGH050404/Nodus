@@ -130,11 +130,43 @@ impl RecoveryStore {
         contents: &str,
         base_disk_contents: &str,
     ) -> Result<DraftInfo> {
+        self.write_draft(
+            note,
+            contents,
+            base_disk_contents,
+            self.draft_id(note),
+            false,
+        )
+    }
+
+    /// A closed missing note must outlive the next editing session at this path.
+    /// Repeated saves of identical text share one retained copy.
+    pub(crate) fn retain_missing_draft(&self, note: &NoteId, contents: &str) -> Result<()> {
+        let base = self
+            .read_note_draft(note)?
+            .map(|draft| draft.base_disk_contents)
+            .unwrap_or_default();
+        let mut hash = Sha256::new();
+        hash.update(self.draft_id(note));
+        hash.update([0]);
+        hash.update(contents);
+        let id = format!("{:x}", hash.finalize());
+        self.write_draft(note, contents, &base, id, true)?;
+        Ok(())
+    }
+
+    fn write_draft(
+        &self,
+        note: &NoteId,
+        contents: &str,
+        base_disk_contents: &str,
+        id: String,
+        retain: bool,
+    ) -> Result<DraftInfo> {
         let _guard = DRAFT_WRITES
             .lock()
             .map_err(|_| anyhow::anyhow!("draft journal lock unavailable"))?;
         validate_relative(note.as_path())?;
-        let id = self.draft_id(note);
         let info = DraftInfo {
             id: id.clone(),
             note: note.clone(),
@@ -149,7 +181,21 @@ impl RecoveryStore {
             },
         };
         let path = self.record_path("drafts", &id)?;
-        atomic_write(&path, &serde_json::to_string(&record)?)?;
+        if !retain || !path.try_exists()? {
+            atomic_write(&path, &serde_json::to_string(&record)?)?;
+        } else {
+            let existing = self.draft_record(&id)?;
+            if existing.info.note != *note || existing.text.contents != contents {
+                bail!("retained draft does not match the missing note");
+            }
+        }
+        if retain {
+            // Never remove the working copy until the retained copy is durable.
+            let current = self.record_path("drafts", &self.draft_id(note))?;
+            if current.try_exists()? {
+                fs::remove_file(current)?;
+            }
+        }
         Ok(info)
     }
 

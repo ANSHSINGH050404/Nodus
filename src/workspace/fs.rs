@@ -31,14 +31,24 @@ fn persist_note(path: &Path, contents: &str, expected: Option<[u8; 32]>) -> Resu
     temp.as_file()
         .sync_all()
         .context("could not sync the temporary file")?;
-    if let Some(expected) = expected {
+    // Staging stays parallel. Keep the final revision check and replacement
+    // together for guarded writers in this process, including rename jobs.
+    // External editors do not participate in this lock.
+    static COMMIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _commit = if let Some(expected) = expected {
+        let guard = COMMIT
+            .lock()
+            .map_err(|_| anyhow::anyhow!("note save lock unavailable"))?;
         let current = read_note(path)?;
         if content_revision(&current) != expected {
             bail!(
                 "the note changed on disk before saving; your edits are still open, review the external version before retrying"
             );
         }
-    }
+        Some(guard)
+    } else {
+        None
+    };
     temp.persist(path)
         .map_err(|error| error.error)
         .with_context(|| format!("could not replace {}", path.display()))?;
@@ -313,6 +323,37 @@ pub fn modified_time(path: &Path) -> Option<std::time::SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_guarded_saves_only_accept_one_writer_per_revision() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("Note.md");
+        let text = "original".repeat(128 * 1024);
+        atomic_write(&path, &text).unwrap();
+        let expected = content_revision(&text);
+        let start = std::sync::Barrier::new(8);
+        let winners = std::thread::scope(|scope| {
+            let writes = (0..8)
+                .map(|index| {
+                    let start = &start;
+                    let path = &path;
+                    scope.spawn(move || {
+                        let replacement = format!("revision {index}");
+                        start.wait();
+                        atomic_write_if_unchanged(path, &replacement, expected)
+                            .ok()
+                            .map(|_| replacement)
+                    })
+                })
+                .collect::<Vec<_>>();
+            writes
+                .into_iter()
+                .filter_map(|write| write.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(winners, [read_note(&path).unwrap()]);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn guarded_save_preserves_external_edits_even_with_the_original_timestamp() {
