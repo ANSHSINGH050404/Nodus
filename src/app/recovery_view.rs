@@ -2,65 +2,6 @@ use super::*;
 use crate::recovery::{DraftInfo, RecoveryStore, TrashInfo};
 use std::sync::mpsc;
 
-pub(crate) enum RecoveryJournalJob {
-    Capture {
-        lease: std::sync::Arc<WorkspaceLease>,
-        workspace: PathBuf,
-        note: NoteId,
-        contents: String,
-    },
-    Clear {
-        lease: std::sync::Arc<WorkspaceLease>,
-        workspace: PathBuf,
-        note: NoteId,
-    },
-    List {
-        workspace: PathBuf,
-        reply: mpsc::Sender<anyhow::Result<(Vec<DraftInfo>, Vec<TrashInfo>)>>,
-    },
-}
-
-pub(super) fn start_journal_worker() -> mpsc::Sender<RecoveryJournalJob> {
-    let (sender, receiver) = mpsc::channel();
-    std::thread::Builder::new()
-        .name("nodus-recovery".into())
-        .spawn(move || {
-            for job in receiver {
-                let result: anyhow::Result<()> = (|| {
-                    match job {
-                        RecoveryJournalJob::Capture {
-                            lease: _lease,
-                            workspace,
-                            note,
-                            contents,
-                        } => {
-                            let store = RecoveryStore::for_workspace(&workspace)?;
-                            store.capture_current_draft(&note, &contents)?;
-                        }
-                        RecoveryJournalJob::Clear {
-                            lease: _lease,
-                            workspace,
-                            note,
-                        } => RecoveryStore::for_workspace(&workspace)?.discard_note_draft(&note)?,
-                        RecoveryJournalJob::List { workspace, reply } => {
-                            let result = (|| {
-                                let store = RecoveryStore::for_workspace(&workspace)?;
-                                Ok((store.list_drafts()?, store.list_trash()?))
-                            })();
-                            let _ = reply.send(result);
-                        }
-                    }
-                    Ok(())
-                })();
-                if let Err(error) = result {
-                    eprintln!("Nodus recovery journal: {error:#}");
-                }
-            }
-        })
-        .expect("could not start recovery journal worker");
-    sender
-}
-
 impl NodusRoot {
     pub(super) fn journal_draft(&mut self, note: NoteId, cx: &mut Context<Self>) {
         let Some(runtime) = self.runtime.as_ref() else {
@@ -72,32 +13,29 @@ impl NodusRoot {
         }) else {
             return;
         };
-        let contents = editor.read(cx).text().to_owned();
-        if self
-            .recovery_journal
-            .send(RecoveryJournalJob::Capture {
-                lease: runtime.lease.clone(),
-                workspace: runtime.workspace.root().to_path_buf(),
-                note,
-                contents,
-            })
-            .is_err()
-        {
-            self.push_toast(
-                ToastKind::Error,
-                "Recovery journal unavailable; save your note explicitly",
-                cx,
-            );
+        if let Err(error) = self.recovery_journal.capture(
+            runtime.lease.clone(),
+            runtime.workspace.root().to_path_buf(),
+            note,
+            editor.read(cx).text(),
+        ) {
+            self.push_toast(ToastKind::Error, error.to_string(), cx);
         }
     }
 
-    pub(super) fn clear_journal_draft(&self, note: &NoteId) {
-        if let Some(runtime) = self.runtime.as_ref() {
-            let _ = self.recovery_journal.send(RecoveryJournalJob::Clear {
-                lease: runtime.lease.clone(),
-                workspace: runtime.workspace.root().to_path_buf(),
-                note: note.clone(),
-            });
+    pub(super) fn clear_journal_draft(&mut self, note: &NoteId, cx: &mut Context<Self>) {
+        if let Some(runtime) = self.runtime.as_ref()
+            && let Err(error) = self.recovery_journal.clear(
+                runtime.lease.clone(),
+                runtime.workspace.root().to_path_buf(),
+                note.clone(),
+            )
+        {
+            self.push_toast(
+                ToastKind::Error,
+                format!("The note was saved but an older draft may remain. {error}"),
+                cx,
+            );
         }
     }
 
@@ -140,15 +78,8 @@ impl NodusRoot {
             return;
         };
         let (reply, receiver) = mpsc::channel();
-        if self
-            .recovery_journal
-            .send(RecoveryJournalJob::List {
-                workspace: root.clone(),
-                reply,
-            })
-            .is_err()
-        {
-            self.push_toast(ToastKind::Error, "Recovery journal unavailable", cx);
+        if let Err(error) = self.recovery_journal.list(root.clone(), reply) {
+            self.push_toast(ToastKind::Error, error.to_string(), cx);
             return;
         }
         cx.spawn(async move |weak, cx| {

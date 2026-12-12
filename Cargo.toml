@@ -10,6 +10,7 @@ repository = "https://github.com/ANSHSINGH050404/Nodus"
 
 [dependencies]
 anyhow = "1"
+async-channel = "2.5"
 fs2 = "0.4.3"
 ureq = "=3.5.2"
 sha2 = "0.10.9"

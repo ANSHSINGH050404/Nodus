@@ -11,6 +11,7 @@ pub mod editor;
 mod find_view;
 mod graph_view;
 mod hover_preview;
+mod journal;
 mod link_discovery;
 pub mod math;
 mod menus;
@@ -108,7 +109,7 @@ pub struct NodusRoot {
     pub property_key_field: Entity<TextField>,
     pub property_value_field: Entity<TextField>,
     pub property_busy: bool,
-    recovery_journal: std::sync::mpsc::Sender<recovery_view::RecoveryJournalJob>,
+    recovery_journal: journal::Journal,
     pub link_mentions: Vec<crate::backlinks::UnlinkedMention>,
     pub link_mentions_pending: bool,
     pub link_mentions_generation: u64,
@@ -313,6 +314,20 @@ impl NodusRoot {
         );
         let initial_theme = theme::resolve(&preferences.theme_name, system_is_light);
         theme::set_active(initial_theme);
+        let (recovery_journal, errors) = journal::Journal::start();
+        cx.spawn(async move |weak, cx| {
+            while let Ok(message) = errors.recv().await {
+                if weak
+                    .update(cx, |root, cx| {
+                        root.push_toast(ToastKind::Error, message, cx)
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         let mut root = Self {
             preferences,
             settings_font_field,
@@ -330,7 +345,7 @@ impl NodusRoot {
             property_key_field,
             property_value_field,
             property_busy: false,
-            recovery_journal: recovery_view::start_journal_worker(),
+            recovery_journal,
             link_mentions: Vec::new(),
             link_mentions_pending: false,
             link_mentions_generation: 0,
@@ -625,8 +640,11 @@ impl NodusRoot {
                 return false;
             }
         }
-        self.save_session_state(cx);
-        let result = self.persisted.lock().unwrap().save();
+        let result = if self.runtime.is_some() {
+            self.try_save_session_state(cx)
+        } else {
+            self.persisted.lock().unwrap().save()
+        };
         if let Err(error) = result {
             self.push_toast(
                 ToastKind::Error,
@@ -968,7 +986,6 @@ impl NodusRoot {
                                     let session = persisted.session_mut(&root);
                                     session.tabs = vec![welcome_note.clone()];
                                     session.active = Some(welcome_note);
-                                    let _ = persisted.save();
                                 }
                                 this.workspace_setup = WorkspaceSetup::Welcome;
                                 if !this.save_all_for_backup(cx) {
@@ -1124,7 +1141,6 @@ impl NodusRoot {
             persisted.remember_workspace(&root_path);
             let mut s = persisted.session(&root_path).cloned().unwrap_or_default();
             reconcile_session(&mut s, &workspace_notes);
-            let _ = persisted.save();
             s
         };
 
@@ -1246,10 +1262,20 @@ impl NodusRoot {
         }
     }
 
-    pub fn save_session_state(&mut self, cx: &mut App) {
+    pub fn save_session_state(&mut self, cx: &mut Context<Self>) {
+        if let Err(error) = self.try_save_session_state(cx) {
+            self.push_toast(
+                ToastKind::Error,
+                format!("Could not save the workspace session. {error}"),
+                cx,
+            );
+        }
+    }
+
+    fn try_save_session_state(&mut self, cx: &mut App) -> anyhow::Result<()> {
         self.capture_editor_positions(cx);
         let Some(runtime) = &self.runtime else {
-            return;
+            return Ok(());
         };
         let root_path = runtime.workspace.root();
         let tabs: Vec<NoteId> = self
@@ -1290,7 +1316,7 @@ impl NodusRoot {
         };
         let mut persisted = self.persisted.lock().unwrap();
         persisted.set_session(root_path, session);
-        let _ = persisted.save();
+        persisted.save()
     }
 
     // Follow GPUI's tab order, wrapping inside a visible dialog. The visited
@@ -2023,7 +2049,16 @@ impl NodusRoot {
                             return true;
                         }
                         this.autosave_pending.remove(&note);
-                        this.save_note(&note, cx);
+                        // Missing notes already have a rolling draft. Only explicit saves
+                        // and close should retain an independent copy.
+                        if !this
+                            .open_tabs
+                            .iter()
+                            .filter_map(TabItem::note)
+                            .any(|tab| tab.note == note && tab.disk_missing)
+                        {
+                            this.save_note(&note, cx);
+                        }
                         false
                     })
                     .unwrap_or(false);
@@ -2070,8 +2105,12 @@ impl NodusRoot {
             let Some(runtime) = &self.runtime else {
                 return false;
             };
-            let result = crate::recovery::RecoveryStore::for_workspace(runtime.workspace.root())
-                .and_then(|store| store.capture_current_draft(note, editor.read(cx).text()));
+            let result = self.recovery_journal.retain(
+                runtime.lease.clone(),
+                runtime.workspace.root().to_path_buf(),
+                note.clone(),
+                editor.read(cx).text().to_owned(),
+            );
             return match result {
                 Ok(_) => {
                     self.push_toast(ToastKind::Info, "This note is missing on disk. A recovery copy is saved in Recovery and Trash; restore it as a separate note.", cx);
@@ -2162,7 +2201,7 @@ impl NodusRoot {
             tab.last_edit_at = None;
         }
         editor.update(cx, |editor, _| editor.mark_saved());
-        self.clear_journal_draft(note);
+        self.clear_journal_draft(note, cx);
         cx.notify();
         true
     }
@@ -2176,6 +2215,25 @@ impl NodusRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(editor) = self
+            .open_tabs
+            .iter()
+            .filter_map(TabItem::note)
+            .find(|tab| tab.note == note)
+            .and_then(|tab| tab.editor.as_ref())
+        else {
+            self.dismiss_modal(window, cx);
+            return;
+        };
+        if editor.read(cx).is_composing() || editor.read(cx).text() != local_text {
+            self.dismiss_modal(window, cx);
+            self.push_toast(
+                ToastKind::Info,
+                "Your edits changed. Save again to review the latest versions.",
+                cx,
+            );
+            return;
+        }
         let Some(runtime) = &self.runtime else {
             return;
         };
@@ -2238,6 +2296,14 @@ impl NodusRoot {
             }
             local_text
         } else {
+            if let Err(error) = runtime.history.capture_before_write(&note, &local_text) {
+                self.push_toast(
+                    ToastKind::Error,
+                    format!("Could not preserve your edits in history: {error}"),
+                    cx,
+                );
+                return;
+            }
             current_disk
         };
 
@@ -2258,9 +2324,11 @@ impl NodusRoot {
             }
             tab.disk_mtime = modified_time(&path);
             tab.disk_revision = content_revision(&resulting_text);
+            tab.disk_missing = false;
             tab.conflict = None;
             tab.last_edit_at = None;
         }
+        self.clear_journal_draft(&note, cx);
         self.dismiss_modal(window, cx);
         self.push_toast(
             ToastKind::Success,
@@ -3433,6 +3501,22 @@ impl NodusRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .open_tabs
+            .iter()
+            .filter_map(TabItem::note)
+            .find(|tab| tab.note == note)
+            .and_then(|tab| tab.editor.as_ref())
+            .is_none_or(|editor| editor.read(cx).is_dirty() || editor.read(cx).is_composing())
+        {
+            self.dismiss_modal(window, cx);
+            self.push_toast(
+                ToastKind::Info,
+                "Open and save the note before restoring a version. Your edits are unchanged.",
+                cx,
+            );
+            return;
+        }
         let Some(runtime) = &self.runtime else {
             return;
         };

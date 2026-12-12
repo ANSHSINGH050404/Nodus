@@ -3587,6 +3587,7 @@ name = "nodus"
 version = "0.2.11"
 dependencies = [
  "anyhow",
+ "async-channel 2.5.0",
  "dirs 7.0.0",
  "fs2",
  "gpui",

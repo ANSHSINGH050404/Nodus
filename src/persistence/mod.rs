@@ -73,6 +73,9 @@ fn default_graph_motion() -> bool {
 pub struct AppState {
     #[serde(skip)]
     storage_path: Option<PathBuf>,
+    // Loading defaults after an I/O error must not authorize overwriting the original.
+    #[serde(skip)]
+    load_error: Option<String>,
     pub preferences: crate::preferences::Preferences,
     pub bookmarks: BTreeMap<String, Vec<crate::preferences::Bookmark>>,
     pub daily_preferences: crate::daily_notes::DailyPreferences,
@@ -100,26 +103,39 @@ impl AppState {
             .unwrap_or_default()
     }
 
-    /// Load state, treating a missing or corrupt file as empty. A corrupt file
-    /// is preserved as `state.corrupt.json` instead of being deleted.
+    /// Preserve damaged files separately. If reading or preservation fails,
+    /// keep the session in memory and require a reload before overwriting it.
     pub fn load_from(path: &Path) -> Self {
-        let Ok(contents) = fs::read_to_string(path) else {
-            return Self {
-                storage_path: Some(path.to_path_buf()),
-                ..Self::default()
-            };
-        };
-        let mut state: Self = match serde_json::from_str(&contents) {
+        let mut state = match Self::try_load(path) {
             Ok(state) => state,
-            Err(_) => {
-                let corrupt = path.with_extension("corrupt.json");
-                let _ = fs::remove_file(&corrupt);
-                let _ = fs::rename(path, corrupt);
-                Self::default()
-            }
+            Err(error) => Self {
+                load_error: Some(error.to_string()),
+                ..Self::default()
+            },
         };
         state.storage_path = Some(path.to_path_buf());
         state
+    }
+
+    fn try_load(path: &Path) -> std::io::Result<Self> {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(error) => return Err(error),
+        };
+        if let Ok(state) = serde_json::from_slice(&bytes) {
+            return Ok(state);
+        }
+        let mut backup = path.with_extension("corrupt.json");
+        let mut number = 1;
+        while backup.try_exists()? {
+            number += 1;
+            backup = path.with_extension(format!("corrupt.{number}.json"));
+        }
+        fs::rename(path, backup)?;
+        Ok(Self::default())
     }
 
     pub fn save(&self) -> Result<()> {
@@ -132,6 +148,13 @@ impl AppState {
     }
 
     pub fn save_to(&self, path: &Path) -> Result<()> {
+        if self.storage_path.as_deref() == Some(path)
+            && let Some(error) = &self.load_error
+        {
+            anyhow::bail!(
+                "Session could not be loaded safely. Check storage and restart Nodus. {error}"
+            );
+        }
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -285,6 +308,34 @@ mod tests {
         reloaded.graph_sound = false;
         reloaded.save().unwrap();
         assert!(!AppState::load_from(&path).graph_sound);
+    }
+
+    #[test]
+    fn corrupt_load_never_replaces_an_earlier_recovery_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let previous = path.with_extension("corrupt.json");
+        fs::write(&previous, b"first").unwrap();
+        fs::write(&path, b"second").unwrap();
+        AppState::load_from(&path).save().unwrap();
+        assert_eq!(fs::read(previous).unwrap(), b"first");
+        assert!(
+            fs::read_dir(dir.path())
+                .unwrap()
+                .any(|entry| fs::read(entry.unwrap().path()).unwrap() == b"second")
+        );
+    }
+
+    #[test]
+    fn unreadable_state_cannot_later_be_overwritten_with_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        fs::create_dir(&path).unwrap();
+        let state = AppState::load_from(&path);
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, b"restored by another process").unwrap();
+        assert!(state.save().is_err());
+        assert_eq!(fs::read(path).unwrap(), b"restored by another process");
     }
 
     #[test]

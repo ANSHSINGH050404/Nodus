@@ -58,7 +58,7 @@ impl NodusRoot {
                         continue;
                     }
                     if let Some(editor) = &tab.editor {
-                        if editor.read(cx).is_dirty() {
+                        if editor.read(cx).is_dirty() || editor.read(cx).is_composing() {
                             tab.conflict = Some(ConflictState { disk_text: text.into() });
                         } else {
                             editor.update(cx, |editor, cx| {
@@ -81,7 +81,7 @@ impl NodusRoot {
                 this.graph_cache = None;
                 for note in &missing { this.journal_draft(note.clone(), cx); }
                 if !missing.is_empty() {
-                    this.push_toast(ToastKind::Error, "Open notes were removed on disk. Their text is retained in Recovery and Trash.", cx);
+                    this.push_toast(ToastKind::Error, "Open notes are missing on disk. Text is still open. Check Recovery and Trash before closing.", cx);
                 }
                 this.rebuild_tree_rows();
                 this.schedule_sidebar_search(this.sidebar_search_query.clone(), cx);
