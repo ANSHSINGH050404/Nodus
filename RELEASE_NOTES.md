@@ -16,7 +16,11 @@ This patch protects unsaved edits, improves Markdown imports and keeps deeply ne
 - Restored note identifiers use the same validation as newly opened notes.
 - Very deeply nested Markdown falls back to literal text. Lists and tables at the nesting limit keep their contents.
 
-## Installation
+## Signing and installation
+
+- The **Windows** installer is unsigned. Windows may show an unknown publisher or SmartScreen warning.
+- The universal **macOS** app is ad-hoc signed without a verified Developer ID or Apple notarization. Gatekeeper may block the first launch.
+- The **Linux** x86-64 archive requires glibc 2.35 or newer.
 
 Verify your download against the SHA-256 checksum published beside it. See the [installation guide](https://nodus-pi-sand.vercel.app/guide) for platform instructions.
 
