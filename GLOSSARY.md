@@ -39,6 +39,22 @@ The read-only mode that renders the note for reading, with clickable links and
 checkboxes.
 _Avoid_: Preview, render mode
 
+**Theme**:
+A named set of colors shared by the Nodus interface and notes. Each OpenCode
+theme has a light and a dark variant.
+_Avoid_: Skin, color scheme
+
+**Classic theme**:
+One of the seven original Nodus themes, each with a fixed light or dark
+appearance. A Classic theme keeps its own colors even when a newer theme
+has the same name.
+_Avoid_: Legacy mode
+
+**Color scheme**:
+The choice of which theme variant to display. System follows the operating
+system, while Light and Dark keep the chosen variant.
+_Avoid_: Theme, editor mode
+
 **Tab**:
 A currently open note in the main area. A note has at most one tab.
 _Avoid_: Buffer, document
