@@ -295,6 +295,41 @@ mod tests {
     }
 
     #[test]
+    fn review_missing_note_rolling_write_failure_reaches_the_ui_channel() {
+        let workspace = tempfile::tempdir().unwrap();
+        let storage = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        let lease = Arc::new(WorkspaceLease::at(root, storage.path()).unwrap());
+        let note = NoteId::parse("Missing.md").unwrap();
+        let store = RecoveryStore::at(root, storage.path()).unwrap();
+        store.capture_current_draft(&note, "previous").unwrap();
+        let worker = store.clone();
+        let (mut journal, errors) = Journal::start_with(move |_| Ok(worker.clone()));
+        let drafts = storage.path().join("drafts");
+        let offline = storage.path().join("offline");
+        std::fs::rename(&drafts, &offline).unwrap();
+        journal
+            .capture(lease, root.into(), note.clone(), "new edit")
+            .unwrap();
+        // Wait for earlier work without issuing a save, close, or retained snapshot.
+        let (reply, result) = mpsc::channel();
+        journal.list(root.into(), reply).unwrap();
+        assert!(
+            result
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+                .is_err()
+        );
+        let message = errors.try_recv().unwrap();
+        assert!(message.contains("Could not save a recovery draft"));
+        std::fs::rename(&offline, &drafts).unwrap();
+        assert_eq!(
+            store.read_note_draft(&note).unwrap().unwrap().contents,
+            "previous"
+        );
+    }
+
+    #[test]
     fn missing_note_close_survives_queued_jobs_and_reuse_of_its_path() {
         let workspace = tempfile::tempdir().unwrap();
         let storage = tempfile::tempdir().unwrap();
