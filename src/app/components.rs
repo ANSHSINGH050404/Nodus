@@ -1,6 +1,9 @@
 //! Reusable GPUI UI primitives.
 
-use gpui::{AnyElement, Context, Div, Hsla, Render, Stateful, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Div, Hsla, Render, Stateful, Transformation, Window, div, prelude::*, px,
+    radians,
+};
 
 use crate::app::{
     assets::icon,
@@ -9,28 +12,13 @@ use crate::app::{
 
 pub fn icon_button(id: &'static str, icon_name: &str, active: bool, theme: Theme) -> Stateful<Div> {
     let fg = if active { theme.accent } else { theme.muted };
-    let bg = if active {
-        theme.accent_soft
-    } else {
-        hsla(0.0, 0.0, 0.0, 0.0)
-    };
-    div()
-        .id(id)
-        .tab_index(0)
-        .key_context("NodusControl")
-        .border_1()
-        .border_color(hsla(0.0, 0.0, 0.0, 0.0))
-        .focus(|style| style.border_color(theme.fg))
-        .size(px(theme::CONTROL_HEIGHT))
-        .rounded(px(theme::CONTROL_RADIUS))
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(bg)
-        .cursor_pointer()
-        .hover(|s| s.bg(theme.surface_hover))
-        .active(|s| s.bg(theme.surface_2))
-        .child(icon(icon_name, 14.0, fg))
+    icon_button_with_glyph(
+        id,
+        icon(icon_name, 14.0, fg).into_any_element(),
+        None,
+        active,
+        theme,
+    )
 }
 
 pub fn icon_button_with_tooltip(
@@ -53,7 +41,48 @@ pub fn icon_button_with_optional_tooltip(
     active: bool,
     theme: Theme,
 ) -> Stateful<Div> {
-    let label = label.into();
+    let fg = if active { theme.accent } else { theme.muted };
+    icon_button_with_glyph(
+        id,
+        icon(icon_name, 16.0, fg).into_any_element(),
+        show_tooltip.then(|| label.into()),
+        active,
+        theme,
+    )
+}
+
+/// Tooltip icon button whose glyph is rotated by `angle` radians. A `None`
+/// angle draws the glyph upright. Used for refresh progress.
+pub fn icon_button_with_rotating_tooltip(
+    id: impl Into<gpui::ElementId>,
+    icon_name: &str,
+    label: impl Into<String>,
+    active: bool,
+    angle: Option<f32>,
+    theme: Theme,
+) -> Stateful<Div> {
+    let fg = if active { theme.accent } else { theme.muted };
+    let glyph = icon(icon_name, 16.0, fg);
+    let glyph = match angle {
+        Some(angle) => glyph.with_transformation(Transformation::rotate(radians(angle))),
+        None => glyph,
+    };
+    icon_button_with_glyph(
+        id,
+        glyph.into_any_element(),
+        Some(label.into()),
+        active,
+        theme,
+    )
+}
+
+fn icon_button_with_glyph(
+    id: impl Into<gpui::ElementId>,
+    glyph: AnyElement,
+    label: Option<String>,
+    active: bool,
+    theme: Theme,
+) -> Stateful<Div> {
     let button = div()
         .id(id)
         .tab_index(0)
@@ -70,12 +99,8 @@ pub fn icon_button_with_optional_tooltip(
         .when(active, |el| el.bg(theme.accent_soft))
         .hover(|s| s.bg(theme.surface_hover))
         .active(|s| s.bg(theme.surface_2))
-        .child(icon(
-            icon_name,
-            16.0,
-            if active { theme.accent } else { theme.muted },
-        ));
-    if show_tooltip {
+        .child(glyph);
+    if let Some(label) = label {
         button.tooltip(move |_, cx| {
             cx.new(|_| IconTooltip {
                 label: label.clone(),

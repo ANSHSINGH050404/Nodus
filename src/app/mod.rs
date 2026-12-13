@@ -147,6 +147,9 @@ pub struct NodusRoot {
     pub scanning: bool,
     load_request: u64,
     refresh_request: u64,
+    refresh_in_flight: bool,
+    refresh_spin_started: Option<Instant>,
+    refresh_spin_until: Option<Instant>,
     pub workspace_setup: WorkspaceSetup,
     pub setup_request: u64,
     pub previous_session: SessionState,
@@ -396,6 +399,9 @@ impl NodusRoot {
             scanning: false,
             load_request: 0,
             refresh_request: 0,
+            refresh_in_flight: false,
+            refresh_spin_started: None,
+            refresh_spin_until: None,
             workspace_setup: WorkspaceSetup::Welcome,
             setup_request: 0,
             previous_session: SessionState::default(),
@@ -3647,6 +3653,7 @@ impl Render for NodusRoot {
         if self.advance_toasts(toast_dt) {
             window.request_animation_frame();
         }
+        self.advance_refresh_spin(window);
         div()
             .tab_group()
             .tab_stop(false)

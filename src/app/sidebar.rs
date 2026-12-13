@@ -9,8 +9,8 @@ use crate::app::{
     actions::{NewFolder, NewNote, RefreshWorkspace, ToggleGraph},
     assets::icon,
     components::{
-        badge, empty_state, icon_button_with_optional_tooltip, icon_button_with_tooltip,
-        secondary_button,
+        badge, empty_state, icon_button_with_optional_tooltip, icon_button_with_rotating_tooltip,
+        icon_button_with_tooltip, secondary_button,
     },
     menus::MenuTarget,
     state::{
@@ -162,6 +162,7 @@ fn render_sidebar_header(
         SidebarMode::Search => "Search",
         SidebarMode::Tags => "Tags",
     };
+    let refresh_angle = root.refresh_spin_angle();
 
     div()
         .h(px(crate::app::theme::HEADER_HEIGHT))
@@ -227,11 +228,16 @@ fn render_sidebar_header(
                             )),
                         )
                         .child(
-                            icon_button_with_tooltip(
+                            icon_button_with_rotating_tooltip(
                                 "btn-refresh-ws",
                                 "refresh",
-                                "Refresh workspace",
+                                if refresh_angle.is_some() {
+                                    "Refreshing workspace…"
+                                } else {
+                                    "Refresh workspace"
+                                },
                                 false,
+                                refresh_angle,
                                 root.theme,
                             )
                             .on_click(cx.listener(
