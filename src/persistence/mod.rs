@@ -71,6 +71,7 @@ fn default_graph_motion() -> bool {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppState {
+    pub plugins: crate::plugins::Plugins,
     #[serde(skip)]
     storage_path: Option<PathBuf>,
     // Loading defaults after an I/O error must not authorize overwriting the original.

@@ -115,6 +115,26 @@ Markdown note under `Code Captures` with the reference and local source text.
 The feature reads Git and source files only. It does not commit, stage, edit,
 or run repository code.
 
+### Built-in plugins
+
+Open **Plugin marketplace** from the left rail or the command palette.
+Choose **View details**, install on this device, then choose **Enable here**
+and review workspace access. Each workspace starts with all plugins disabled.
+Use **Installed** to disable a plugin here or uninstall it across workspaces.
+The six bundled plugins work offline. Nodus does not load third-party code.
+
+- **Word Count** shows statistics for the active note or selection.
+- **Writing Prompt** offers a new idea with **Next idea**.
+- **Calendar** opens or creates a daily note using your Daily Notes settings.
+- **Tasks** filters Markdown checkboxes and jumps to their source.
+- **Kanban** displays headings as columns. Move simple bullets between them.
+- **Advanced Templates** previews substitutions for a selection or sample.
+
+For Tasks, Kanban and Advanced Templates, choose **Enable edits here** to
+change the active note. Changes use normal undo, recovery and autosave.
+Note tools support editable notes up to 80 KiB outside split mode. Word Count
+and Writing Prompt include optional local updates with pin and rollback controls.
+
 ### Markdown template extensions
 
 Nodus loads data-only Markdown templates from the OS config directory at

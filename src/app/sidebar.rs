@@ -132,6 +132,16 @@ fn render_activity_rail(
         )
         .child(div().flex_1())
         .child(
+            icon_button_with_tooltip(
+                "rail-marketplace",
+                "plugins",
+                "Plugin marketplace",
+                root.plugins.market,
+                theme,
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_market(window, cx))),
+        )
+        .child(
             icon_button_with_tooltip("rail-bookmarks", "bookmark", "Bookmarks", false, theme)
                 .on_click(cx.listener(|this, _, window, cx| this.show_bookmarks(window, cx))),
         )
@@ -775,7 +785,7 @@ fn render_tree_row(
 }
 
 // Fit the current window without replacing the user's saved panel width.
-fn fitted_sidebar_width(preferred: f32, viewport: f32) -> f32 {
+pub(super) fn fitted_sidebar_width(preferred: f32, viewport: f32) -> f32 {
     use crate::app::theme::{MIN_CONTENT_WIDTH, RAIL_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH};
     preferred
         .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)

@@ -15,6 +15,7 @@ mod journal;
 mod link_discovery;
 pub mod math;
 mod menus;
+mod plugins;
 mod properties_view;
 pub mod quick_switcher;
 pub mod reading;
@@ -92,6 +93,7 @@ enum UpdateDownloadEvent {
 }
 
 pub struct NodusRoot {
+    plugins: plugins::State,
     pub persisted: Mutex<PersistedState>,
     pub preferences: crate::preferences::Preferences,
     pub settings_font_field: Entity<TextField>,
@@ -327,6 +329,7 @@ impl NodusRoot {
         })
         .detach();
         let mut root = Self {
+            plugins: plugins::State::new(persisted.plugins.clone(), window, cx),
             preferences,
             settings_font_field,
             settings_font_subscription: Some(settings_font_subscription),
@@ -1188,6 +1191,7 @@ impl NodusRoot {
         self.link_mentions_generation = self.link_mentions_generation.wrapping_add(1);
         self.link_mentions_pending = false;
         self.link_mentions.clear();
+        self.plugins.reset_workspace(cx);
         self.runtime = Some(runtime);
         self.notify_recovery_available(cx);
         self.rebuild_tree_rows();
@@ -1383,6 +1387,7 @@ impl NodusRoot {
         record_history: bool,
         cx: &mut Context<Self>,
     ) {
+        self.plugins.leave_market();
         let key = TabKey::Note(note.clone());
         let split_slot = if self.split_active {
             if self.split_primary.as_ref() == self.active_tab.as_ref() {
@@ -1466,6 +1471,7 @@ impl NodusRoot {
     }
 
     pub fn open_image(&mut self, relative: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.plugins.leave_market();
         let Some(runtime) = &self.runtime else {
             return;
         };
@@ -2463,6 +2469,10 @@ impl NodusRoot {
     }
 
     pub fn close_active_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.plugins.market {
+            self.close_plugins(window, cx);
+            return;
+        }
         if self.graph_open {
             self.toggle_graph(&ToggleGraph, window, cx);
             return;
@@ -2473,6 +2483,9 @@ impl NodusRoot {
     }
 
     pub fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.plugins.market {
+            self.close_plugins(window, cx);
+        }
         if self.graph_open && !self.open_tabs.is_empty() {
             self.toggle_graph(&ToggleGraph, window, cx);
             return;
@@ -2492,6 +2505,9 @@ impl NodusRoot {
     }
 
     pub fn prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.plugins.market {
+            self.close_plugins(window, cx);
+        }
         if self.graph_open && !self.open_tabs.is_empty() {
             self.toggle_graph(&ToggleGraph, window, cx);
             return;
@@ -2556,6 +2572,7 @@ impl NodusRoot {
     }
 
     pub fn toggle_graph(&mut self, _: &ToggleGraph, window: &mut Window, cx: &mut Context<Self>) {
+        self.plugins.leave_market();
         self.graph_open = !self.graph_open;
         if self.graph_open {
             window.focus(&self.graph_focus);
@@ -3438,6 +3455,8 @@ impl NodusRoot {
             cx.notify();
         } else if self.modal.is_some() && self.modal_is_dismissible() {
             self.dismiss_modal(window, cx);
+        } else if self.modal.is_none() && self.plugins.visible() {
+            self.plugin_back(window, cx);
         } else if self.modal.is_none() {
             self.focus_active_editor(window, cx);
         }
@@ -4007,11 +4026,14 @@ impl NodusRoot {
             )
     }
 
-    fn render_main_area(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render_main_area(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let width = self.plugin_area_width(window);
+        self.sync_plugins(cx);
+        if self.plugins.market {
+            return self.render_market(width, cx).into_any_element();
+        }
+        let extensions = self.render_plugin_tools(cx);
+        let content = self.render_active_content(window, cx);
         div()
             .flex_1()
             .min_w_0()
@@ -4022,7 +4044,9 @@ impl NodusRoot {
             .when(!self.open_tabs.is_empty() || self.graph_open, |el| {
                 el.child(self.render_tab_bar(cx))
             })
-            .child(self.render_active_content(window, cx))
+            .when_some(extensions, |el, tools| el.child(tools))
+            .child(self.with_panel(content, width, cx))
+            .into_any_element()
     }
 
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {

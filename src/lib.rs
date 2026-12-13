@@ -11,6 +11,7 @@ pub mod index;
 pub mod markdown;
 pub mod notes;
 pub mod persistence;
+pub mod plugins;
 mod process;
 pub mod project_views;
 pub mod recovery;

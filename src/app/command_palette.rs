@@ -10,6 +10,7 @@ use gpui::{AnyElement, Context, KeyDownEvent, Window, div, prelude::*, px};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Command {
+    Marketplace,
     Resume,
     Settings,
     Bookmarks,
@@ -54,7 +55,7 @@ pub(super) enum Command {
 }
 
 impl Command {
-    pub(super) const ALL: [Command; 41] = [
+    pub(super) const ALL: [Command; 42] = [
         Command::NewNote,
         Command::SearchWorkspace,
         Command::DailyNote,
@@ -64,6 +65,7 @@ impl Command {
         Command::ToggleLivePreview,
         Command::Resume,
         Command::Settings,
+        Command::Marketplace,
         Command::Bookmarks,
         Command::Properties,
         Command::History,
@@ -102,6 +104,7 @@ impl Command {
         match self {
             Command::Resume => "Resume my thinking",
             Command::Settings => "Settings",
+            Command::Marketplace => "Plugin marketplace",
             Command::Bookmarks => "Bookmarks",
             Command::Backups => "Workspace backups",
             Command::Properties => "Edit note properties",
@@ -148,6 +151,7 @@ impl Command {
         match self {
             Command::Resume => "clock",
             Command::Settings => "settings",
+            Command::Marketplace => "plugins",
             Command::Bookmarks => "bookmark",
             Command::Backups => "folder",
             Command::Properties => "edit",
@@ -229,6 +233,7 @@ impl Command {
         match self {
             Command::Resume => "session decisions context thinking",
             Command::Settings => "preferences options appearance font",
+            Command::Marketplace => "extensions install enable manage plugins",
             Command::Bookmarks => "saved searches shortcuts",
             Command::Backups => "snapshot archive verify restore copy",
             Command::Properties => "frontmatter metadata yaml fields",
@@ -276,6 +281,7 @@ impl Command {
         !matches!(
             self,
             Command::Settings
+                | Command::Marketplace
                 | Command::ReportProblem
                 | Command::Diagnostics
                 | Command::Resume
@@ -476,6 +482,7 @@ impl NodusRoot {
         match command {
             Command::Resume => self.open_resume(&OpenResume, window, cx),
             Command::Settings => self.show_settings(window, cx),
+            Command::Marketplace => self.toggle_market(window, cx),
             Command::Bookmarks => self.show_bookmarks(window, cx),
             Command::Backups => self.show_backups(window, cx),
             Command::Properties => {

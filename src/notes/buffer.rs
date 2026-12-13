@@ -364,8 +364,8 @@ impl NoteBuffer {
         self.undo.clear();
         self.redo.clear();
         self.active_group = None;
-        self.selection =
-            self.selection.start.min(self.text.len())..self.selection.start.min(self.text.len());
+        let cursor = self.clamp_boundary(self.selection.start);
+        self.selection = cursor..cursor;
         self.reversed = false;
         self.revision += 1;
         self.saved_revision = self.revision;
@@ -902,6 +902,16 @@ mod tests {
         assert_eq!(buffer.selected_text(), "word");
         buffer.toggle_inline("**", "**");
         assert_eq!(buffer.text(), "word");
+    }
+
+    #[test]
+    fn reload_keeps_the_cursor_on_a_utf8_boundary() {
+        let mut buffer = buffer("abc");
+        buffer.set_cursor(2);
+        buffer.reload("🌏abc");
+        assert_eq!(buffer.selection(), 0..0);
+        buffer.insert_text("!");
+        assert_eq!(buffer.text(), "!🌏abc");
     }
 
     #[test]
