@@ -20,6 +20,12 @@ impl GraphRequest {
             Some((None, _)) => Graph::default(),
         };
         let total = graph.nodes.len();
+        // A dense local graph can exceed the node cap. Graph::local sorts by
+        // title, so the focused note can sort last; keeping it first stops the
+        // cap from removing it and every edge that touches it.
+        if let Some((Some(center), _)) = &self.local {
+            graph.nodes.sort_by_key(|node| node.note != *center);
+        }
         graph.nodes.truncate(500);
         let visible: HashSet<_> = graph.nodes.iter().map(|node| &node.note).collect();
         graph
