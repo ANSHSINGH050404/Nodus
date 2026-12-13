@@ -417,6 +417,34 @@ pub struct Toast {
     pub message: String,
     pub kind: ToastKind,
     pub created_at: Instant,
+    /// Set when the toast starts leaving. The view animates it out and then
+    /// drops it, so a dismissed toast never disappears in one frame.
+    pub closing: bool,
+    /// Animated distance above the stack anchor, in pixels.
+    pub offset: f32,
+    /// Enter and exit lift, in pixels. Negative is lower on screen, so a new
+    /// toast rises into place and a leaving one falls away.
+    pub lift: f32,
+    /// Animated opacity, 0..=1.
+    pub opacity: f32,
+    /// Last measured height, used to stack toasts above one another.
+    pub height: f32,
+}
+
+impl Toast {
+    pub fn visible(id: u64, message: String, kind: ToastKind) -> Self {
+        Self {
+            id,
+            message,
+            kind,
+            created_at: Instant::now(),
+            closing: false,
+            offset: 0.0,
+            lift: -8.0,
+            opacity: 0.0,
+            height: 34.0,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

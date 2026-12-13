@@ -91,6 +91,13 @@ The network of notes connected by resolved WikiLinks. The **local graph** shows
 one note and its neighbors; the **global graph** shows the whole workspace.
 _Avoid_: Map, network view
 
+**Living graph**:
+The graph's presentation while motion is on: notes drift within a bounded radius
+around the deterministic layout, links curve, and tracing a note warms it and its
+neighbors. Motion is presentation only; the layout is unchanged, and the same
+workspace drifts the same way in every session.
+_Avoid_: Animation, physics simulation
+
 **Trace**:
 A visual highlight of a note and its immediate neighbors in the graph.
 _Avoid_: Hover, focus

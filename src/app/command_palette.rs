@@ -35,6 +35,7 @@ pub(super) enum Command {
     Save,
     Sync,
     ToggleGraph,
+    ToggleGraphSound,
     ToggleReading,
     FindInNote,
     ReplaceInNote,
@@ -55,12 +56,13 @@ pub(super) enum Command {
 }
 
 impl Command {
-    pub(super) const ALL: [Command; 42] = [
+    pub(super) const ALL: [Command; 43] = [
         Command::NewNote,
         Command::SearchWorkspace,
         Command::DailyNote,
         Command::QuickCapture,
         Command::ToggleGraph,
+        Command::ToggleGraphSound,
         Command::ToggleReading,
         Command::ToggleLivePreview,
         Command::Resume,
@@ -127,6 +129,7 @@ impl Command {
             Command::Save => "Save note",
             Command::Sync => "Sync Git workspace",
             Command::ToggleGraph => "Toggle graph view",
+            Command::ToggleGraphSound => "Toggle graph sound",
             Command::ToggleReading => "Toggle reading mode",
             Command::FindInNote => "Find in note",
             Command::ReplaceInNote => "Find and replace in note",
@@ -174,6 +177,7 @@ impl Command {
             Command::Save => "check",
             Command::Sync => "refresh",
             Command::ToggleGraph => "network",
+            Command::ToggleGraphSound => "network",
             Command::ToggleReading => "book-open",
             Command::FindInNote => "search",
             Command::ReplaceInNote => "replace",
@@ -256,6 +260,7 @@ impl Command {
             Command::Save => "write disk persist",
             Command::Sync => "git push pull remote",
             Command::ToggleGraph => "network nodes links view",
+            Command::ToggleGraphSound => "audio mute sound chime trace pluck",
             Command::ToggleReading => "preview read mode source",
             Command::FindInNote => "search text locate",
             Command::ReplaceInNote => "search replace text substitute",
@@ -539,6 +544,7 @@ impl NodusRoot {
             Command::Save => self.save_active_note(&Save, window, cx),
             Command::Sync => self.sync_vault(&SyncVault, window, cx),
             Command::ToggleGraph => self.toggle_graph(&ToggleGraph, window, cx),
+            Command::ToggleGraphSound => self.set_graph_sound(!self.graph_sound_enabled, cx),
             Command::ToggleReading => self.toggle_reading(&ToggleReading, window, cx),
             Command::FindInNote => self.find_in_note_action(&FindInNote, window, cx),
             Command::ReplaceInNote => self.replace_in_note_action(&ReplaceInNote, window, cx),

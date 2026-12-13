@@ -5,19 +5,76 @@ use crate::notes::NoteId;
 
 const CENTER: Point = Point::new(500.0, 500.0);
 const MIN_ALPHA: f32 = 0.002;
+/// Peak drift offset, in world units, is the amplitude the view passes in.
+/// This is the slowest the drift may become before it counts as stopped.
+const DRIFT_MIN_WEIGHT: f32 = 0.002;
+/// How quickly drift fades in and out when a note is dragged, pinned, or
+/// motion is toggled. Fast enough to feel deliberate, slow enough to avoid a
+/// visible jump.
+const DRIFT_RAMP: f32 = 5.0;
+/// Pointer repulsion reach and strength, in world units. Only small graphs use
+/// it; a 500-note field of dodging dots is noise.
+const CURSOR_RADIUS: f32 = 150.0;
+const CURSOR_PUSH: f32 = 26.0;
 
 #[derive(Clone, Debug)]
 struct Particle {
     position: Point,
     velocity: Point,
+    /// Deterministic per-note phase so no two notes drift in lockstep.
+    phase: f32,
+    /// World-space drift offset, already scaled by `drift_weight`.
+    drift: Point,
+    /// Eased 0..=1 multiplier; 0 for pinned or dragged notes.
+    drift_weight: f32,
+    /// Eased pointer repulsion offset in world units.
+    cursor: Point,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct GraphSimulation {
     particles: BTreeMap<NoteId, Particle>,
     edges: BTreeSet<(NoteId, NoteId)>,
     dragged: Option<(NoteId, Point)>,
+    pinned: BTreeSet<NoteId>,
+    cursor: Option<Point>,
     alpha: f32,
+    /// Presentation clock for drift. Deterministic per session; it is not
+    /// persisted because drift is decoration, not layout.
+    time: f32,
+    motion: bool,
+}
+
+impl Default for GraphSimulation {
+    fn default() -> Self {
+        Self {
+            particles: BTreeMap::new(),
+            edges: BTreeSet::new(),
+            dragged: None,
+            pinned: BTreeSet::new(),
+            cursor: None,
+            alpha: 0.0,
+            time: 0.0,
+            motion: true,
+        }
+    }
+}
+
+/// What the view needs to know after a step.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MotionState {
+    /// The force layout is still settling and wants full-rate frames.
+    pub layout_settling: bool,
+    /// Drift is easing to a halt because motion was just turned off.
+    pub paused_drift: bool,
+}
+
+impl MotionState {
+    /// Whether the view must keep painting at the display rate. Idle drift is
+    /// driven by a slower timer instead, so it is deliberately not included.
+    pub fn needs_frames(self) -> bool {
+        self.layout_settling || self.paused_drift
+    }
 }
 
 impl GraphSimulation {
@@ -42,6 +99,7 @@ impl GraphSimulation {
             .collect();
         let changed = self.edges != edges || self.particles.keys().ne(notes.iter());
         self.particles.retain(|note, _| notes.contains(note));
+        self.pinned.retain(|note| notes.contains(note));
         let existing: BTreeMap<_, _> = self
             .particles
             .iter()
@@ -79,6 +137,10 @@ impl GraphSimulation {
                 Particle {
                     position,
                     velocity: Point::new(0.0, 0.0),
+                    phase: note_phase(note),
+                    drift: Point::new(0.0, 0.0),
+                    drift_weight: 0.0,
+                    cursor: Point::new(0.0, 0.0),
                 },
             );
         }
@@ -95,8 +157,37 @@ impl GraphSimulation {
         }
     }
 
+    /// The settled layout position plus the current presentation drift.
     pub fn position(&self, note: &NoteId) -> Option<Point> {
-        self.particles.get(note).map(|particle| particle.position)
+        self.particles.get(note).map(|particle| {
+            Point::new(
+                particle.position.x + particle.drift.x + particle.cursor.x,
+                particle.position.y + particle.drift.y + particle.cursor.y,
+            )
+        })
+    }
+
+    /// Stops force integration and drift for this note, so an arrangement a
+    /// user made by dragging stays where they put it.
+    pub fn pin(&mut self, note: &NoteId) {
+        if self.particles.contains_key(note) {
+            self.pinned.insert(note.clone());
+        }
+    }
+
+    pub fn is_pinned(&self, note: &NoteId) -> bool {
+        self.pinned.contains(note)
+    }
+
+    /// Turning motion off fades the drift out without moving the layout.
+    pub fn set_motion(&mut self, motion: bool) {
+        self.motion = motion;
+    }
+
+    /// Lets nearby notes lean away from the pointer. Pass None when the
+    /// pointer leaves, so the graph settles back into its layout.
+    pub fn set_cursor(&mut self, cursor: Option<Point>) {
+        self.cursor = cursor.filter(|point| point.x.is_finite() && point.y.is_finite());
     }
 
     pub fn set_dragged(&mut self, dragged: Option<(NoteId, Point)>) {
@@ -110,10 +201,15 @@ impl GraphSimulation {
             if let Some(particle) = self.particles.get_mut(note) {
                 particle.position = *position;
                 particle.velocity = Point::new(0.0, 0.0);
+                particle.drift = Point::new(0.0, 0.0);
+                particle.drift_weight = 0.0;
             }
+            // Only a live drag reheats the layout. Releasing a note must not
+            // start a fresh settle, or the graph would drift back around the
+            // pin the user just placed.
+            self.wake();
         }
         self.dragged = dragged;
-        self.wake();
     }
 
     pub fn wake(&mut self) {
@@ -124,28 +220,85 @@ impl GraphSimulation {
         self.alpha == 0.0
     }
 
-    /// Returns whether another animation frame is needed. Long gaps are bounded
-    /// so waking the app cannot throw particles across the graph.
-    pub fn step(&mut self, dt_seconds: f32) -> bool {
-        if self.is_settled() {
-            return false;
-        }
+    /// Advances the force layout and the presentation drift.
+    ///
+    /// `drift_amplitude` is the peak offset in world units. The view passes a
+    /// screen-space size divided by the camera scale, so the drift reads the
+    /// same at every zoom level. Long gaps are bounded so waking the app
+    /// cannot throw particles across the graph.
+    pub fn step(&mut self, dt_seconds: f32, drift_amplitude: f32) -> MotionState {
         if !dt_seconds.is_finite() || dt_seconds <= 0.0 {
-            return true;
+            return MotionState {
+                layout_settling: !self.is_settled(),
+                paused_drift: self.paused_drift(),
+            };
         }
         let dt = dt_seconds.min(1.0 / 15.0);
-        let steps = (dt / (1.0 / 120.0)).ceil() as usize;
-        for _ in 0..steps {
-            self.integrate(dt / steps as f32);
-        }
-        self.alpha *= (-1.8 * dt).exp();
-        if self.alpha < MIN_ALPHA {
-            self.alpha = 0.0;
-            for particle in self.particles.values_mut() {
-                particle.velocity = Point::new(0.0, 0.0);
+        self.time += dt;
+        if !self.is_settled() {
+            let steps = (dt / (1.0 / 120.0)).ceil() as usize;
+            for _ in 0..steps {
+                self.integrate(dt / steps as f32);
+            }
+            self.alpha *= (-1.8 * dt).exp();
+            if self.alpha < MIN_ALPHA {
+                self.alpha = 0.0;
+                for particle in self.particles.values_mut() {
+                    particle.velocity = Point::new(0.0, 0.0);
+                }
             }
         }
-        !self.is_settled()
+        self.update_drift(dt, drift_amplitude);
+        MotionState {
+            layout_settling: !self.is_settled(),
+            paused_drift: self.paused_drift(),
+        }
+    }
+
+    fn update_drift(&mut self, dt: f32, amplitude: f32) {
+        let amplitude = if amplitude.is_finite() {
+            amplitude.max(0.0)
+        } else {
+            0.0
+        };
+        let ramp = 1.0 - (-DRIFT_RAMP * dt).exp();
+        let time = self.time;
+        let dragged = self.dragged.as_ref().map(|(note, _)| note);
+        let cursor = self.cursor;
+        for (note, particle) in self.particles.iter_mut() {
+            let free = self.motion && !self.pinned.contains(note) && dragged != Some(note);
+            let target = if free { 1.0 } else { 0.0 };
+            particle.drift_weight += (target - particle.drift_weight) * ramp;
+            if target == 0.0 && particle.drift_weight < DRIFT_MIN_WEIGHT {
+                particle.drift_weight = 0.0;
+            }
+            particle.drift = drift_point(particle.phase, time, amplitude * particle.drift_weight);
+            let push = match cursor {
+                Some(cursor) if free => {
+                    let dx = particle.position.x - cursor.x;
+                    let dy = particle.position.y - cursor.y;
+                    let distance = dx.hypot(dy).max(0.01);
+                    if distance < CURSOR_RADIUS {
+                        let strength = (1.0 - distance / CURSOR_RADIUS).powi(2) * CURSOR_PUSH;
+                        Point::new(dx / distance * strength, dy / distance * strength)
+                    } else {
+                        Point::new(0.0, 0.0)
+                    }
+                }
+                _ => Point::new(0.0, 0.0),
+            };
+            particle.cursor.x += (push.x - particle.cursor.x) * ramp;
+            particle.cursor.y += (push.y - particle.cursor.y) * ramp;
+        }
+    }
+
+    fn paused_drift(&self) -> bool {
+        !self.motion
+            && self.particles.values().any(|particle| {
+                particle.drift_weight > DRIFT_MIN_WEIGHT
+                    || particle.cursor.x.abs() > 0.01
+                    || particle.cursor.y.abs() > 0.01
+            })
     }
 
     fn integrate(&mut self, dt: f32) {
@@ -194,6 +347,7 @@ impl GraphSimulation {
                 .dragged
                 .as_ref()
                 .is_some_and(|(note, _)| note == ids[index])
+                || self.pinned.contains(ids[index])
             {
                 continue;
             }
@@ -221,6 +375,25 @@ impl GraphSimulation {
             *destination = particle;
         }
     }
+}
+
+/// A stable phase per note. FNV-1a keeps it identical across sessions,
+/// platforms and note order, which is what lets positions stay recognisable.
+pub fn note_phase(note: &NoteId) -> f32 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in note.as_path().to_string_lossy().bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    (hash % 10_000) as f32 / 10_000.0 * std::f32::consts::TAU
+}
+
+/// Two out-of-step sinusoids per axis. The result is bounded by
+/// `1.42 * amplitude`, so drift can never wander away from the layout.
+fn drift_point(phase: f32, time: f32, amplitude: f32) -> Point {
+    let x = (time * 0.31 + phase).sin() + (time * 0.19 + phase * 1.7).sin() * 0.42;
+    let y = (time * 0.27 + phase * 2.3).cos() + (time * 0.13 + phase).cos() * 0.38;
+    Point::new(x * amplitude, y * amplitude)
 }
 
 fn component_seeds(
@@ -366,7 +539,7 @@ mod tests {
         let mut simulation = GraphSimulation::new();
         simulation.reconcile(&fixture);
         for _ in 0..600 {
-            simulation.step(1.0 / 60.0);
+            simulation.step(1.0 / 60.0, 0.0);
         }
         let radii: Vec<_> = fixture.nodes[32..]
             .iter()
@@ -391,11 +564,11 @@ mod tests {
         a.reconcile(&graph);
         b.reconcile(&graph);
         for _ in 0..600 {
-            a.step(1.0 / 60.0);
-            b.step(1.0 / 60.0);
+            a.step(1.0 / 60.0, 0.0);
+            b.step(1.0 / 60.0, 0.0);
         }
         assert!(a.is_settled());
-        assert!(!a.step(1.0 / 60.0));
+        assert!(!a.step(1.0 / 60.0, 0.0).needs_frames());
         for node in &graph.nodes {
             let position = a.position(&node.note).unwrap();
             assert!(position.x.is_finite() && position.y.is_finite());
@@ -443,7 +616,7 @@ mod tests {
         let mut simulation = GraphSimulation::new();
         simulation.reconcile(&graph);
         for _ in 0..600 {
-            simulation.step(1.0 / 60.0);
+            simulation.step(1.0 / 60.0, 0.0);
         }
         let centers: Vec<_> = groups
             .iter()
@@ -501,22 +674,48 @@ mod tests {
         let mut simulation = GraphSimulation::new();
         simulation.reconcile(&graph);
         for _ in 0..600 {
-            simulation.step(1.0 / 60.0);
+            simulation.step(1.0 / 60.0, 0.0);
         }
         let neighbor = &graph.nodes[1].note;
         let before = simulation.position(neighbor).unwrap();
         let anchor = Point::new(900.0, 500.0);
         simulation.set_dragged(Some((graph.nodes[0].note.clone(), anchor)));
         for _ in 0..120 {
-            simulation.step(1.0 / 60.0);
+            simulation.step(1.0 / 60.0, 0.0);
         }
         assert_eq!(simulation.position(&graph.nodes[0].note), Some(anchor));
         assert!(simulation.position(neighbor).unwrap().x > before.x + 20.0);
         simulation.set_dragged(None);
         for _ in 0..600 {
-            simulation.step(1.0 / 60.0);
+            simulation.step(1.0 / 60.0, 0.0);
         }
         assert!(simulation.is_settled());
+    }
+
+    #[test]
+    fn releasing_a_drag_does_not_restart_the_layout() {
+        let graph = graph(4);
+        let mut simulation = GraphSimulation::new();
+        simulation.reconcile(&graph);
+        for _ in 0..600 {
+            simulation.step(1.0 / 60.0, 0.0);
+        }
+        assert!(simulation.is_settled());
+        let note = graph.nodes[0].note.clone();
+        simulation.set_dragged(Some((note.clone(), Point::new(700.0, 400.0))));
+        for _ in 0..600 {
+            simulation.step(1.0 / 60.0, 0.0);
+        }
+        assert!(
+            simulation.is_settled(),
+            "a held drag settles like any layout"
+        );
+        simulation.set_dragged(None);
+        simulation.pin(&note);
+        assert!(
+            !simulation.step(1.0 / 60.0, 0.0).needs_frames(),
+            "dropping a note must not reheat the layout"
+        );
     }
 
     #[test]
@@ -525,7 +724,7 @@ mod tests {
         let mut simulation = GraphSimulation::new();
         simulation.reconcile(&graph);
         for _ in 0..600 {
-            simulation.step(1.0 / 60.0);
+            simulation.step(1.0 / 60.0, 0.0);
         }
         let before = simulation.position(&graph.nodes[0].note);
         graph.nodes.reverse();
@@ -547,5 +746,123 @@ mod tests {
             edges: Vec::new(),
         });
         assert!(simulation.is_settled());
+    }
+    #[test]
+    fn drift_is_bounded_deterministic_and_never_changes_the_layout() {
+        let graph = graph(40);
+        let mut a = GraphSimulation::new();
+        let mut b = GraphSimulation::new();
+        a.set_motion(false);
+        b.set_motion(false);
+        a.reconcile(&graph);
+        b.reconcile(&graph);
+        for _ in 0..600 {
+            a.step(1.0 / 60.0, 10.0);
+            b.step(1.0 / 60.0, 10.0);
+        }
+        let settled: Vec<_> = graph
+            .nodes
+            .iter()
+            .map(|node| a.position(&node.note).unwrap())
+            .collect();
+        a.set_motion(true);
+        b.set_motion(true);
+        for _ in 0..600 {
+            a.step(1.0 / 60.0, 10.0);
+            b.step(1.0 / 60.0, 10.0);
+        }
+        let mut moved = false;
+        for (node, base) in graph.nodes.iter().zip(&settled) {
+            let position = a.position(&node.note).unwrap();
+            assert_eq!(Some(position), b.position(&node.note));
+            // Two sinusoids per axis: the sum can never exceed 1.42 amplitudes.
+            assert!((position.x - base.x).abs() <= 15.0);
+            assert!((position.y - base.y).abs() <= 15.0);
+            moved |= (position.x - base.x).abs() + (position.y - base.y).abs() > 1.0;
+        }
+        assert!(moved, "settled notes must keep drifting");
+    }
+
+    #[test]
+    fn the_pointer_pushes_nearby_notes_and_lets_them_return() {
+        let graph = graph(3);
+        let mut simulation = GraphSimulation::new();
+        simulation.reconcile(&graph);
+        for _ in 0..600 {
+            simulation.step(1.0 / 60.0, 0.0);
+        }
+        let note = graph.nodes[0].note.clone();
+        let anchor = simulation.position(&note).unwrap();
+        simulation.set_cursor(Some(Point::new(anchor.x + 8.0, anchor.y)));
+        for _ in 0..90 {
+            simulation.step(1.0 / 60.0, 0.0);
+        }
+        let pushed = simulation.position(&note).unwrap();
+        assert!(
+            pushed.x < anchor.x - 1.0,
+            "a note near the pointer must lean away: before={anchor:?} after={pushed:?}"
+        );
+        simulation.set_cursor(None);
+        for _ in 0..240 {
+            simulation.step(1.0 / 60.0, 0.0);
+        }
+        let relaxed = simulation.position(&note).unwrap();
+        assert!(
+            (relaxed.x - anchor.x).abs() < 1.0 && (relaxed.y - anchor.y).abs() < 1.0,
+            "the note must return once the pointer leaves: {relaxed:?}"
+        );
+    }
+
+    #[test]
+    fn pinning_stops_drift_and_layout_for_a_dragged_note() {
+        let graph = graph(6);
+        let mut simulation = GraphSimulation::new();
+        simulation.reconcile(&graph);
+        for _ in 0..600 {
+            simulation.step(1.0 / 60.0, 0.0);
+        }
+        let note = graph.nodes[0].note.clone();
+        let placed = Point::new(700.0, 420.0);
+        simulation.set_dragged(Some((note.clone(), placed)));
+        simulation.step(1.0 / 60.0, 10.0);
+        simulation.set_dragged(None);
+        simulation.pin(&note);
+        for _ in 0..600 {
+            simulation.step(1.0 / 60.0, 10.0);
+        }
+        assert!(simulation.is_pinned(&note));
+        assert_eq!(simulation.position(&note), Some(placed));
+    }
+
+    #[test]
+    fn turning_motion_off_returns_notes_to_their_layout_and_stops_frames() {
+        let graph = graph(12);
+        let mut simulation = GraphSimulation::new();
+        simulation.reconcile(&graph);
+        for _ in 0..600 {
+            simulation.step(1.0 / 60.0, 10.0);
+        }
+        simulation.set_motion(false);
+        let mut frames = 0;
+        loop {
+            let state = simulation.step(1.0 / 60.0, 10.0);
+            frames += 1;
+            if !state.needs_frames() {
+                break;
+            }
+            assert!(frames < 600, "drift must stop ramping down");
+        }
+        assert!(frames > 1, "drift must ramp out instead of jumping");
+        let settled: Vec<_> = graph
+            .nodes
+            .iter()
+            .map(|node| simulation.position(&node.note).unwrap())
+            .collect();
+        for _ in 0..60 {
+            assert!(!simulation.step(1.0 / 60.0, 10.0).needs_frames());
+        }
+        for (node, expected) in graph.nodes.iter().zip(settled) {
+            assert_eq!(simulation.position(&node.note), Some(expected));
+        }
     }
 }

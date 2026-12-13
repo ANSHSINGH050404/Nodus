@@ -1,5 +1,33 @@
 use super::*;
 use crate::graph::Point as GraphPoint;
+use gpui::{BorderStyle, Corners, Edges, Hsla, quad};
+
+/// Full index replacements can share the same revision. Generation separates
+/// workspace loads and refreshes, while revision tracks incremental edits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct GraphRequest {
+    generation: u64,
+    revision: u64,
+    local: Option<(Option<NoteId>, usize)>,
+}
+
+impl GraphRequest {
+    fn build(&self, index: &NoteIndex) -> (Graph, usize) {
+        let graph = Graph::build(index.links());
+        let mut graph = match &self.local {
+            None => graph,
+            Some((Some(center), depth)) => graph.local(center, *depth),
+            Some((None, _)) => Graph::default(),
+        };
+        let total = graph.nodes.len();
+        graph.nodes.truncate(500);
+        let visible: HashSet<_> = graph.nodes.iter().map(|node| &node.note).collect();
+        graph
+            .edges
+            .retain(|edge| visible.contains(&edge.source) && visible.contains(&edge.target));
+        (graph, total)
+    }
+}
 
 #[derive(Clone, Default)]
 pub(super) enum GraphGesture {
@@ -53,6 +81,9 @@ fn pan_for_zoom_at(
 impl NodusRoot {
     fn open_graph_note(&mut self, note: NoteId, window: &mut Window, cx: &mut Context<Self>) {
         self.graph_release(cx);
+        if let Some(sound) = &self.graph_sound {
+            sound.open_tone();
+        }
         self.graph_hovered = None;
         self.graph_open = false;
         self.open_note(note, true, window, cx);
@@ -91,6 +122,167 @@ impl NodusRoot {
             f32::from(position.x - origin.x),
             f32::from(position.y - origin.y),
         )
+    }
+
+    fn graph_node_radius(degree: usize, zoom: f32) -> f32 {
+        let base = if degree == 0 {
+            2.4
+        } else {
+            (3.5 + (degree as f32).sqrt() * 1.2).min(10.0)
+        };
+        base * zoom.sqrt().clamp(0.7, 1.6)
+    }
+
+    /// The note whose neighbourhood is lit: the pointer wins, then keyboard
+    /// selection, then the note the user is reading.
+    fn graph_traced(&self) -> Option<NoteId> {
+        if let Some(note) = &self.graph_hovered {
+            return Some(note.clone());
+        }
+        if let Some(note) = &self.graph_selected {
+            return Some(note.clone());
+        }
+        let active = self.active_note()?;
+        self.graph_cache
+            .as_ref()
+            .filter(|graph| graph.contains(active))
+            .map(|_| active.clone())
+    }
+
+    fn graph_node_at(&self, position: gpui::Point<gpui::Pixels>) -> Option<NoteId> {
+        let graph = self.graph_cache.as_ref()?;
+        let origin = self.graph_viewport.get().origin;
+        let x = f32::from(position.x - origin.x);
+        let y = f32::from(position.y - origin.y);
+        let camera = self.graph_camera();
+        let mut best: Option<(f32, NoteId)> = None;
+        for node in &graph.nodes {
+            let Some(point) = self.graph_simulation.position(&node.note) else {
+                continue;
+            };
+            let (nx, ny) = camera.screen(point);
+            let radius = Self::graph_node_radius(node.degree, self.graph_camera_zoom) + 5.0;
+            let distance = (nx - x).powi(2) + (ny - y).powi(2);
+            if distance <= radius * radius
+                && best.as_ref().is_none_or(|(closest, _)| distance < *closest)
+            {
+                best = Some((distance, node.note.clone()));
+            }
+        }
+        best.map(|(_, note)| note)
+    }
+
+    /// Plays the traced note's pentatonic voice. Audio failures stay silent by
+    /// design: sound is presentation and must never block the graph.
+    fn graph_pluck(&mut self, note: &NoteId, screen_x: f32) {
+        if !self.graph_sound_enabled {
+            return;
+        }
+        if self.graph_sound.is_none() {
+            let mut sound = crate::audio::GraphSound::new();
+            if let Some(sound) = sound.as_mut() {
+                sound.set_enabled(true);
+            }
+            self.graph_sound = sound;
+        }
+        let Some(sound) = &self.graph_sound else {
+            return;
+        };
+        let now = Instant::now();
+        if self
+            .graph_sound_at
+            .is_some_and(|last| now.duration_since(last) < Duration::from_millis(55))
+        {
+            return;
+        }
+        self.graph_sound_at = Some(now);
+        let pitch =
+            (crate::graph::simulation::note_phase(note) / std::f32::consts::TAU * 5.0) as u8;
+        let width = f32::from(self.graph_viewport.get().size.width).max(1.0);
+        let pan = (screen_x / width * 2.0 - 1.0).clamp(-1.0, 1.0);
+        sound.pluck(pitch, pan);
+    }
+
+    pub(super) fn set_graph_motion(&mut self, motion: bool, cx: &mut Context<Self>) {
+        if self.graph_motion == motion {
+            return;
+        }
+        self.graph_motion = motion;
+        self.graph_simulation.set_motion(motion);
+        self.graph_last_tick = Instant::now();
+        self.persist_graph_preferences(cx);
+        cx.notify();
+    }
+
+    pub(super) fn set_graph_sound(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if enabled {
+            if self.graph_sound.is_none() {
+                self.graph_sound = crate::audio::GraphSound::new();
+            }
+            let Some(sound) = self.graph_sound.as_mut() else {
+                self.push_toast(
+                    ToastKind::Error,
+                    "No audio output is available for graph sound.",
+                    cx,
+                );
+                return;
+            };
+            sound.set_enabled(true);
+            sound.toggle_tone();
+        } else {
+            // Dropping the stream stops anything still ringing; the next
+            // enable builds a fresh one, so a stopped sink is never reused.
+            self.graph_sound = None;
+        }
+        self.graph_sound_enabled = enabled;
+        self.persist_graph_preferences(cx);
+        cx.notify();
+    }
+
+    fn persist_graph_preferences(&mut self, cx: &mut Context<Self>) {
+        let result = {
+            let mut persisted = self.persisted.lock().unwrap();
+            persisted.graph_motion = self.graph_motion;
+            persisted.graph_sound = self.graph_sound_enabled;
+            persisted.save()
+        };
+        if let Err(error) = result {
+            self.push_toast(
+                ToastKind::Error,
+                format!("Could not save graph preferences. {error}"),
+                cx,
+            );
+        }
+    }
+
+    /// The graph drifts for as long as motion is on, so idle repaints are paced
+    /// by a timer instead of the display's frame clock.
+    fn ensure_graph_drift_driver(&mut self, cx: &mut Context<Self>) {
+        if self.graph_drift_driver {
+            return;
+        }
+        self.graph_drift_driver = true;
+        cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(33))
+                    .await;
+                let keep = weak
+                    .update(cx, |this, cx| {
+                        if !this.graph_open || !this.graph_motion || !this.graph_window_active {
+                            this.graph_drift_driver = false;
+                            return false;
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     fn graph_pointer_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
@@ -132,13 +324,33 @@ impl NodusRoot {
                 };
                 cx.notify();
             }
-            GraphGesture::Idle => {}
+            GraphGesture::Idle => {
+                let hovered = self.graph_node_at(event.position);
+                if hovered != self.graph_hovered {
+                    self.graph_hovered = hovered;
+                    if let Some(note) = self.graph_hovered.clone() {
+                        let x = self
+                            .graph_simulation
+                            .position(&note)
+                            .map(|point| self.graph_camera().screen(point).0)
+                            .unwrap_or(0.0);
+                        self.graph_pluck(&note, x);
+                    }
+                    cx.notify();
+                }
+            }
         }
     }
 
     fn graph_release(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.graph_gesture, GraphGesture::DraggingNode { .. }) {
-            self.graph_simulation.set_dragged(None);
+        match self.graph_gesture.clone() {
+            GraphGesture::DraggingNode { note, .. } => {
+                self.graph_simulation.set_dragged(None);
+                // A note the user placed stays where they put it, so the next
+                // force pass cannot pull it away again.
+                self.graph_simulation.pin(&note);
+            }
+            _ => self.graph_simulation.set_dragged(None),
         }
         self.graph_gesture = GraphGesture::Idle;
         cx.notify();
@@ -174,57 +386,93 @@ impl NodusRoot {
         cx.notify();
     }
 
+    fn graph_request(&self) -> Option<GraphRequest> {
+        let runtime = self.runtime.as_ref()?;
+        self.graph_open.then(|| GraphRequest {
+            generation: self.graph_generation,
+            revision: runtime.index.links_revision(),
+            local: self
+                .graph_local
+                .then(|| (self.active_note().cloned(), self.graph_depth.clamp(1, 3))),
+        })
+    }
+
+    fn schedule_graph(&mut self, cx: &mut Context<Self>) {
+        let Some(request) = self.graph_request() else {
+            return;
+        };
+        if self.graph_cache.is_some() && self.graph_cache_key.as_ref() == Some(&request) {
+            return;
+        }
+        // No hit testing against stale nodes. Coalesce repeated invalidations
+        // into the next render rather than queueing more index snapshots.
+        self.graph_cache = None;
+        self.graph_hovered = None;
+        if self.graph_building {
+            return;
+        }
+        let Some(runtime) = &self.runtime else { return };
+        let index = runtime.index.clone();
+        self.graph_building = true;
+        cx.spawn(async move |weak, cx| {
+            let (request, graph, total) = cx
+                .background_executor()
+                .spawn(async move {
+                    let (graph, total) = request.build(&index);
+                    (request, graph, total)
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.graph_building = false;
+                if this.graph_request().as_ref() == Some(&request) {
+                    this.graph_simulation.reconcile(&graph);
+                    this.graph_label_slots.clear();
+                    this.graph_heat.clear();
+                    if this
+                        .graph_selected
+                        .as_ref()
+                        .is_some_and(|note| !graph.contains(note))
+                    {
+                        this.graph_selected = None;
+                    }
+                    this.graph_cache = Some(graph);
+                    this.graph_cache_key = Some(request);
+                    this.graph_total_nodes = total;
+                }
+                if this.graph_open {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn render_graph_view(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let runtime = self.runtime.as_ref().expect("graph requires a workspace");
-        let revision = runtime.index.links_revision();
-        let active = self.active_note().cloned();
-        if self.graph_cache.is_none()
-            || self.graph_cache_revision != revision
-            || self.graph_cache_local != self.graph_local
-            || (self.graph_local && self.graph_cache_active != active)
-        {
-            let mut graph = Graph::build(runtime.index.links());
-            if self.graph_local {
-                graph = active
-                    .as_ref()
-                    .map(|note| graph.local(note, self.graph_depth.clamp(1, 3)))
-                    .unwrap_or_default();
-            }
-            self.graph_total_nodes = graph.nodes.len();
-            graph.nodes.truncate(500);
-            let visible: HashSet<_> = graph.nodes.iter().map(|node| node.note.clone()).collect();
-            graph
-                .edges
-                .retain(|edge| visible.contains(&edge.source) && visible.contains(&edge.target));
-            self.graph_simulation.reconcile(&graph);
-            if self
-                .graph_selected
-                .as_ref()
-                .is_some_and(|note| !graph.contains(note))
-            {
-                self.graph_selected = None;
-            }
-            self.graph_cache = Some(graph);
-            self.graph_cache_revision = revision;
-            self.graph_cache_local = self.graph_local;
-            self.graph_cache_active = active;
-        }
-
+        self.schedule_graph(cx);
+        let loading = self.graph_cache.is_none();
         let now = Instant::now();
         let elapsed = now
             .duration_since(self.graph_last_tick)
             .as_secs_f32()
-            .min(0.05);
+            .clamp(0.0, 0.05);
         self.graph_last_tick = now;
-        let moving = if window.is_window_active() {
-            self.graph_simulation.step(elapsed)
+        self.graph_time += elapsed;
+        self.graph_window_active = window.is_window_active();
+
+        // The amplitude stays constant: the simulation fades drift in and out
+        // itself, so toggling motion never makes notes jump.
+        let zoom_before = self.graph_camera();
+        let drift = 3.0 / zoom_before.scale.max(0.05);
+        let motion = if !loading && window.is_window_active() {
+            self.graph_simulation.step(elapsed, drift)
         } else {
-            false
+            crate::graph::simulation::MotionState::default()
         };
+
         let ease = 1.0 - (-16.0 * elapsed).exp();
         self.graph_camera_zoom += (self.graph_zoom - self.graph_camera_zoom) * ease;
         self.graph_camera_pan.0 += (self.graph_pan.0 - self.graph_camera_pan.0) * ease;
@@ -236,121 +484,78 @@ impl NodusRoot {
             self.graph_camera_zoom = self.graph_zoom;
             self.graph_camera_pan = self.graph_pan;
         }
-        if window.is_window_active() && (moving || camera_moving) {
-            window.request_animation_frame();
+        if window.is_window_active() && self.graph_motion {
+            self.ensure_graph_drift_driver(cx);
         }
+
         let camera = self.graph_camera();
-        let graph = self.graph_cache.as_ref().unwrap();
-        let focused = self.graph_hovered.as_ref().or(self.graph_selected.as_ref());
-        let neighbors: HashSet<_> = focused
+        let theme = self.theme;
+        let empty = Graph::default();
+        let graph = self.graph_cache.as_ref().unwrap_or(&empty);
+        let hover_active = self.graph_hovered.is_some();
+        let traced = self.graph_traced();
+        let neighbors: HashSet<NoteId> = traced
+            .as_ref()
             .map(|note| graph.neighbors(note).into_iter().cloned().collect())
             .unwrap_or_default();
-        let theme = self.theme;
-        let edges: Vec<_> = graph
-            .edges
-            .iter()
-            .filter_map(|edge| {
-                let a = camera.screen(self.graph_simulation.position(&edge.source)?);
-                let b = camera.screen(self.graph_simulation.position(&edge.target)?);
-                let hot = focused.is_some_and(|note| note == &edge.source || note == &edge.target);
-                Some((a, b, hot))
-            })
-            .collect();
-        let mut elements = Vec::new();
+        let heat_ease = 1.0 - (-14.0 * elapsed).exp();
+
+        let mut painted = Vec::with_capacity(graph.nodes.len());
         let mut label_candidates = Vec::new();
         let mut node_obstacles = Vec::new();
+        let mut heat_animating = false;
         for (index, node) in graph.nodes.iter().enumerate() {
             let Some(position) = self.graph_simulation.position(&node.note) else {
                 continue;
             };
             let (x, y) = camera.screen(position);
-            let radius = if node.degree == 0 {
-                2.4
+            let radius = Self::graph_node_radius(node.degree, self.graph_camera_zoom);
+            let hot = traced.as_ref() == Some(&node.note);
+            let related = neighbors.contains(&node.note);
+            // Motion off also cools the trace, so a still graph is a still
+            // graph rather than a pulse of leftover colour.
+            let target = if !self.graph_motion {
+                0.0
+            } else if hot {
+                1.0
+            } else if related {
+                0.45
             } else {
-                (3.5 + (node.degree as f32).sqrt() * 1.2).min(10.0)
-            } * self.graph_camera_zoom.sqrt().clamp(0.7, 1.6);
+                0.0
+            };
+            let heat = self.graph_heat.entry(node.note.clone()).or_insert(0.0);
+            *heat += (target - *heat) * heat_ease;
+            if (target - *heat).abs() < 0.01 {
+                *heat = target;
+            } else {
+                heat_animating = true;
+            }
+            let heat = *heat;
+            let mut color = if node.degree == 0 {
+                theme.muted.opacity(0.32)
+            } else {
+                theme.fg.opacity(0.62)
+            };
+            if hover_active && !hot && heat < 0.06 {
+                color = color.opacity(0.38);
+            }
             node_obstacles.push((
                 x - radius - 2.0,
                 y - radius - 2.0,
                 radius * 2.0 + 4.0,
                 radius * 2.0 + 4.0,
             ));
-            let selected = self.graph_selected.as_ref() == Some(&node.note);
-            let hot = focused == Some(&node.note);
-            let related = neighbors.contains(&node.note);
-            let dimmed = focused.is_some() && !hot && !related && !selected;
-            let note = node.note.clone();
-            let click_note = note.clone();
-            let hover_note = note.clone();
-            elements.push(
-                div()
-                    .id(("graph-node", index))
-                    .absolute()
-                    .left(px(x - radius - 4.0))
-                    .top(px(y - radius - 4.0))
-                    .w(px(radius * 2.0 + 8.0))
-                    .h(px(radius * 2.0 + 8.0))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                            this.graph_selected = Some(note.clone());
-                            this.graph_suppress_click = false;
-                            this.graph_gesture = GraphGesture::PressedNode {
-                                note: note.clone(),
-                                origin: event.position,
-                            };
-                            window.focus(&this.graph_focus);
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    )
-                    .on_click(
-                        cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                            if event.click_count() >= 2 && !this.graph_suppress_click {
-                                this.open_graph_note(click_note.clone(), window, cx);
-                            }
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                        if *hovered {
-                            this.graph_hovered = Some(hover_note.clone());
-                        } else if this.graph_hovered.as_ref() == Some(&hover_note) {
-                            this.graph_hovered = None;
-                        }
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .w(px(radius * 2.0))
-                            .h(px(radius * 2.0))
-                            .rounded_full()
-                            .bg(if selected || hot {
-                                theme.accent
-                            } else {
-                                theme.fg.opacity(if related {
-                                    0.85
-                                } else if node.degree == 0 {
-                                    0.28
-                                } else {
-                                    0.65
-                                })
-                            })
-                            .when(dimmed, |node| node.opacity(0.25))
-                            .when(selected, |node| {
-                                node.border_2().border_color(theme.accent.opacity(0.4))
-                            }),
-                    )
-                    .into_any_element(),
-            );
+            painted.push(PaintedNode {
+                x,
+                y,
+                radius,
+                color,
+                heat,
+                traced: hot,
+            });
             let priority = if hot {
                 0
-            } else if selected {
+            } else if self.graph_selected.as_ref() == Some(&node.note) {
                 1
             } else if related {
                 2
@@ -359,6 +564,51 @@ impl NodusRoot {
             };
             label_candidates.push((priority, usize::MAX - node.degree, index, x, y, radius));
         }
+
+        if window.is_window_active() && (motion.needs_frames() || camera_moving || heat_animating) {
+            window.request_animation_frame();
+        }
+
+        let mut edge_segments = Vec::with_capacity(graph.edges.len());
+        for edge in &graph.edges {
+            let (Some(a), Some(b)) = (
+                self.graph_simulation.position(&edge.source),
+                self.graph_simulation.position(&edge.target),
+            ) else {
+                continue;
+            };
+            let (ax, ay) = camera.screen(a);
+            let (bx, by) = camera.screen(b);
+            let hot = traced
+                .as_ref()
+                .is_some_and(|note| note == &edge.source || note == &edge.target);
+            let length = (bx - ax).hypot(by - ay);
+            let curve =
+                edge_curvature(&edge.source, &edge.target) * (length * 0.09).clamp(3.0, 26.0);
+            edge_segments.push((ax, ay, bx, by, curve, hot));
+        }
+
+        // Dust only sits behind local graphs; the global view stays legible.
+        let dust = if self.graph_local
+            && self.graph_motion
+            && graph.nodes.len() <= 220
+            && self.graph_camera_zoom < 2.4
+        {
+            (0..64u32)
+                .map(|index| {
+                    let x = hash_unit(index, 7) * (camera.width + 240.0) - 120.0
+                        + self.graph_camera_pan.0 * 0.06
+                        + (self.graph_time * 0.5 + hash_unit(index, 4) * 30.0).sin() * 8.0;
+                    let y = hash_unit(index, 13) * (camera.height + 240.0) - 120.0
+                        + self.graph_camera_pan.1 * 0.06
+                        + (self.graph_time * 0.7 + hash_unit(index, 5) * 30.0).sin() * 6.0;
+                    (x, y)
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+
         label_candidates.sort_by_key(|candidate| (candidate.0, candidate.1, candidate.2));
         let mut occupied: Vec<(f32, f32, f32, f32)> = Vec::new();
         let mut title_counts = HashMap::new();
@@ -368,6 +618,7 @@ impl NodusRoot {
         let overview = self.graph_camera_zoom < 1.6;
         let label_budget = ((camera.width * camera.height / 50_000.0) as usize).clamp(6, 18);
         let mut overview_labels = 0;
+        let mut overlays: Vec<AnyElement> = Vec::new();
         for (priority, _, index, x, y, radius) in label_candidates {
             let node = &graph.nodes[index];
             if overview && priority == 3 && (node.degree < 2 || overview_labels >= label_budget) {
@@ -391,38 +642,54 @@ impl NodusRoot {
                 radius,
                 width,
                 focused: priority <= 1,
+            };
+            let Some((lx, ly)) = placement.place_sticky(
+                &mut self.graph_label_slots,
+                &node.note,
+                camera,
+                &occupied,
+                &node_obstacles,
+            ) else {
+                continue;
+            };
+            if priority == 3 {
+                overview_labels += 1;
             }
-            .place(camera, &occupied, &node_obstacles);
-            if let Some((lx, ly)) = placement {
-                if priority == 3 {
-                    overview_labels += 1;
-                }
-                occupied.push((lx - 3.0, ly - 2.0, width + 6.0, 22.0));
-                elements.push(
-                    div()
-                        .absolute()
-                        .left(px(lx))
-                        .top(px(ly))
-                        .w(px(width))
-                        .h(px(18.0))
-                        .text_xs()
-                        .line_height(px(18.0))
-                        .truncate()
-                        .text_color(if priority <= 1 {
-                            theme.fg
+            occupied.push((lx - 3.0, ly - 2.0, width + 6.0, 22.0));
+            overlays.push(
+                div()
+                    .absolute()
+                    .left(px(lx))
+                    .top(px(ly))
+                    .w(px(width))
+                    .h(px(18.0))
+                    .text_xs()
+                    .line_height(px(18.0))
+                    .truncate()
+                    .text_color(if priority <= 1 {
+                        theme.fg
+                    } else {
+                        theme.muted.opacity(if hover_active && priority > 2 {
+                            0.4
                         } else {
-                            theme.muted.opacity(if focused.is_some() && priority > 2 {
-                                0.4
-                            } else {
-                                1.0
-                            })
+                            1.0
                         })
-                        .when(priority <= 1, |label| label.bg(theme.bg.opacity(0.94)))
-                        .child(text)
-                        .into_any_element(),
-                );
-            }
+                    })
+                    .when(priority <= 1, |label| label.bg(theme.bg.opacity(0.94)))
+                    .child(text)
+                    .into_any_element(),
+            );
         }
+
+        let readout: Option<(String, String, usize)> = traced.as_ref().and_then(|note| {
+            graph.node(note).map(|node| {
+                (
+                    node.title.clone(),
+                    note.as_path().display().to_string(),
+                    node.degree,
+                )
+            })
+        });
 
         let compact_button = |id, label: &str, selected| {
             secondary_button(id, label, theme)
@@ -463,18 +730,18 @@ impl NodusRoot {
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .child("Graph"),
                     )
-                    .child(div().text_xs().text_color(theme.muted).child(
-                        if self.graph_total_nodes > graph.nodes.len() {
-                            format!(
-                                "{} of {} notes · {} links",
-                                graph.nodes.len(),
-                                self.graph_total_nodes,
-                                graph.edges.len()
-                            )
-                        } else {
-                            format!("{} notes · {} links", graph.nodes.len(), graph.edges.len())
-                        },
-                    )),
+                    .child(div().text_xs().text_color(theme.muted).child(if loading {
+                        "Loading".to_string()
+                    } else if self.graph_total_nodes > graph.nodes.len() {
+                        format!(
+                            "{} of {} notes · {} links",
+                            graph.nodes.len(),
+                            self.graph_total_nodes,
+                            graph.edges.len()
+                        )
+                    } else {
+                        format!("{} notes · {} links", graph.nodes.len(), graph.edges.len())
+                    })),
             )
             .child(
                 div()
@@ -496,7 +763,6 @@ impl NodusRoot {
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.graph_depth = depth;
-                                    this.graph_cache = None;
                                     cx.notify();
                                 }))
                         }))
@@ -512,7 +778,6 @@ impl NodusRoot {
                                 compact_button("graph-local", "Local", self.graph_local).on_click(
                                     cx.listener(|this, _, window, cx| {
                                         this.graph_local = true;
-                                        this.graph_cache = None;
                                         window.focus(&this.graph_focus);
                                         cx.notify();
                                     }),
@@ -522,11 +787,24 @@ impl NodusRoot {
                                 compact_button("graph-global", "Global", !self.graph_local)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.graph_local = false;
-                                        this.graph_cache = None;
                                         window.focus(&this.graph_focus);
                                         cx.notify();
                                     })),
                             ),
+                    )
+                    .child(
+                        compact_button("graph-motion", "Motion", self.graph_motion).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.set_graph_motion(!this.graph_motion, cx)
+                            }),
+                        ),
+                    )
+                    .child(
+                        compact_button("graph-sound", "Sound", self.graph_sound_enabled).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.set_graph_sound(!this.graph_sound_enabled, cx)
+                            }),
+                        ),
                     )
                     .child(
                         compact_button("graph-fit", "Fit", false)
@@ -542,8 +820,11 @@ impl NodusRoot {
             );
 
         let viewport = self.graph_viewport.clone();
-        let has_focus = focused.is_some();
-        let canvas = div()
+        let cold_edge = theme.muted.opacity(if hover_active { 0.10 } else { 0.26 });
+        let hot_edge = theme.accent.opacity(0.62);
+        let accent = theme.accent;
+        let dust_color = theme.muted.opacity(0.12);
+        let canvas_element = div()
             .id("graph-canvas")
             .key_context("NodusGraph")
             .track_focus(&self.graph_focus)
@@ -553,7 +834,9 @@ impl NodusRoot {
             .relative()
             .overflow_hidden()
             .bg(theme.bg)
-            .cursor(if matches!(self.graph_gesture, GraphGesture::Idle) {
+            .cursor(if self.graph_hovered.is_some() {
+                gpui::CursorStyle::PointingHand
+            } else if matches!(self.graph_gesture, GraphGesture::Idle) {
                 gpui::CursorStyle::OpenHand
             } else {
                 gpui::CursorStyle::ClosedHand
@@ -561,7 +844,12 @@ impl NodusRoot {
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
                     "enter" => {
-                        if let Some(note) = this.graph_selected.clone() {
+                        if let Some(note) = this.graph_selected.clone()
+                            && this
+                                .graph_cache
+                                .as_ref()
+                                .is_some_and(|graph| graph.contains(&note))
+                        {
                             this.open_graph_note(note, window, cx);
                         }
                     }
@@ -587,7 +875,14 @@ impl NodusRoot {
                                 } else {
                                     (index + 1) % graph.nodes.len()
                                 };
-                                this.graph_selected = Some(graph.nodes[index].note.clone());
+                                let note = graph.nodes[index].note.clone();
+                                let x = this
+                                    .graph_simulation
+                                    .position(&note)
+                                    .map(|point| this.graph_camera().screen(point).0)
+                                    .unwrap_or(0.0);
+                                this.graph_selected = Some(note.clone());
+                                this.graph_pluck(&note, x);
                                 cx.notify();
                             }
                         }
@@ -599,15 +894,47 @@ impl NodusRoot {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
-                    this.graph_gesture = GraphGesture::Panning {
-                        last: event.position,
-                    };
-                    this.graph_selected = None;
+                    match this.graph_node_at(event.position) {
+                        Some(note) => {
+                            this.graph_selected = Some(note.clone());
+                            this.graph_suppress_click = false;
+                            this.graph_gesture = GraphGesture::PressedNode {
+                                note,
+                                origin: event.position,
+                            };
+                        }
+                        None => {
+                            this.graph_selected = None;
+                            this.graph_gesture = GraphGesture::Panning {
+                                last: event.position,
+                            };
+                        }
+                    }
                     window.focus(&this.graph_focus);
                     cx.notify();
                 }),
             )
+            .on_click(cx.listener(
+                |this, event: &gpui::ClickEvent, window, cx| {
+                    if event.click_count() >= 2
+                        && !this.graph_suppress_click
+                        && let Some(note) = this.graph_selected.clone()
+                        && this
+                            .graph_cache
+                            .as_ref()
+                            .is_some_and(|graph| graph.contains(&note))
+                    {
+                        this.open_graph_note(note, window, cx);
+                    }
+                },
+            ))
             .on_mouse_move(cx.listener(|this, event, _, cx| this.graph_pointer_move(event, cx)))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered && this.graph_hovered.is_some() {
+                    this.graph_hovered = None;
+                    cx.notify();
+                }
+            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.graph_release(cx)),
@@ -638,31 +965,97 @@ impl NodusRoot {
             }))
             .child(
                 canvas(
-                    move |bounds, window, _| {
-                        if viewport.replace(bounds) != bounds {
+                    move |frame, window, _| {
+                        if viewport.replace(frame) != frame {
                             window.request_animation_frame();
                         }
                     },
-                    move |bounds, _, window, _| {
-                        for (a, b, hot) in &edges {
-                            let mut path = PathBuilder::stroke(px(if *hot { 1.4 } else { 1.0 }));
-                            path.move_to(point(
-                                bounds.origin.x + px(a.0),
-                                bounds.origin.y + px(a.1),
+                    move |frame, _, window, _| {
+                        let ox = frame.origin.x;
+                        let oy = frame.origin.y;
+                        for (x, y) in &dust {
+                            window.paint_quad(quad(
+                                bounds(
+                                    point(ox + px(*x - 1.2), oy + px(*y - 1.2)),
+                                    size(px(2.4), px(2.4)),
+                                ),
+                                Corners::all(px(1.2)),
+                                dust_color,
+                                Edges::all(px(0.0)),
+                                gpui::transparent_black(),
+                                BorderStyle::Solid,
                             ));
-                            path.line_to(point(
-                                bounds.origin.x + px(b.0),
-                                bounds.origin.y + px(b.1),
+                        }
+                        let mut cold = PathBuilder::stroke(px(1.0));
+                        let mut hot = PathBuilder::stroke(px(1.4));
+                        let mut has_cold = false;
+                        let mut has_hot = false;
+                        for (ax, ay, bx, by, curve, is_hot) in &edge_segments {
+                            let dx = bx - ax;
+                            let dy = by - ay;
+                            let length = dx.hypot(dy).max(1.0);
+                            let control = point(
+                                ox + px((ax + bx) * 0.5 - dy / length * curve),
+                                oy + px((ay + by) * 0.5 + dx / length * curve),
+                            );
+                            let builder = if *is_hot { &mut hot } else { &mut cold };
+                            builder.move_to(point(ox + px(*ax), oy + px(*ay)));
+                            builder.curve_to(point(ox + px(*bx), oy + px(*by)), control);
+                            if *is_hot {
+                                has_hot = true;
+                            } else {
+                                has_cold = true;
+                            }
+                        }
+                        if has_cold
+                            && let Ok(path) = cold.build()
+                        {
+                            window.paint_path(path, cold_edge);
+                        }
+                        if has_hot
+                            && let Ok(path) = hot.build()
+                        {
+                            window.paint_path(path, hot_edge);
+                        }
+                        for node in &painted {
+                            if node.traced {
+                                let ring = node.radius + 4.0;
+                                window.paint_quad(quad(
+                                    bounds(
+                                        point(ox + px(node.x - ring), oy + px(node.y - ring)),
+                                        size(px(ring * 2.0), px(ring * 2.0)),
+                                    ),
+                                    Corners::all(px(ring)),
+                                    accent.opacity(0.20),
+                                    Edges::all(px(0.0)),
+                                    gpui::transparent_black(),
+                                    BorderStyle::Solid,
+                                ));
+                            }
+                            let area = bounds(
+                                point(
+                                    ox + px(node.x - node.radius),
+                                    oy + px(node.y - node.radius),
+                                ),
+                                size(px(node.radius * 2.0), px(node.radius * 2.0)),
+                            );
+                            window.paint_quad(quad(
+                                area,
+                                Corners::all(px(node.radius)),
+                                node.color,
+                                Edges::all(px(0.0)),
+                                gpui::transparent_black(),
+                                BorderStyle::Solid,
                             ));
-                            if let Ok(path) = path.build() {
-                                window.paint_path(
-                                    path,
-                                    if *hot {
-                                        theme.accent.opacity(0.7)
-                                    } else {
-                                        theme.muted.opacity(if has_focus { 0.08 } else { 0.28 })
-                                    },
-                                );
+                            if node.heat > 0.01 {
+                                window.paint_quad(quad(
+                                    area,
+                                    Corners::all(px(node.radius)),
+                                    accent.opacity(node.heat),
+                                    Edges::all(px(0.0)),
+                                    gpui::transparent_black(),
+                                    BorderStyle::Solid,
+                                ));
                             }
                         }
                     },
@@ -670,7 +1063,7 @@ impl NodusRoot {
                 .absolute()
                 .size_full(),
             )
-            .children(elements)
+            .children(overlays)
             .when(graph.nodes.is_empty(), |element| {
                 element.child(
                     div()
@@ -681,20 +1074,43 @@ impl NodusRoot {
                         .justify_center()
                         .text_sm()
                         .text_color(theme.muted)
-                        .child("No notes in this graph. Choose Global or add a linked note."),
+                        .child(if loading {
+                            "Building graph..."
+                        } else {
+                            "No notes in this graph. Choose Global or add a linked note."
+                        }),
                 )
             })
-            .child(
-                div()
-                    .absolute()
-                    .bottom(px(10.0))
-                    .left(px(14.0))
-                    .text_xs()
-                    .text_color(theme.muted)
-                    .child(
-                        "Drag notes to arrange · Scroll to zoom · Double-click or Enter to open",
-                    ),
-            );
+            .child(div()
+                .absolute()
+                .bottom(px(10.0))
+                .left(px(14.0))
+                .max_w(px((camera.width - 28.0).max(140.0)))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .text_xs()
+                .child(match readout {
+                    Some((title, path, degree)) => div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.0))
+                        .child(div().text_color(theme.fg).truncate().child(title))
+                        .child(
+                            div()
+                                .text_color(theme.muted)
+                                .truncate()
+                                .child(format!("{path} · {degree} links")),
+                        )
+                        .into_any_element(),
+                    None => div()
+                        .text_color(theme.muted)
+                        .child(
+                            "Drag notes to arrange · Scroll to zoom · Double-click or Enter to open",
+                        )
+                        .into_any_element(),
+                }));
+
         div()
             .flex_1()
             .min_h_0()
@@ -702,10 +1118,21 @@ impl NodusRoot {
             .flex_col()
             .overflow_hidden()
             .child(header)
-            .child(canvas)
+            .child(canvas_element)
     }
 }
 
+/// One node flattened into screen space for the canvas pass.
+struct PaintedNode {
+    x: f32,
+    y: f32,
+    radius: f32,
+    color: Hsla,
+    heat: f32,
+    traced: bool,
+}
+
+#[derive(Clone, Copy)]
 struct LabelPlacement {
     x: f32,
     y: f32,
@@ -715,47 +1142,119 @@ struct LabelPlacement {
 }
 
 impl LabelPlacement {
-    fn place(
-        self,
-        camera: Camera,
-        occupied: &[(f32, f32, f32, f32)],
-        nodes: &[(f32, f32, f32, f32)],
-    ) -> Option<(f32, f32)> {
+    fn candidates(&self) -> [(f32, f32); 4] {
         let Self {
             x,
             y,
             radius,
             width,
-            focused,
+            ..
         } = self;
-        let candidates = [
+        [
             (x + radius + 6.0, y - 9.0),
             (x - radius - 6.0 - width, y - 9.0),
             (x - width * 0.5, y + radius + 5.0),
             (x - width * 0.5, y - radius - 23.0),
-        ];
-        candidates
+        ]
+    }
+
+    fn fits(
+        &self,
+        lx: f32,
+        ly: f32,
+        camera: Camera,
+        occupied: &[(f32, f32, f32, f32)],
+        nodes: &[(f32, f32, f32, f32)],
+    ) -> bool {
+        let rect = (lx, ly, self.width, 18.0);
+        lx >= 8.0
+            && ly >= 8.0
+            && lx + self.width <= camera.width - 8.0
+            && ly + 18.0 <= camera.height - 8.0
+            && !occupied.iter().any(|other| overlaps(rect, *other))
+            && !nodes.iter().any(|other| overlaps(rect, *other))
+    }
+
+    fn fallback(&self, camera: Camera) -> Option<(f32, f32)> {
+        self.focused.then_some((
+            (self.x + self.radius + 6.0).clamp(8.0, (camera.width - self.width - 8.0).max(8.0)),
+            self.y.clamp(8.0, camera.height - 26.0),
+        ))
+    }
+
+    /// Picks a slot by trying the note's previous slot first. Keeping the slot
+    /// stable stops drifting nodes from making labels flip and flicker.
+    fn place_sticky(
+        &self,
+        slots: &mut HashMap<NoteId, usize>,
+        note: &NoteId,
+        camera: Camera,
+        occupied: &[(f32, f32, f32, f32)],
+        nodes: &[(f32, f32, f32, f32)],
+    ) -> Option<(f32, f32)> {
+        let candidates = self.candidates();
+        if let Some(&slot) = slots.get(note)
+            && slot < candidates.len()
+            && self.fits(
+                candidates[slot].0,
+                candidates[slot].1,
+                camera,
+                occupied,
+                nodes,
+            )
+        {
+            return Some(candidates[slot]);
+        }
+        for (slot, candidate) in candidates.iter().enumerate() {
+            if self.fits(candidate.0, candidate.1, camera, occupied, nodes) {
+                slots.insert(note.clone(), slot);
+                return Some(*candidate);
+            }
+        }
+        self.fallback(camera)
+    }
+
+    #[cfg(test)]
+    fn place(
+        &self,
+        camera: Camera,
+        occupied: &[(f32, f32, f32, f32)],
+        nodes: &[(f32, f32, f32, f32)],
+    ) -> Option<(f32, f32)> {
+        self.candidates()
             .into_iter()
-            .find(|&(lx, ly)| {
-                let rect = (lx, ly, width, 18.0);
-                lx >= 8.0
-                    && ly >= 8.0
-                    && lx + width <= camera.width - 8.0
-                    && ly + 18.0 <= camera.height - 8.0
-                    && !occupied.iter().any(|other| overlaps(rect, *other))
-                    && !nodes.iter().any(|other| overlaps(rect, *other))
-            })
-            .or_else(|| {
-                focused.then_some((
-                    (x + radius + 6.0).clamp(8.0, (camera.width - width - 8.0).max(8.0)),
-                    y.clamp(8.0, camera.height - 26.0),
-                ))
-            })
+            .find(|&(lx, ly)| self.fits(lx, ly, camera, occupied, nodes))
+            .or_else(|| self.fallback(camera))
     }
 }
 
 fn overlaps(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
     a.0 < b.0 + b.2 && a.0 + a.2 > b.0 && a.1 < b.1 + b.3 && a.1 + a.3 > b.1
+}
+
+/// A deterministic 0..=1 value per (index, salt) pair. Used for dust, which
+/// must not jitter between frames.
+fn hash_unit(index: u32, salt: u32) -> f32 {
+    let mut hash = index
+        .wrapping_mul(374_761_393)
+        .wrapping_add(salt.wrapping_mul(668_265_263));
+    hash = (hash ^ (hash >> 13)).wrapping_mul(1_274_126_177);
+    ((hash ^ (hash >> 16)) & 0x00FF_FFFF) as f32 / 16_777_216.0
+}
+
+/// Which way an edge bows, fixed per pair so the curve never flickers.
+fn edge_curvature(source: &NoteId, target: &NoteId) -> f32 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in source
+        .as_path()
+        .to_string_lossy()
+        .bytes()
+        .chain(target.as_path().to_string_lossy().bytes())
+    {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    if hash & 1 == 0 { 1.0 } else { -1.0 }
 }
 
 fn clipped_title(title: &str) -> String {
@@ -769,6 +1268,51 @@ fn clipped_title(title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_build_caps_edges_and_distinguishes_replaced_indexes_and_depth() {
+        let center = NoteId::parse("Z.md").unwrap();
+        let mut notes = Vec::new();
+        let mut links = String::new();
+        for i in 0..510 {
+            let title = format!("A{i}");
+            links.push_str(&format!("[[{title}]] "));
+            notes.push((NoteId::parse(format!("{title}.md")).unwrap(), String::new()));
+        }
+        notes.push((center.clone(), links));
+        let index = NoteIndex::build(notes);
+        let request = GraphRequest {
+            generation: 1,
+            revision: index.links_revision(),
+            local: Some((Some(center.clone()), 1)),
+        };
+        let (graph, total) = request.build(&index);
+        assert_eq!(total, 511);
+        assert_eq!(graph.node_count(), 500);
+        assert_eq!(graph.edge_count(), 499);
+        assert_eq!(graph.nodes[0].note, center);
+        assert_ne!(
+            request,
+            GraphRequest {
+                generation: 2,
+                ..request.clone()
+            }
+        );
+        assert_ne!(
+            request,
+            GraphRequest {
+                local: Some((Some(center), 2)),
+                ..request.clone()
+            }
+        );
+        assert_ne!(
+            request,
+            GraphRequest {
+                local: None,
+                ..request.clone()
+            }
+        );
+    }
     #[test]
     fn dense_labels_do_not_cover_nodes_or_each_other() {
         let camera = Camera {

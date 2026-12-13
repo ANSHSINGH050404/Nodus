@@ -31,8 +31,10 @@ pub mod tags;
 pub mod text_field;
 pub mod theme;
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -79,6 +81,21 @@ use crate::workspace::{
     open_external, read_note, rename_entry,
 };
 use menus::{MenuTarget, PopupMenu};
+
+/// Vertical gap between stacked toasts, in pixels.
+const TOAST_GAP: f32 = 6.0;
+
+/// Bottom-up stack positions, in pixels above the anchor. The newest toast is
+/// the last entry and sits at zero, so the stack grows upward.
+fn toast_offsets(heights: &[f32]) -> Vec<f32> {
+    let mut offsets = vec![0.0; heights.len()];
+    let mut running = 0.0;
+    for index in (0..heights.len()).rev() {
+        offsets[index] = running;
+        running += heights[index] + TOAST_GAP;
+    }
+    offsets
+}
 
 enum UpdateDownload {
     Idle,
@@ -176,13 +193,22 @@ pub struct NodusRoot {
     graph_camera_zoom: f32,
     graph_camera_pan: (f32, f32),
     graph_total_nodes: usize,
-    pub graph_cache_revision: u64,
-    pub graph_cache_local: bool,
-    pub graph_cache_active: Option<NoteId>,
+    graph_cache_key: Option<graph_view::GraphRequest>,
+    graph_generation: u64,
+    graph_building: bool,
     pub graph_pan: (f32, f32),
     pub graph_zoom: f32,
     pub graph_hovered: Option<NoteId>,
     pub graph_depth: usize,
+    graph_motion: bool,
+    graph_sound_enabled: bool,
+    graph_sound: Option<crate::audio::GraphSound>,
+    graph_sound_at: Option<Instant>,
+    graph_drift_driver: bool,
+    graph_window_active: bool,
+    graph_time: f32,
+    graph_label_slots: HashMap<NoteId, usize>,
+    graph_heat: HashMap<NoteId, f32>,
     pub theme: Theme,
     pub system_is_light: bool,
     appearance_subscription: Option<Subscription>,
@@ -207,6 +233,8 @@ pub struct NodusRoot {
     pub search_scroll: gpui::ScrollHandle,
     pub toasts: Vec<Toast>,
     pub next_toast_id: u64,
+    toast_last_tick: Instant,
+    toast_heights: Rc<RefCell<HashMap<u64, f32>>>,
     pub autosave_pending: HashSet<NoteId>,
     pub syncing: bool,
     pub vault_health_report: Option<VaultHealthReport>,
@@ -272,6 +300,8 @@ impl NodusRoot {
                 TextFieldEvent::Submit(_) => {}
             },
         );
+        let graph_motion = persisted.graph_motion;
+        let graph_sound_enabled = persisted.graph_sound;
         let daily_preferences = persisted.daily_preferences.clone();
         let daily_folder_field = cx.new(|cx| TextField::new("Daily note folder", cx));
         let daily_template_field = cx.new(|cx| TextField::new("Daily template", cx));
@@ -412,13 +442,22 @@ impl NodusRoot {
             graph_camera_zoom: 1.0,
             graph_camera_pan: (0.0, 0.0),
             graph_total_nodes: 0,
-            graph_cache_revision: 0,
-            graph_cache_local: false,
-            graph_cache_active: None,
+            graph_cache_key: None,
+            graph_generation: 0,
+            graph_building: false,
             graph_pan: (0.0, 0.0),
             graph_zoom: 1.0,
             graph_hovered: None,
             graph_depth: 2,
+            graph_motion,
+            graph_sound_enabled,
+            graph_sound: None,
+            graph_sound_at: None,
+            graph_drift_driver: false,
+            graph_window_active: true,
+            graph_time: 0.0,
+            graph_label_slots: HashMap::new(),
+            graph_heat: HashMap::new(),
             theme: initial_theme,
             system_is_light,
             appearance_subscription: None,
@@ -443,6 +482,8 @@ impl NodusRoot {
             search_scroll: gpui::ScrollHandle::new(),
             toasts: Vec::new(),
             next_toast_id: 1,
+            toast_last_tick: Instant::now(),
+            toast_heights: Rc::new(RefCell::new(HashMap::new())),
             autosave_pending: HashSet::new(),
             syncing: false,
             vault_health_report: None,
@@ -553,19 +594,22 @@ impl NodusRoot {
     ) {
         let id = self.next_toast_id;
         self.next_toast_id += 1;
-        self.toasts.push(Toast {
-            id,
-            message: message.into(),
-            kind,
-            created_at: Instant::now(),
-        });
-        if self.toasts.len() > 4 {
-            self.toasts.remove(0);
+        self.toasts.push(Toast::visible(id, message.into(), kind));
+        // A fifth toast asks the oldest one to leave instead of dropping it,
+        // so the stack never visibly pops.
+        while self.toasts.iter().filter(|toast| !toast.closing).count() > 4 {
+            if let Some(oldest) = self.toasts.iter_mut().find(|toast| !toast.closing) {
+                oldest.closing = true;
+            } else {
+                break;
+            }
         }
         cx.spawn(async move |weak, cx| {
             cx.background_executor().timer(Duration::from_secs(4)).await;
             let _ = weak.update(cx, |this, cx| {
-                this.toasts.retain(|t| t.id != id);
+                if let Some(toast) = this.toasts.iter_mut().find(|toast| toast.id == id) {
+                    toast.closing = true;
+                }
                 cx.notify();
             });
         })
@@ -1165,11 +1209,14 @@ impl NodusRoot {
             .update(cx, |field, cx| field.set_text("", false, cx));
         self.graph_cache = None;
         self.graph_simulation = crate::graph::simulation::GraphSimulation::new();
+        self.graph_simulation.set_motion(self.graph_motion);
+        self.graph_label_slots.clear();
+        self.graph_heat.clear();
         self.graph_selected = None;
         self.graph_camera_zoom = 1.0;
         self.graph_camera_pan = (0.0, 0.0);
-        self.graph_cache_revision = 0;
-        self.graph_cache_active = None;
+        self.graph_generation = self.graph_generation.wrapping_add(1);
+        self.graph_cache_key = None;
         self.graph_pan = (0.0, 0.0);
         self.graph_zoom = 1.0;
         self.graph_gesture = graph_view::GraphGesture::Idle;
@@ -2575,6 +2622,7 @@ impl NodusRoot {
         self.plugins.leave_market();
         self.graph_open = !self.graph_open;
         if self.graph_open {
+            self.graph_simulation.set_motion(self.graph_motion);
             window.focus(&self.graph_focus);
         } else {
             self.focus_active_editor(window, cx);
@@ -3590,6 +3638,15 @@ impl Render for NodusRoot {
         {
             window.focus(&self.modal_focus);
         }
+        let toast_now = Instant::now();
+        let toast_dt = toast_now
+            .duration_since(self.toast_last_tick)
+            .as_secs_f32()
+            .clamp(0.0, 0.05);
+        self.toast_last_tick = toast_now;
+        if self.advance_toasts(toast_dt) {
+            window.request_animation_frame();
+        }
         div()
             .tab_group()
             .tab_stop(false)
@@ -3707,7 +3764,9 @@ impl Render for NodusRoot {
             .when(self.popup_menu.is_some(), |el| {
                 el.child(self.render_popup_menu(cx))
             })
-            .when(!self.toasts.is_empty(), |el| el.child(self.render_toasts()))
+            .when(!self.toasts.is_empty(), |el| {
+                el.child(self.render_toasts(cx))
+            })
             .when(cx.has_active_drag() && !self.drop_paths.is_empty(), |el| {
                 el.child(self.render_drop_overlay(cx))
             })
@@ -5947,15 +6006,76 @@ impl NodusRoot {
             .into_any_element()
     }
 
-    fn render_toasts(&self) -> impl IntoElement {
-        div()
-            .absolute()
-            .right(px(16.0))
-            .bottom(px(34.0))
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .children(self.toasts.iter().map(|toast| {
+    /// Eases toast positions and opacity. Returns whether another frame is
+    /// needed. Heights are measured from the last prepaint so the stack reflows
+    /// exactly, without a layout jump when a toast leaves.
+    fn advance_toasts(&mut self, dt: f32) -> bool {
+        if self.toasts.is_empty() {
+            return false;
+        }
+        let heights: Vec<f32> = self
+            .toasts
+            .iter()
+            .map(|toast| {
+                self.toast_heights
+                    .borrow()
+                    .get(&toast.id)
+                    .copied()
+                    .unwrap_or(toast.height)
+                    .max(28.0)
+            })
+            .collect();
+        for (toast, height) in self.toasts.iter_mut().zip(&heights) {
+            toast.height = *height;
+        }
+        let targets = toast_offsets(&heights);
+        let ease = 1.0 - (-18.0 * dt).exp();
+        let mut animating = false;
+        for (index, toast) in self.toasts.iter_mut().enumerate() {
+            toast.offset += (targets[index] - toast.offset) * ease;
+            if (targets[index] - toast.offset).abs() < 0.4 {
+                toast.offset = targets[index];
+            } else {
+                animating = true;
+            }
+            // Leaving toasts fall while they fade; arriving ones rise.
+            let lift = if toast.closing { -8.0 } else { 0.0 };
+            toast.lift += (lift - toast.lift) * ease;
+            if (lift - toast.lift).abs() < 0.2 {
+                toast.lift = lift;
+            } else {
+                animating = true;
+            }
+            let opacity = if toast.closing { 0.0 } else { 1.0 };
+            toast.opacity += (opacity - toast.opacity) * ease;
+            if (opacity - toast.opacity).abs() < 0.02 {
+                toast.opacity = opacity;
+            } else {
+                animating = true;
+            }
+            animating |= toast.closing;
+        }
+        self.toasts
+            .retain(|toast| !(toast.closing && toast.opacity <= 0.02));
+        let live: HashSet<u64> = self.toasts.iter().map(|toast| toast.id).collect();
+        self.toast_heights
+            .borrow_mut()
+            .retain(|id, _| live.contains(id));
+        animating
+    }
+
+    fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(toast) = self.toasts.iter_mut().find(|toast| toast.id == id) {
+            toast.closing = true;
+        }
+        cx.notify();
+    }
+
+    fn render_toasts(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let toasts: Vec<AnyElement> = self
+            .toasts
+            .iter()
+            .map(|toast| {
                 // Body text stays in the foreground color for contrast;
                 // the icon and border carry the severity.
                 let (border, glyph, glyph_color) = match toast.kind {
@@ -5971,23 +6091,56 @@ impl NodusRoot {
                         theme::active().danger,
                     ),
                 };
+                let heights = self.toast_heights.clone();
+                let id = toast.id;
                 div()
-                    .max_w(px(360.0))
-                    .px(px(12.0))
-                    .py(px(8.0))
-                    .rounded(px(6.0))
-                    .bg(theme::active().overlay)
-                    .border_1()
-                    .border_color(border)
-                    .shadow_lg()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .text_xs()
-                    .text_color(theme::active().fg)
-                    .child(icon(glyph, 14.0, glyph_color))
-                    .child(toast.message.clone())
-            }))
+                    .absolute()
+                    .right(px(0.0))
+                    .bottom(px(toast.offset + toast.lift))
+                    .opacity(toast.opacity)
+                    .on_children_prepainted(move |bounds, _, _| {
+                        if let Some(child) = bounds.first() {
+                            heights
+                                .borrow_mut()
+                                .insert(id, f32::from(child.size.height));
+                        }
+                    })
+                    .child(
+                        div()
+                            .max_w(px(360.0))
+                            .px(px(12.0))
+                            .py(px(8.0))
+                            .rounded(px(6.0))
+                            .bg(theme::active().overlay)
+                            .border_1()
+                            .border_color(border)
+                            .shadow_lg()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .text_xs()
+                            .text_color(theme::active().fg)
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.dismiss_toast(id, cx);
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .child(icon(glyph, 14.0, glyph_color))
+                            .child(toast.message.clone()),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .absolute()
+            .right(px(16.0))
+            .bottom(px(34.0))
+            .w(px(0.0))
+            .h(px(0.0))
+            .children(toasts)
     }
 }
 
@@ -6196,5 +6349,21 @@ fn load_extensions() -> TemplateCatalog {
             eprintln!("could not load extension templates: {error}");
             TemplateCatalog::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod toast_tests {
+    use super::{TOAST_GAP, toast_offsets};
+
+    #[test]
+    fn toasts_stack_upward_with_a_gap() {
+        assert_eq!(toast_offsets(&[]), Vec::<f32>::new());
+        assert_eq!(toast_offsets(&[34.0]), vec![0.0]);
+        let offsets = toast_offsets(&[34.0, 48.0, 28.0]);
+        assert_eq!(offsets.len(), 3);
+        assert_eq!(offsets[2], 0.0);
+        assert_eq!(offsets[1], 28.0 + TOAST_GAP);
+        assert_eq!(offsets[0], offsets[1] + 48.0 + TOAST_GAP);
     }
 }
