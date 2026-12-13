@@ -453,8 +453,7 @@ impl NodusRoot {
             .unwrap_or(0);
         let page = self.plugins.card_page.min(pages.saturating_sub(1));
         let mut board = div().flex().gap_2();
-        for i in start..end {
-            let col = &model.columns[i];
+        for (i, col) in model.columns.iter().enumerate().take(end).skip(start) {
             let mut lane = column()
                 .flex_1()
                 .min_w_0()
