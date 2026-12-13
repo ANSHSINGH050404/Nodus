@@ -11,6 +11,18 @@ export default function ChangelogPage() {
       <article>
         <h2>Version {RELEASE_VERSION}</h2>
         <section className="download-row">
+          <h3>Six built-in plugins</h3>
+          <p>Open the Plugin marketplace from the left rail. Install a plugin on this device, then review access before enabling it in a workspace. All six work offline.</p>
+          <ul>
+            <li>Count words in a note or selection and cycle through writing prompts.</li>
+            <li>Open daily notes from Calendar, check off tasks, or move Markdown bullets between Kanban columns.</li>
+            <li>Preview and apply templates with a name, date, year, and time.</li>
+            <li>Keep the cursor on a valid character boundary when a file changes outside Nodus.</li>
+          </ul>
+          <p>Windows is unsigned. The universal macOS app is ad-hoc signed without Apple notarization. Linux requires glibc 2.35 or newer. See the <Link href="/guide">installation guide</Link> and verify the SHA-256 checksum for your download.</p>
+        </section>
+        <h2>Version 0.2.12</h2>
+        <section className="download-row">
           <h3>Safer saves and Markdown imports</h3>
           <ul>
             <li>If an open note disappears from disk, saving or closing it keeps a separate recovery copy. Nodus warns you if it cannot save recovery or session data.</li>
