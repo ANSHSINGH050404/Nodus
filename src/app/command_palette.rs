@@ -41,6 +41,8 @@ pub(super) enum Command {
     ReplaceInNote,
     OpenWorkspace,
     ToggleSidebar,
+    ToggleFocusMode,
+    ToggleBacklinks,
     ToggleLivePreview,
     CycleTheme,
     SplitVertical,
@@ -56,7 +58,7 @@ pub(super) enum Command {
 }
 
 impl Command {
-    pub(super) const ALL: [Command; 43] = [
+    pub(super) const ALL: [Command; 45] = [
         Command::NewNote,
         Command::SearchWorkspace,
         Command::DailyNote,
@@ -89,6 +91,8 @@ impl Command {
         Command::NewFolder,
         Command::OpenWorkspace,
         Command::ToggleSidebar,
+        Command::ToggleFocusMode,
+        Command::ToggleBacklinks,
         Command::CycleTheme,
         Command::SplitVertical,
         Command::SplitHorizontal,
@@ -135,6 +139,8 @@ impl Command {
             Command::ReplaceInNote => "Find and replace in note",
             Command::OpenWorkspace => "Open workspace",
             Command::ToggleSidebar => "Toggle sidebar",
+            Command::ToggleFocusMode => "Toggle focus mode",
+            Command::ToggleBacklinks => "Toggle backlinks strip",
             Command::ToggleLivePreview => "Toggle live preview",
             Command::CycleTheme => "Cycle color theme",
             Command::SplitVertical => "Split editor vertically",
@@ -183,6 +189,8 @@ impl Command {
             Command::ReplaceInNote => "replace",
             Command::OpenWorkspace => "folder-open",
             Command::ToggleSidebar => "sidebar",
+            Command::ToggleFocusMode => "book-open",
+            Command::ToggleBacklinks => "link",
             Command::ToggleLivePreview => "edit",
             Command::CycleTheme => "palette",
             Command::SplitVertical => "split-vertical",
@@ -211,20 +219,52 @@ impl Command {
             Command::DailyNote => "Ctrl/Cmd+D",
             Command::SearchWorkspace => "Ctrl/Cmd+Shift+F",
             Command::FindInNote => "Ctrl/Cmd+F",
-            Command::ReplaceInNote => "Ctrl/Cmd+H",
+            Command::ReplaceInNote => {
+                if cfg!(target_os = "macos") {
+                    "Cmd+Option+F"
+                } else {
+                    "Ctrl/Cmd+H"
+                }
+            }
             Command::Save => "Ctrl/Cmd+S",
             Command::ToggleReading => "Ctrl/Cmd+E",
             Command::ToggleLivePreview => "Ctrl/Cmd+Shift+E",
-            Command::ToggleSidebar => "Ctrl/Cmd+B",
-            Command::ToggleGraph => "Ctrl/Cmd+G",
-            Command::CycleTheme => "Ctrl/Cmd+T",
+            Command::ToggleSidebar => "Ctrl/Cmd+Shift+B",
+            Command::ToggleFocusMode => "Ctrl/Cmd+Shift+D",
+            Command::ToggleBacklinks => "Ctrl/Cmd+Shift+L",
+            Command::ToggleGraph => {
+                if cfg!(target_os = "macos") {
+                    "Cmd+Option+G"
+                } else {
+                    "Ctrl/Cmd+G"
+                }
+            }
+            Command::CycleTheme => {
+                if cfg!(target_os = "macos") {
+                    "Cmd+Option+T"
+                } else {
+                    "Ctrl/Cmd+T"
+                }
+            }
             Command::SplitVertical => "Ctrl/Cmd+\\",
             Command::SplitHorizontal => "Ctrl/Cmd+-",
             Command::Unsplit => "Ctrl/Cmd+Shift+U",
             Command::NextTab => "Ctrl+Tab",
             Command::PrevTab => "Ctrl+Shift+Tab",
-            Command::GoBack => "Alt+←",
-            Command::GoForward => "Alt+→",
+            Command::GoBack => {
+                if cfg!(target_os = "macos") {
+                    "Cmd+Option+←"
+                } else {
+                    "Alt+←"
+                }
+            }
+            Command::GoForward => {
+                if cfg!(target_os = "macos") {
+                    "Cmd+Option+→"
+                } else {
+                    "Alt+→"
+                }
+            }
             Command::CloseTab => "Ctrl/Cmd+W",
             Command::ShowShortcuts => "F1",
             _ => return None,
@@ -266,6 +306,8 @@ impl Command {
             Command::ReplaceInNote => "search replace text substitute",
             Command::OpenWorkspace => "folder existing switch browse",
             Command::ToggleSidebar => "files panel hide show rail",
+            Command::ToggleFocusMode => "zen distraction free writing hide chrome",
+            Command::ToggleBacklinks => "references links incoming panel hide show",
             Command::ToggleLivePreview => "inline markdown edit preview",
             Command::CycleTheme => "color appearance dark light palette",
             Command::SplitVertical => "pane side by side columns editor",
@@ -294,6 +336,7 @@ impl Command {
                 | Command::Bookmarks
                 | Command::OpenWorkspace
                 | Command::ToggleSidebar
+                | Command::ToggleFocusMode
                 | Command::CycleTheme
                 | Command::CheckUpdates
                 | Command::ShowShortcuts
@@ -550,6 +593,8 @@ impl NodusRoot {
             Command::ReplaceInNote => self.replace_in_note_action(&ReplaceInNote, window, cx),
             Command::OpenWorkspace => self.open_workspace_action(&OpenWorkspace, window, cx),
             Command::ToggleSidebar => self.toggle_sidebar(&ToggleSidebar, window, cx),
+            Command::ToggleFocusMode => self.toggle_focus_mode(&ToggleFocusMode, window, cx),
+            Command::ToggleBacklinks => self.toggle_backlinks(&ToggleBacklinks, window, cx),
             Command::ToggleLivePreview => self.toggle_live_preview(&ToggleLivePreview, window, cx),
             Command::CycleTheme => self.set_theme(&SetTheme, window, cx),
             Command::SplitVertical => self.split_vertical_action(&SplitVertical, window, cx),
@@ -588,6 +633,11 @@ mod tests {
     #[test]
     fn filters_by_keywords() {
         assert!(matching_commands("kanban").contains(&Command::ProjectBoard));
+        assert_eq!(
+            matching_commands("focus mode"),
+            vec![Command::ToggleFocusMode]
+        );
+        assert!(matching_commands("backlinks").contains(&Command::ToggleBacklinks));
         assert!(matching_commands("inbox").contains(&Command::QuickCapture));
         assert!(matching_commands("preferences").contains(&Command::Settings));
         assert!(matching_commands("orphans").contains(&Command::WorkspaceHealth));

@@ -209,7 +209,13 @@ impl NodusRoot {
                                     .when_some(
                                         match action {
                                             MenuAction::Commands => Some("Ctrl/Cmd+Shift+P"),
-                                            MenuAction::Theme => Some("Ctrl/Cmd+T"),
+                                            MenuAction::Theme => {
+                                                Some(if cfg!(target_os = "macos") {
+                                                    "Cmd+Option+T"
+                                                } else {
+                                                    "Ctrl/Cmd+T"
+                                                })
+                                            }
                                             MenuAction::Rename => Some("F2"),
                                             MenuAction::Help => Some("F1"),
                                             _ => None,

@@ -1,4 +1,5 @@
-//! In-note Find and Replace modal (Ctrl/Cmd+F and Ctrl/Cmd+H).
+//! In-note Find and Replace modal. Find is Ctrl/Cmd+F everywhere; replace is
+//! Ctrl/Cmd+H on Windows/Linux and Cmd+Option+F on macOS.
 //!
 //! The modal edits the active source/live-preview buffer through the editor's
 //! match API. All match computation lives in `crate::search::find`; this module

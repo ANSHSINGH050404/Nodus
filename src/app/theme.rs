@@ -303,7 +303,8 @@ impl Theme {
         }
     }
 
-    /// Nodus — charcoal surfaces with the amber brand accent.
+    /// Classic Nodus — the original charcoal and amber palette, preserved for
+    /// profiles that selected it. The current brand theme is `rune:nodus`.
     pub const fn nodus() -> Self {
         Self {
             bg: hsla(210.0 / 360.0, 1.0 / 24.0, 8.0 / 85.0, 1.0),
@@ -414,6 +415,11 @@ pub fn palette(entry: &ThemeEntry, is_light: bool) -> Theme {
     let surface = color("background-bg-layer-01");
     let warning = color("state-fg-warning");
     let shell = color("background-bg-deep");
+    let wikilink = if overrides.contains_key("text-text-wikilink") {
+        color("text-text-wikilink")
+    } else {
+        color("syntax-type")
+    };
     Theme {
         bg: color("background-bg-base"),
         surface,
@@ -438,7 +444,7 @@ pub fn palette(entry: &ThemeEntry, is_light: bool) -> Theme {
         success_soft: color("state-bg-success"),
         warning,
         link: color("text-text-code-accent"),
-        wikilink: color("syntax-type"),
+        wikilink,
         code_fg: color("syntax-string"),
         code_bg: color("surface-raised-base-hover"),
         quote_bg: surface,
@@ -650,7 +656,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nodus_brand_colors_match_amber_and_charcoal() {
+    fn classic_nodus_keeps_original_amber_and_charcoal() {
         let theme = Theme::nodus();
         let accent = theme.accent.to_rgb();
         let expected_accent = [245.0 / 255.0, 182.0 / 255.0, 76.0 / 255.0];
@@ -725,7 +731,7 @@ mod tests {
 
     #[test]
     fn opencode_inherits_base_and_overrides_syntax() {
-        let entry = crate::themes::find(crate::themes::DEFAULT_THEME).unwrap();
+        let entry = crate::themes::find("rune:oc-2").unwrap();
         let light = palette(entry, true);
         let dark = palette(entry, false);
         assert_eq!(light.bg, Hsla::from(gpui::rgb(0xffffff)));
@@ -736,29 +742,84 @@ mod tests {
     }
 
     #[test]
-    fn default_matches_opencode_dark_even_on_a_light_desktop() {
-        let prefs = crate::preferences::Preferences::default();
+    fn default_is_branded_nodus_with_champagne_in_dark() {
+        use crate::themes::ColorScheme;
+
+        let mut prefs = crate::preferences::Preferences::default();
+        assert_eq!(prefs.theme_id, "rune:nodus");
         let dark = resolve(&prefs.theme_id, &prefs, true);
         assert_eq!(dark, resolve(&prefs.theme_id, &prefs, false));
-        assert_eq!(dark.shell, Hsla::from(gpui::rgb(0x080808)));
-        assert_eq!(dark.bg, Hsla::from(gpui::rgb(0x161616)));
-        assert_eq!(dark.fg, Hsla::from(gpui::rgb(0xfafafa)));
-        assert_eq!(dark.muted, Hsla::from(gpui::rgb(0xaeaeae)));
-        assert_eq!(dark.surface_2, Hsla::from(gpui::rgb(0x2e2e2e)));
-        assert_eq!(dark.code_bg, Hsla::from(gpui::rgb(0x282828)));
-        assert_eq!(dark.code_block_bg, Hsla::from(gpui::rgb(0x151515)));
-        assert_eq!(
-            dark.token_color(Token::Keyword),
-            Hsla::from(gpui::rgb(0xf799c6))
-        );
-        assert_eq!(
-            dark.token_color(Token::Number),
-            Hsla::from(gpui::rgb(0x93e9f6))
-        );
-        assert_eq!(
-            dark.token_color(Token::Type),
-            Hsla::from(gpui::rgb(0x9e99f7))
-        );
+        assert_eq!(dark.shell, Hsla::from(gpui::rgb(0x0d0c0a)));
+        assert_eq!(dark.bg, Hsla::from(gpui::rgb(0x161513)));
+        assert_eq!(dark.surface, Hsla::from(gpui::rgb(0x1c1a17)));
+        assert_eq!(dark.accent, Hsla::from(gpui::rgb(0xd4b483)));
+        assert_eq!(dark.accent_fg, Hsla::from(gpui::rgb(0x1b1712)));
+
+        prefs.color_scheme = ColorScheme::Light;
+        let light = resolve(&prefs.theme_id, &prefs, false);
+        assert_eq!(light.bg, Hsla::from(gpui::rgb(0xfaf7f1)));
+        assert_eq!(light.accent, Hsla::from(gpui::rgb(0x7a5a2e)));
+    }
+
+    #[test]
+    fn branded_nodus_preserves_status_colors() {
+        let entry = crate::themes::find("rune:nodus").unwrap();
+        let base = crate::themes::find("rune:oc-2").unwrap();
+        let brand = palette(entry, false);
+        let reference = palette(base, false);
+        assert_eq!(brand.danger, reference.danger);
+        assert_eq!(brand.danger_soft, reference.danger_soft);
+        assert_eq!(brand.success, reference.success);
+        assert_eq!(brand.success_soft, reference.success_soft);
+        assert_eq!(brand.warning, reference.warning);
+    }
+
+    #[test]
+    fn branded_nodus_keeps_chrome_accents_warm() {
+        let entry = crate::themes::find("rune:nodus").unwrap();
+        for light in [true, false] {
+            let theme = palette(entry, light);
+            for (name, color) in [
+                ("accent", theme.accent),
+                ("focus", theme.focus),
+                ("link", theme.link),
+                ("wikilink", theme.wikilink),
+            ] {
+                let hue = color.h * 360.0;
+                assert!(
+                    !(190.0..=260.0).contains(&hue),
+                    "{name} hue {hue} is blue in light={light}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn branded_nodus_pairs_meet_contrast_targets() {
+        let entry = crate::themes::find("rune:nodus").unwrap();
+        for light in [true, false] {
+            let theme = palette(entry, light);
+            for (name, fg, bg) in [
+                ("fg on bg", theme.fg, theme.bg),
+                ("muted on surface", theme.muted, theme.surface),
+                ("accent on bg", theme.accent, theme.bg),
+                ("accent on surface", theme.accent, theme.surface_2),
+                ("on-accent", theme.accent_fg, theme.accent),
+            ] {
+                assert!(
+                    contrast(fg, bg) >= 4.5,
+                    "{name} is {} in light={light}",
+                    contrast(fg, bg)
+                );
+            }
+            for (name, surface) in [("surface", theme.surface), ("surface_2", theme.surface_2)] {
+                assert!(
+                    contrast(theme.dim, surface) >= 4.5,
+                    "faint text on {name} is {} in light={light}",
+                    contrast(theme.dim, surface)
+                );
+            }
+        }
     }
 
     #[test]

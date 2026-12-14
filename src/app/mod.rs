@@ -152,6 +152,10 @@ pub struct NodusRoot {
     refresh_in_flight: bool,
     refresh_spin_started: Option<Instant>,
     refresh_spin_until: Option<Instant>,
+    /// The status bar fades while the active note is being typed in, then
+    /// returns without changing its reserved height.
+    status_quiet_until: Option<Instant>,
+    status_quiet_timer: bool,
     pub workspace_setup: WorkspaceSetup,
     pub setup_request: u64,
     pub previous_session: SessionState,
@@ -182,6 +186,13 @@ pub struct NodusRoot {
     pub sidebar_search_results: Vec<crate::search::SearchHit>,
     pub sidebar_search_subscription: Option<Subscription>,
     pub sidebar_open: bool,
+    /// Focus mode hides chrome without changing the docked layout it will
+    /// restore. It is deliberately not persisted across launches.
+    pub focus_mode: bool,
+    /// The sidebar may be summoned temporarily while focus mode is active.
+    pub focus_sidebar_open: bool,
+    /// The docked/overlaid layout to restore when focus mode ends.
+    focus_previous_sidebar_overlay: Option<bool>,
     /// A narrow window overlays the sidebar without altering the docked preference.
     sidebar_overlay: Option<bool>,
     pub sidebar_width: f32,
@@ -270,6 +281,13 @@ impl Focusable for NodusRoot {
 impl NodusRoot {
     pub fn new(persisted: PersistedState, window: &mut Window, cx: &mut Context<Self>) -> Self {
         typography::install(window, cx);
+        window.on_next_frame(|_, _| {
+            crate::diagnostics::record_timing(
+                "first_frame",
+                crate::diagnostics::startup_elapsed(),
+                None,
+            );
+        });
         let initial_workspace = persisted
             .last_workspace
             .clone()
@@ -407,6 +425,8 @@ impl NodusRoot {
             refresh_in_flight: false,
             refresh_spin_started: None,
             refresh_spin_until: None,
+            status_quiet_until: None,
+            status_quiet_timer: false,
             workspace_setup: WorkspaceSetup::Welcome,
             setup_request: 0,
             previous_session: SessionState::default(),
@@ -437,6 +457,9 @@ impl NodusRoot {
             sidebar_search_results: Vec::new(),
             sidebar_search_subscription: Some(sidebar_search_subscription),
             sidebar_open: true,
+            focus_mode: false,
+            focus_sidebar_open: false,
+            focus_previous_sidebar_overlay: None,
             sidebar_overlay: None,
             sidebar_width: SessionState::default().sidebar_width,
             resizing_sidebar: false,
@@ -863,6 +886,7 @@ impl NodusRoot {
             let result = cx
                 .background_executor()
                 .spawn(async move {
+                    let scan_started = Instant::now();
                     let workspace = if create_if_missing {
                         Workspace::create(&path)?
                     } else {
@@ -880,6 +904,11 @@ impl NodusRoot {
                     let (notes, unreadable) = workspace.read_all_notes();
                     let developer = DeveloperWorkspace::build(workspace.root(), &notes);
                     let index = NoteIndex::build(notes);
+                    crate::diagnostics::record_timing(
+                        "workspace_scan",
+                        scan_started.elapsed(),
+                        Some(index.note_count()),
+                    );
                     let history = crate::history::HistoryStore::for_workspace(workspace.root())?;
                     Ok::<WorkspaceRuntime, anyhow::Error>(WorkspaceRuntime {
                         lease,
@@ -1462,8 +1491,10 @@ impl NodusRoot {
             return;
         };
         let abs = runtime.workspace.note_path(&note);
+        let read_started = Instant::now();
         match read_note(&abs) {
             Ok(text) => {
+                crate::diagnostics::record_timing("note_read", read_started.elapsed(), None);
                 let mtime = modified_time(&abs);
                 let disk_revision = content_revision(&text);
                 let editor = cx.new(|cx| {
@@ -2046,7 +2077,50 @@ impl NodusRoot {
         .detach();
     }
 
+    /// Fade the status bar for a moment after an edit. One timer serves all
+    /// keystrokes: each edit extends the deadline instead of spawning a task.
+    fn quiet_status_bar(&mut self, cx: &mut Context<Self>) {
+        let already_quiet = self
+            .status_quiet_until
+            .is_some_and(|until| until > Instant::now());
+        self.status_quiet_until = Some(Instant::now() + Duration::from_millis(900));
+        if !already_quiet {
+            cx.notify();
+        }
+        if self.status_quiet_timer {
+            return;
+        }
+        self.status_quiet_timer = true;
+        cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let keep_waiting = weak
+                    .update(cx, |this, cx| {
+                        if this
+                            .status_quiet_until
+                            .is_some_and(|until| until > Instant::now())
+                        {
+                            true
+                        } else {
+                            this.status_quiet_until = None;
+                            this.status_quiet_timer = false;
+                            cx.notify();
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep_waiting {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn schedule_autosave(&mut self, note: NoteId, cx: &mut Context<Self>) {
+        self.quiet_status_bar(cx);
         self.journal_draft(note.clone(), cx);
         let Some(tab) = self.open_tabs.iter_mut().find_map(|tab| match tab {
             TabItem::Note(tab) if tab.note == note => Some(tab),
@@ -2597,6 +2671,15 @@ impl NodusRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.focus_mode {
+            self.focus_sidebar_open = !self.focus_sidebar_open;
+            if !self.focus_sidebar_open {
+                self.close_file_filter(window, cx);
+                self.focus_active_editor(window, cx);
+            }
+            cx.notify();
+            return;
+        }
         let visible = self
             .sidebar_overlay
             .as_mut()
@@ -2609,13 +2692,49 @@ impl NodusRoot {
         cx.notify();
     }
 
+    /// Collapse the persistent chrome without changing the layout underneath.
+    /// Leaving restores the sidebar, tab strip, header and status bar exactly
+    /// as they were; focus mode itself is never persisted.
+    pub fn toggle_focus_mode(
+        &mut self,
+        _: &ToggleFocusMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_mode = !self.focus_mode;
+        self.focus_sidebar_open = false;
+        self.popup_menu = None;
+        if self.focus_mode {
+            self.focus_previous_sidebar_overlay = self.sidebar_overlay;
+            self.sidebar_overlay = None;
+        } else {
+            self.sidebar_overlay = self.focus_previous_sidebar_overlay.take();
+        }
+        self.focus_active_editor(window, cx);
+        cx.notify();
+    }
+
+    fn leave_focus_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_mode {
+            self.focus_mode = false;
+            self.focus_sidebar_open = false;
+            self.sidebar_overlay = self.focus_previous_sidebar_overlay.take();
+            self.focus_active_editor(window, cx);
+            cx.notify();
+        }
+    }
+
     pub fn toggle_backlinks(
         &mut self,
         _: &ToggleBacklinks,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.backlinks_open = !self.backlinks_open;
+        if self.backlinks_open {
+            // The strip is chrome, so revealing it has to leave focus mode.
+            self.leave_focus_mode(window, cx);
+        }
         self.save_session_state(cx);
         cx.notify();
     }
@@ -3500,6 +3619,13 @@ impl NodusRoot {
             cx.notify();
         } else if self.modal.is_some() && self.modal_is_dismissible() {
             self.dismiss_modal(window, cx);
+        } else if self.modal.is_none() && self.focus_mode && self.focus_sidebar_open {
+            self.focus_sidebar_open = false;
+            self.close_file_filter(window, cx);
+            self.focus_active_editor(window, cx);
+            cx.notify();
+        } else if self.modal.is_none() && self.focus_mode {
+            self.leave_focus_mode(window, cx);
         } else if self.modal.is_none() && self.sidebar_overlay == Some(true) {
             self.toggle_sidebar(&ToggleSidebar, window, cx);
         } else if self.modal.is_none() && self.plugins.visible() {
@@ -3660,10 +3786,12 @@ impl Render for NodusRoot {
             self.system_is_light,
         );
         theme::set_active(self.theme);
-        if sidebar::needs_overlay(self.sidebar_width, f32::from(window.viewport_size().width)) {
-            self.sidebar_overlay.get_or_insert(false);
-        } else {
-            self.sidebar_overlay = None;
+        if !self.focus_mode {
+            if sidebar::needs_overlay(self.sidebar_width, f32::from(window.viewport_size().width)) {
+                self.sidebar_overlay.get_or_insert(false);
+            } else {
+                self.sidebar_overlay = None;
+            }
         }
         if (self.modal.is_some() || self.scanning)
             && self.popup_menu.take().is_some()
@@ -3746,6 +3874,7 @@ impl Render for NodusRoot {
             .on_action(cx.listener(Self::navigate_back))
             .on_action(cx.listener(Self::navigate_forward))
             .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::toggle_focus_mode))
             .on_action(cx.listener(Self::toggle_backlinks))
             .on_action(cx.listener(Self::toggle_graph))
             .on_action(cx.listener(Self::set_theme))
@@ -3797,26 +3926,54 @@ impl Render for NodusRoot {
             .relative()
             .flex()
             .flex_col()
-            .child(self.render_top_strip(cx))
+            .when(!self.focus_mode, |el| el.child(self.render_top_strip(cx)))
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .flex()
                     .relative()
-                    .pr(px(theme::PANEL_GAP))
-                    .pb(px(theme::PANEL_GAP))
-                    .when(self.sidebar_overlay.is_none() && self.sidebar_open, |el| {
-                        el.child(render_sidebar(self, window, cx))
+                    .when(!self.focus_mode, |el| {
+                        el.pr(px(theme::PANEL_GAP)).pb(px(theme::PANEL_GAP))
                     })
-                    .when(self.sidebar_overlay.is_some() || !self.sidebar_open, |el| {
-                        el.pl(px(theme::PANEL_GAP))
-                    })
+                    .when(
+                        !self.focus_mode && self.sidebar_overlay.is_none() && self.sidebar_open,
+                        |el| el.child(render_sidebar(self, window, cx)),
+                    )
+                    .when(
+                        !self.focus_mode && (self.sidebar_overlay.is_some() || !self.sidebar_open),
+                        |el| el.pl(px(theme::PANEL_GAP)),
+                    )
                     .child(self.render_main_area(window, cx))
-                    .when(self.sidebar_overlay == Some(true), |el| {
+                    .when(
+                        !self.focus_mode && self.sidebar_overlay == Some(true),
+                        |el| {
+                            el.child(
+                                div()
+                                    .id("sidebar-backdrop")
+                                    .absolute()
+                                    .inset_0()
+                                    .occlude()
+                                    .bg(self.theme.backdrop)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_sidebar(&ToggleSidebar, window, cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .left_0()
+                                    .pb(px(theme::PANEL_GAP))
+                                    .child(render_sidebar(self, window, cx)),
+                            )
+                        },
+                    )
+                    .when(self.focus_mode && self.focus_sidebar_open, |el| {
                         el.child(
                             div()
-                                .id("sidebar-backdrop")
+                                .id("focus-sidebar-backdrop")
                                 .absolute()
                                 .inset_0()
                                 .occlude()
@@ -3831,7 +3988,6 @@ impl Render for NodusRoot {
                                 .top_0()
                                 .bottom_0()
                                 .left_0()
-                                .pb(px(theme::PANEL_GAP))
                                 .child(render_sidebar(self, window, cx)),
                         )
                     }),
@@ -3889,7 +4045,7 @@ impl NodusRoot {
                     .key_context("NodusControl")
                     .border_1()
                     .border_color(theme::hsla(0.0, 0.0, 0.0, 0.0))
-                    .focus(|style| style.border_color(self.theme.fg))
+                    .focus(|style| style.border_color(self.theme.focus))
                     .max_w(px(174.0))
                     .px(px(7.0))
                     .h(px(28.0))
@@ -3966,38 +4122,6 @@ impl NodusRoot {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(3.0))
-                    .child(
-                        icon_button_with_tooltip(
-                            "hdr-back",
-                            "arrow-left",
-                            "Go back",
-                            false,
-                            self.theme,
-                        )
-                        .when(!self.history.can_back(), |el| el.opacity(0.4))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.navigate_back(&NavigateBack, window, cx)
-                        })),
-                    )
-                    .child(
-                        icon_button_with_tooltip(
-                            "hdr-forward",
-                            "arrow-right",
-                            "Go forward",
-                            false,
-                            self.theme,
-                        )
-                        .when(!self.history.can_forward(), |el| el.opacity(0.4))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.navigate_forward(&NavigateForward, window, cx)
-                        })),
-                    ),
-            )
             .child({
                 let path_theme = self.theme;
                 let (parent, name) = active_title
@@ -4247,15 +4371,17 @@ impl NodusRoot {
             .flex_1()
             // Include both borders. A definite width keeps GPUI from measuring
             // the header and status labels at zero width in stacked panes.
-            .w(content_width + px(2.0))
+            .w(content_width + if self.focus_mode { px(0.0) } else { px(2.0) })
             .min_w_0()
             .min_h_0()
             .flex()
             .flex_col()
             .bg(self.theme.bg)
-            .rounded(px(theme::PANEL_RADIUS))
-            .border_1()
-            .border_color(self.theme.border)
+            .when(!self.focus_mode, |el| {
+                el.rounded(px(theme::PANEL_RADIUS))
+                    .border_1()
+                    .border_color(self.theme.border)
+            })
             .overflow_hidden()
             .relative()
     }
@@ -4265,7 +4391,8 @@ impl NodusRoot {
         self.sync_plugins(cx);
         // Stack narrow panes before the document controls crowd out the title.
         let gap = px(theme::PANEL_GAP);
-        let half = (width - gap - px(2.0)) / 2.0;
+        let pane_borders = if self.focus_mode { px(0.0) } else { px(2.0) };
+        let half = (width - gap - pane_borders) / 2.0;
         let side_by_side = self.split_vertical && half >= px(380.0);
         let pane_width = if side_by_side { half } else { width };
         if !self.graph_open
@@ -4303,15 +4430,26 @@ impl NodusRoot {
         } else {
             self.render_content_with_panel(width, window, cx)
         };
-        self.document_panel(width)
-            .child(self.render_note_header(width, cx))
-            .when(!self.plugins.market, |el| {
-                el.when_some(self.render_plugin_tools(cx), |el, tools| el.child(tools))
-            })
+        let plugin_tools = (!self.focus_mode && !self.plugins.market)
+            .then(|| self.render_plugin_tools(cx))
+            .flatten();
+        let mut panel = self.document_panel(width);
+        if !self.focus_mode {
+            panel = panel.child(self.render_note_header(width, cx));
+            if let Some(tools) = plugin_tools {
+                panel = panel.child(tools);
+            }
+        }
+        panel
             .child(body)
-            .child(self.render_status_bar(self.active_tab_item(), cx))
+            .when(!self.focus_mode, |el| {
+                el.child(self.render_status_bar(self.active_tab_item(), cx))
+            })
             .when(
-                self.path_focus.is_focused(window) && !self.graph_open && !self.plugins.market,
+                !self.focus_mode
+                    && self.path_focus.is_focused(window)
+                    && !self.graph_open
+                    && !self.plugins.market,
                 |el| {
                     el.child(
                         div()
@@ -4574,7 +4712,7 @@ impl NodusRoot {
                             .map(|_| rt.index.links().backlinks(&note_tab.note).to_vec())
                     })
                     .unwrap_or_default();
-                let show_backlinks = self.backlinks_open;
+                let show_backlinks = self.backlinks_open && !self.focus_mode;
                 let discovery_note = note_tab.note.clone();
                 div()
                     .flex_1()
@@ -4752,9 +4890,11 @@ impl NodusRoot {
                     cx.notify();
                 }),
             )
-            .child(header)
+            .when(!self.focus_mode, |el| el.child(header))
             .child(div().flex_1().min_h_0().flex().flex_col().child(content))
-            .child(self.render_status_bar(Some(tab), cx))
+            .when(!self.focus_mode, |el| {
+                el.child(self.render_status_bar(Some(tab), cx))
+            })
             .into_any_element();
         Some((primary_active, pane))
     }
@@ -5083,10 +5223,14 @@ impl NodusRoot {
             _ => None,
         };
 
+        let quiet = self
+            .status_quiet_until
+            .is_some_and(|until| until > Instant::now());
         div()
             .h(px(theme::STATUS_BAR_HEIGHT))
             .flex_shrink_0()
             .px(px(12.0))
+            .opacity(if quiet { 0.35 } else { 1.0 })
             .flex()
             .items_center()
             .justify_between()
@@ -6106,6 +6250,26 @@ impl NodusRoot {
     fn render_shortcuts_modal(&self, cx: &mut Context<Self>) -> AnyElement {
         // Mirrors bind_default_keys; keep the two in sync when adding a
         // binding. "Ctrl/Cmd" is the primary modifier on each platform.
+        let history = if cfg!(target_os = "macos") {
+            "Cmd + Option + ← / →"
+        } else {
+            "Alt + ← / →"
+        };
+        let replace = if cfg!(target_os = "macos") {
+            "Cmd + Option + F"
+        } else {
+            "Ctrl/Cmd + H"
+        };
+        let graph = if cfg!(target_os = "macos") {
+            "Cmd + Option + G"
+        } else {
+            "Ctrl/Cmd + G"
+        };
+        let theme = if cfg!(target_os = "macos") {
+            "Cmd + Option + T"
+        } else {
+            "Ctrl/Cmd + T"
+        };
         let sections: [(&str, &[(&str, &str)]); 4] = [
             (
                 "Navigate & open",
@@ -6117,7 +6281,7 @@ impl NodusRoot {
                     ("Ctrl/Cmd + D", "Today's daily note"),
                     ("Ctrl/Cmd + W", "Close tab (middle-click a tab too)"),
                     ("Ctrl + Tab / Shift + Tab", "Next / previous tab"),
-                    ("Alt + ← / →", "Back / forward"),
+                    (history, "Back / forward"),
                     ("Ctrl/Cmd + 1 / 2", "Focus primary / secondary pane"),
                 ],
             ),
@@ -6135,7 +6299,7 @@ impl NodusRoot {
                 "Find & edit",
                 &[
                     ("Ctrl/Cmd + F", "Find in note"),
-                    ("Ctrl/Cmd + H", "Find and replace in note"),
+                    (replace, "Find and replace in note"),
                     ("Ctrl/Cmd + Z / Shift + Z", "Undo / redo"),
                     ("Ctrl/Cmd + Backspace", "Delete previous word"),
                     (
@@ -6150,10 +6314,11 @@ impl NodusRoot {
                 &[
                     ("Ctrl/Cmd + E", "Reading / Source mode"),
                     ("Ctrl/Cmd + Shift + E", "Live preview"),
-                    ("Ctrl/Cmd + B", "Toggle sidebar"),
-                    ("Ctrl/Cmd + Shift + B", "Toggle backlinks strip"),
-                    ("Ctrl/Cmd + G", "Graph view"),
-                    ("Ctrl/Cmd + T", "Cycle color theme"),
+                    ("Ctrl/Cmd + Shift + D", "Focus mode"),
+                    ("Ctrl/Cmd + Shift + B", "Toggle sidebar"),
+                    ("Ctrl/Cmd + Shift + L", "Toggle backlinks strip"),
+                    (graph, "Graph view"),
+                    (theme, "Cycle color theme"),
                     ("Ctrl/Cmd + \\", "Split editor vertically"),
                     ("Ctrl/Cmd + -", "Split editor horizontally"),
                     ("Ctrl/Cmd + Shift + U", "Remove split"),
@@ -6387,7 +6552,9 @@ impl NodusRoot {
 
 /// Boot the application: load persisted state, register keybindings, and open the main window.
 pub fn run() {
+    let load_started = Instant::now();
     let persisted = PersistedState::load();
+    crate::diagnostics::record_timing("state_load", load_started.elapsed(), None);
 
     let app = gpui::Application::new().with_assets(NodusAssets);
     app.run(move |cx: &mut App| {
@@ -6418,20 +6585,21 @@ fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("secondary-shift-c", QuickCapture, None),
         KeyBinding::new("secondary-e", ToggleReading, None),
         KeyBinding::new("secondary-shift-e", ToggleLivePreview, None),
-        KeyBinding::new("secondary-b", ToggleSidebar, None),
-        KeyBinding::new("secondary-shift-b", ToggleBacklinks, None),
-        KeyBinding::new("secondary-g", ToggleGraph, None),
-        KeyBinding::new("secondary-t", SetTheme, None),
+        // The editor owns the typing chords: Cmd/Ctrl+B is bold, so the
+        // workspace sidebar moves to Shift+B and backlinks to Shift+L.
+        KeyBinding::new("secondary-shift-b", ToggleSidebar, None),
+        KeyBinding::new("secondary-shift-d", ToggleFocusMode, None),
+        KeyBinding::new("secondary-shift-l", ToggleBacklinks, None),
+        // Graph and theme are plain Ctrl+G / Ctrl+T on Windows and Linux. On
+        // macOS those chords mean find-next and new tab, so they move to
+        // Cmd+Option there (bound below).
         KeyBinding::new("secondary-p", QuickSwitcher, None),
         KeyBinding::new("secondary-shift-p", CommandPalette, None),
         KeyBinding::new("secondary-shift-f", FindInWorkspace, None),
         KeyBinding::new("secondary-f", FindInNote, None),
-        KeyBinding::new("secondary-h", ReplaceInNote, None),
         KeyBinding::new("secondary-w", CloseTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PrevTab, None),
-        KeyBinding::new("alt-left", NavigateBack, None),
-        KeyBinding::new("alt-right", NavigateForward, None),
         KeyBinding::new("secondary-d", DailyNote, None),
         KeyBinding::new("f2", RenameSelected, None),
         KeyBinding::new("f1", ShowShortcuts, None),
@@ -6466,8 +6634,6 @@ fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("right", EditorMoveRight, Some("NodusEditor")),
         KeyBinding::new("up", EditorMoveUp, Some("NodusEditor")),
         KeyBinding::new("down", EditorMoveDown, Some("NodusEditor")),
-        KeyBinding::new("secondary-left", EditorMoveWordLeft, Some("NodusEditor")),
-        KeyBinding::new("secondary-right", EditorMoveWordRight, Some("NodusEditor")),
         KeyBinding::new("home", EditorMoveHome, Some("NodusEditor")),
         KeyBinding::new("end", EditorMoveEnd, Some("NodusEditor")),
         KeyBinding::new("secondary-a", EditorSelectAll, Some("NodusEditor")),
@@ -6496,6 +6662,31 @@ fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("secondary-x", FieldCut, Some("NodusTextField")),
         KeyBinding::new("enter", FieldSubmit, Some("NodusTextField")),
         KeyBinding::new("escape", FieldCancel, Some("NodusTextField")),
+    ]);
+
+    // Platform conventions where plain Alt+Arrow means word movement.
+    #[cfg(not(target_os = "macos"))]
+    cx.bind_keys([
+        KeyBinding::new("alt-left", NavigateBack, None),
+        KeyBinding::new("alt-right", NavigateForward, None),
+        KeyBinding::new("secondary-h", ReplaceInNote, None),
+        KeyBinding::new("secondary-g", ToggleGraph, None),
+        KeyBinding::new("secondary-t", SetTheme, None),
+        KeyBinding::new("secondary-left", EditorMoveWordLeft, Some("NodusEditor")),
+        KeyBinding::new("secondary-right", EditorMoveWordRight, Some("NodusEditor")),
+    ]);
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        // Cmd+H is Hide, and Option+Arrow moves by word in native text.
+        KeyBinding::new("secondary-alt-left", NavigateBack, None),
+        KeyBinding::new("secondary-alt-right", NavigateForward, None),
+        KeyBinding::new("secondary-alt-f", ReplaceInNote, None),
+        KeyBinding::new("secondary-alt-g", ToggleGraph, None),
+        KeyBinding::new("secondary-alt-t", SetTheme, None),
+        KeyBinding::new("alt-left", EditorMoveWordLeft, Some("NodusEditor")),
+        KeyBinding::new("alt-right", EditorMoveWordRight, Some("NodusEditor")),
+        KeyBinding::new("secondary-left", EditorMoveHome, Some("NodusEditor")),
+        KeyBinding::new("secondary-right", EditorMoveEnd, Some("NodusEditor")),
     ]);
 }
 

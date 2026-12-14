@@ -27,6 +27,7 @@ actions!(
         ToggleReading,
         ToggleLivePreview,
         ToggleSidebar,
+        ToggleFocusMode,
         ToggleBacklinks,
         ToggleGraph,
         QuickSwitcher,

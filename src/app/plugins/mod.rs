@@ -323,6 +323,11 @@ impl NodusRoot {
 
     pub(super) fn plugin_area_width(&self, window: &Window) -> Pixels {
         let view = f32::from(window.viewport_size().width);
+        if self.focus_mode {
+            // Focus mode removes the sidebar, shell gaps and panel border, so
+            // the note owns the whole viewport width.
+            return px(view.max(1.));
+        }
         let width = if self.sidebar_open && self.sidebar_overlay.is_none() {
             self.sidebar_width
         } else {

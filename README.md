@@ -184,17 +184,20 @@ limited to the top 50 matches.
 - `Ctrl/Cmd+P`: quick switcher (search or create a note)
 - `Ctrl/Cmd+Shift+P`: command palette
 - `Ctrl/Cmd+F`: find in the active note
-- `Ctrl/Cmd+H`: find and replace in the active note
+- `Ctrl/Cmd+H`: find and replace in the active note (on macOS, `Cmd+Option+F`)
 - `Ctrl/Cmd+Shift+F`: workspace search
 - `Ctrl/Cmd+D`: open today's daily note
-- `Ctrl/Cmd+G`: open or close the graph view
-- `Ctrl/Cmd+Shift+B`: show or hide backlinks
-- `Ctrl/Cmd+T`: cycle through color themes
+- `Ctrl/Cmd+G`: open or close the graph view (on macOS, `Cmd+Option+G`)
+- `Ctrl/Cmd+Shift+B`: show or hide the sidebar
+- `Ctrl/Cmd+Shift+L`: show or hide the backlinks strip
+- `Ctrl/Cmd+Shift+D`: focus mode
+- `Ctrl/Cmd+T`: cycle through color themes (on macOS, `Cmd+Option+T`)
 - `Ctrl/Cmd+\`: split editor vertically
 - `Ctrl/Cmd+-`: split editor horizontally
 - `Ctrl/Cmd+Shift+U`: remove split
 - `Ctrl/Cmd+1`: focus primary pane
 - `Ctrl/Cmd+2`: focus secondary pane
+- `Alt+←` / `Alt+→`: previous or next note (macOS: `Cmd+Option+←` / `→`)
 
 ## Reading view
 
@@ -242,14 +245,16 @@ Preview keeps their source editable.
 
 ## Color themes
 
-Open **Settings → Appearance → Theme** to search the 47 built-in
-[OpenCode Rune themes](https://github.com/anomalyco/opencode-rune/tree/ff194298891b4ece852afba504eb5726ad48d4bc/apps/desktop/assets)
-and seven **Classic** themes. Hover or use the arrow keys to preview a theme.
+Open **Settings → Appearance → Theme** to search 48 built-in Rune themes: the 47
+[imported OpenCode themes](https://github.com/anomalyco/opencode-rune/tree/ff194298891b4ece852afba504eb5726ad48d4bc/apps/desktop/assets)
+plus the branded **Nodus** theme, and seven **Classic** themes. Hover or use the arrow keys to preview a theme.
 Click or press Enter to save it, or press Escape to cancel. `Ctrl/Cmd+T`
-cycles through the themes.
+cycles through the themes (on macOS, `Cmd+Option+T`).
 
-New profiles start with **OpenCode** and the **Dark** color scheme. Choose
-**System** to follow your desktop or **Light** to keep a light appearance.
+New profiles start with **Nodus**, our branded theme, and the **Dark** color
+scheme. It uses warm neutral surfaces with a Champagne Gold accent in dark and a
+Bronze accent in light. Choose **System** to follow your desktop or **Light** to
+keep a light appearance.
 Classic themes keep their original colors and fixed appearance. Nodus remembers
 your scheme when you switch back to Rune. **Increase contrast** applies to both
 collections and starts off.
@@ -352,11 +357,12 @@ describe the supported Markdown behavior and current limits.
 
 ## Design principles
 
-1. **Your files are the database.** No proprietary format, no lock-in.
-2. **Never lose a note.** Autosave, atomic writes, conflict banners, and
-   recycle-bin deletion.
-3. **Native speed.** Background workspace loading and search use an in-memory index.
-4. **Quiet interface.** Near-black surfaces, warm type, one accent, no clutter.
+Nodus follows five principles: **native first**, **content first**, **keyboard
+first**, **minimal but powerful**, and **performance as a feature**.
+Accessibility, correctness, privacy and data integrity are non-negotiable gates
+around them. Read [the design philosophy](docs/design-philosophy.md),
+[the design system](docs/design-system.md) and
+[the performance budgets](docs/performance.md).
 
 ## Contributing
 

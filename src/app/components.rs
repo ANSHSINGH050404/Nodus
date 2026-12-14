@@ -89,7 +89,7 @@ fn icon_button_with_glyph(
         .key_context("NodusControl")
         .border_1()
         .border_color(hsla(0.0, 0.0, 0.0, 0.0))
-        .focus(|style| style.border_color(theme.fg))
+        .focus(|style| style.border_color(theme.focus))
         .size(px(theme::CONTROL_HEIGHT))
         .rounded(px(theme::CONTROL_RADIUS))
         .flex()
@@ -120,17 +120,23 @@ struct IconTooltip {
 
 impl Render for IconTooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(9.0))
-            .py(px(5.0))
-            .rounded(px(theme::CONTROL_RADIUS))
-            .bg(self.theme.overlay)
-            .border_1()
-            .border_color(self.theme.border_strong)
-            .text_sm()
-            .text_color(self.theme.fg)
-            .child(self.label.clone())
+        tooltip_surface(self.theme).child(self.label.clone())
     }
+}
+
+/// Shared tooltip chrome. Tooltips supplement a visible label; they are never
+/// the only place an action is named.
+fn tooltip_surface(theme: Theme) -> Div {
+    div()
+        .px(px(theme::SPACE_2))
+        .py(px(theme::SPACE_1))
+        .rounded(px(theme::CONTROL_RADIUS))
+        .bg(theme.overlay)
+        .border_1()
+        .border_color(theme.border_strong)
+        .shadow_lg()
+        .text_sm()
+        .text_color(theme.fg)
 }
 
 pub fn badge(label: impl Into<String>, fg: Hsla, bg: Hsla) -> impl IntoElement {
@@ -203,7 +209,7 @@ pub fn primary_button(
         .key_context("NodusControl")
         .border_1()
         .border_color(hsla(0.0, 0.0, 0.0, 0.0))
-        .focus(|style| style.border_color(theme.fg))
+        .focus(|style| style.border_color(theme.focus))
         .px(px(theme::SPACE_3))
         .min_h(px(theme::CONTROL_HEIGHT))
         .py(px(6.0))
@@ -234,7 +240,7 @@ pub fn danger_button(
         .key_context("NodusControl")
         .border_1()
         .border_color(hsla(0.0, 0.0, 0.0, 0.0))
-        .focus(|style| style.border_color(theme.fg))
+        .focus(|style| style.border_color(theme.focus))
         .px(px(theme::SPACE_3))
         .h(px(theme::CONTROL_HEIGHT))
         .flex()
@@ -276,17 +282,7 @@ pub struct LabelTooltip {
 
 impl Render for LabelTooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(9.0))
-            .py(px(5.0))
-            .rounded(px(theme::CONTROL_RADIUS))
-            .bg(self.theme.overlay)
-            .border_1()
-            .border_color(self.theme.border_strong)
-            .shadow_lg()
-            .text_sm()
-            .text_color(self.theme.fg)
-            .child(self.label.clone())
+        tooltip_surface(self.theme).child(self.label.clone())
     }
 }
 
@@ -300,8 +296,8 @@ pub fn secondary_button(
         .tab_index(0)
         .key_context("NodusControl")
         .border_1()
-        .border_color(hsla(0.0, 0.0, 0.0, 0.0))
-        .focus(|style| style.border_color(theme.fg))
+        .border_color(theme.border_strong)
+        .focus(|style| style.border_color(theme.focus))
         .px(px(theme::SPACE_3))
         .min_h(px(theme::CONTROL_HEIGHT))
         .py(px(6.0))
@@ -310,8 +306,6 @@ pub fn secondary_button(
         .justify_center()
         .rounded(px(theme::CONTROL_RADIUS))
         .bg(theme.surface_2)
-        .border_1()
-        .border_color(theme.border_strong)
         .text_sm()
         .text_color(theme.fg)
         .cursor_pointer()

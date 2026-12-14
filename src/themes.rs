@@ -5,7 +5,12 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::LazyLock};
 
-pub const DEFAULT_THEME: &str = "rune:oc-2";
+pub const DEFAULT_THEME: &str = "rune:nodus";
+
+/// Brand accent for the default dark theme.
+pub const NODUS_ACCENT_DARK: &str = "#D4B483ff";
+/// Darker brand accent used on light surfaces to keep text contrast.
+pub const NODUS_ACCENT_LIGHT: &str = "#7A5A2Eff";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -98,6 +103,7 @@ pub static CATALOG: LazyLock<Vec<ThemeEntry>> = LazyLock::new(|| {
                 dark: r.dark,
             },
         })
+        .chain(std::iter::once(nodus_brand()))
         .chain(classic.into_iter().map(|(id, name, palette)| ThemeEntry {
             id: format!("classic:{id}"),
             name: name.into(),
@@ -105,6 +111,97 @@ pub static CATALOG: LazyLock<Vec<ThemeEntry>> = LazyLock::new(|| {
         }))
         .collect()
 });
+
+/// The app's own Rune entry. Imported themes keep their exact source colours;
+/// this one carries the current Nodus brand palette in both appearances.
+fn nodus_brand() -> ThemeEntry {
+    ThemeEntry {
+        id: "rune:nodus".into(),
+        name: "Nodus".into(),
+        source: Source::Rune {
+            light: nodus_tokens(true),
+            dark: nodus_tokens(false),
+        },
+    }
+}
+
+fn nodus_tokens(light: bool) -> Tokens {
+    let entries: &[(&str, &str)] = if light {
+        &[
+            ("background-bg-base", "#FAF7F1ff"),
+            ("background-bg-layer-01", "#F4EFE6ff"),
+            ("background-bg-layer-02", "#ECE5D9ff"),
+            ("background-bg-layer-03", "#E1D8C8ff"),
+            ("background-bg-deep", "#F6F1E9ff"),
+            ("background-stronger", "#F0EAE0ff"),
+            ("surface-raised-base-hover", "#E9E1D3ff"),
+            ("border-border-base", "#DED3C1ff"),
+            ("border-border-strong", "#C7B9A2ff"),
+            ("border-border-focus", NODUS_ACCENT_LIGHT),
+            ("text-text-base", "#211C15ff"),
+            ("text-text-muted", "#5F574Bff"),
+            ("text-text-faint", "#6B6153ff"),
+            ("text-text-contrast", "#FFF9F0ff"),
+            ("text-text-inverse", "#FAF7F1ff"),
+            ("text-text-accent", NODUS_ACCENT_LIGHT),
+            ("text-text-accent-hover", "#64481Fff"),
+            ("text-text-code-accent", NODUS_ACCENT_LIGHT),
+            ("background-bg-accent", NODUS_ACCENT_LIGHT),
+            ("state-bg-info", "#EFE2CCff"),
+            ("state-border-info", "#B08A52ff"),
+            ("state-fg-info", NODUS_ACCENT_LIGHT),
+            ("text-text-wikilink", "#8A6533ff"),
+            ("syntax-comment", "#5C5C5Cff"),
+            ("syntax-string", "#198B43ff"),
+            ("syntax-keyword", "#C83D8Bff"),
+            ("syntax-constant", "#007B80ff"),
+            ("syntax-type", "#5230C2ff"),
+            ("syntax-variable", "#171717ff"),
+            ("syntax-punctuation", "#6F6F6Fff"),
+            ("icon-icon-accent", NODUS_ACCENT_LIGHT),
+            ("icon-icon-accent-hover", "#64481Fff"),
+        ]
+    } else {
+        &[
+            ("background-bg-base", "#161513ff"),
+            ("background-bg-layer-01", "#1C1A17ff"),
+            ("background-bg-layer-02", "#23201Cff"),
+            ("background-bg-layer-03", "#2B2722ff"),
+            ("background-bg-deep", "#0D0C0Aff"),
+            ("background-stronger", "#121110ff"),
+            ("surface-raised-base-hover", "#221F1Aff"),
+            ("border-border-base", "#2F2A24ff"),
+            ("border-border-strong", "#433C32ff"),
+            ("border-border-focus", NODUS_ACCENT_DARK),
+            ("text-text-base", "#F2EDE4ff"),
+            ("text-text-muted", "#B5ACA0ff"),
+            ("text-text-faint", "#91887Cff"),
+            ("text-text-contrast", "#1B1712ff"),
+            ("text-text-inverse", "#161513ff"),
+            ("text-text-accent", NODUS_ACCENT_DARK),
+            ("text-text-accent-hover", "#E3C69Bff"),
+            ("text-text-code-accent", NODUS_ACCENT_DARK),
+            ("background-bg-accent", NODUS_ACCENT_DARK),
+            ("state-bg-info", "#3A2F1Fff"),
+            ("state-border-info", "#8A6F4Aff"),
+            ("state-fg-info", NODUS_ACCENT_DARK),
+            ("text-text-wikilink", "#C9A36Aff"),
+            ("syntax-comment", "#AEAEAEff"),
+            ("syntax-string", "#96E3A6ff"),
+            ("syntax-keyword", "#F799C6ff"),
+            ("syntax-constant", "#93E9F6ff"),
+            ("syntax-type", "#9E99F7ff"),
+            ("syntax-variable", "#EDEDEDff"),
+            ("syntax-punctuation", "#707070ff"),
+            ("icon-icon-accent", NODUS_ACCENT_DARK),
+            ("icon-icon-accent-hover", "#E3C69Bff"),
+        ]
+    };
+    entries
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect()
+}
 
 impl ThemeEntry {
     pub fn fixed_scheme(&self) -> Option<ColorScheme> {
@@ -157,10 +254,13 @@ mod tests {
     #[test]
     fn catalog_and_search_distinguish_classic_themes() {
         let ids: std::collections::HashSet<_> = CATALOG.iter().map(|t| &t.id).collect();
-        assert_eq!(ids.len(), 54);
-        assert_eq!(matching("rune").len(), 47);
+        assert_eq!(ids.len(), 55);
+        assert_eq!(matching("rune").len(), 48);
         assert_eq!(matching("classic").len(), 7);
         assert_eq!(matching("Nord").len(), 2);
+        assert_eq!(matching("Nodus").len(), 2);
+        assert_eq!(matching("classic NODUS")[0].id, "classic:nodus");
+        assert_eq!(matching("rune nodus")[0].id, "rune:nodus");
         assert_eq!(matching("classic NORD")[0].id, "classic:nord");
         assert_eq!(matching("rune one dark")[0].id, "rune:one-dark");
         assert!(matching("no such theme").is_empty());

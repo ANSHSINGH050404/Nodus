@@ -26,8 +26,10 @@ and spacing.
 
 Keep the native title bar. Directly below it, run one tab strip across the
 window. Start with the sidebar toggle and workspace switcher, followed by the
-open notes. Put back and forward, the active path, mode controls and note
-actions in a compact header inside the main area.
+open notes. Put the active path, mode controls and note actions in a compact
+header inside the main area. Keep note history as keyboard and command-palette
+behaviour; do not add browser-style back and forward buttons, breadcrumbs or
+page navigation chrome.
 
 Combine Files, Search, Tags and Graph in one collapsible left sidebar. Place
 Bookmarks and Settings at the bottom. Remove the separate activity rail. The
@@ -44,12 +46,15 @@ Make the full path available on hover and keyboard focus.
 
 ## Appearance
 
-Offer all 47 built-in OpenCode themes. Each has light and dark variants.
+Offer the 47 imported OpenCode themes plus the branded **Nodus** theme (48 Rune
+themes). Each has light and dark variants.
 Keep **Theme** and **Color scheme** independent. A user can choose Rune's Nord once,
 then switch between System, Light and Dark without losing Nord. Follow the
 operating system while System is selected. Save preferences outside the workspace.
 
-New profiles start with **OpenCode Dark**.
+New profiles start with the branded **Nodus** theme and the **Dark** color scheme.
+Nodus uses Champagne Gold (`#D4B483`) in dark and Bronze (`#7A5A2E`) in light on
+warm neutral surfaces; see [ADR 0007](docs/adr/0007-nodus-brand-theme.md).
 Preserve a saved System, Light or Dark preference on upgrade.
 Group the seven original Nodus palettes under **Classic**. Preserve an explicitly
 selected palette on upgrade, including when an OpenCode theme shares its name.
@@ -66,7 +71,9 @@ Provide a searchable theme picker in Appearance. Preview the highlighted theme
 throughout the window on hover or keyboard navigation. Click or press Enter to
 save. Escape cancels the preview and restores the saved appearance.
 
-Preserve Rune's exact source colors by default. Offer **Increase contrast** as
+Preserve the exact source colors of imported Rune themes. The branded Nodus
+entry is the app's own palette and the documented exception. Offer
+**Increase contrast** as
 an independent setting across all themes, off by default. When enabled, adjust
 text and focus indicators, targeting at least 4.5 to 1 for ordinary text.
 Keep visible keyboard focus distinct from selection and pair meaningful status

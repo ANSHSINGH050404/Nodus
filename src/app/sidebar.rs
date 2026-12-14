@@ -58,6 +58,7 @@ impl NodusRoot {
         if let Some(open) = &mut self.sidebar_overlay {
             *open = false;
         }
+        self.focus_sidebar_open = false;
     }
 }
 
@@ -67,7 +68,9 @@ pub fn render_sidebar(
     cx: &mut Context<NodusRoot>,
 ) -> impl IntoElement {
     let t = root.theme;
-    let overlay = root.sidebar_overlay.is_some();
+    // Focus mode summons the sidebar as a temporary overlay even though the
+    // docked overlay decision is suspended while it is active.
+    let overlay = root.sidebar_overlay.is_some() || (root.focus_mode && root.focus_sidebar_open);
     let width = root
         .sidebar_width
         .min((f32::from(window.viewport_size().width) - 32.0).max(1.0));
