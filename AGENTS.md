@@ -27,7 +27,7 @@ Use `--locked` for verification. CI runs fmt and clippy on Ubuntu, tests on Wind
 
 ## Architecture and invariants
 
-- Keep knowledge logic UI-free and unit-tested in core modules; put rendering/input wiring in `src/app/`. `src/app/mod.rs` is the root view and `src/app/state.rs` owns UI state. `docs/architecture.md` still shows `src/app.rs` and unextracted `src/state/` + `src/ui/` directories; the actual UI is flat under `src/app/`.
+- Keep knowledge logic UI-free and unit-tested in core modules; put rendering/input wiring in `src/app/`. `src/app/mod.rs` is the root view and `src/app/state.rs` owns UI state. The UI is flat under `src/app/`; see `docs/architecture.md` for the module map.
 - Workspaces carry no Nodus metadata (ADR 0002). Session state is `Nodus/state.json` in the OS config directory; history, recovery, locks, and diagnostics live under OS local-data `Nodus/`. Never add `.nodus/` or app state to a workspace. `cargo run` uses these real directories, so test with a disposable workspace.
 - Use `workspace` APIs for user files: `atomic_write` / `atomic_write_if_unchanged` with `content_revision`, `safe_join`, and trash-backed `delete_entry`. Don't add plain `fs::write`, permanent deletes, or unvalidated paths; autosave, history, and conflict detection depend on this.
 - Preserve unknown Markdown and frontmatter verbatim except for the intended edit. The frontmatter/project view parser is intentionally a small read-only subset, not a general YAML writer.

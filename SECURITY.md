@@ -11,4 +11,8 @@ experimental and may lack fixes in current Windows and macOS builds.
 
 Tagged Windows releases require valid signatures on the application, updater,
 and installer. Tagged macOS releases require Developer ID signing and Apple
-notarization. Unsigned development builds must not be presented as stable releases.
+notarization. A maintainer-approved, version-specific signing exception may be
+published instead (for example, an unsigned Windows build or an ad-hoc signed
+macOS build); each exception is recorded in [RELEASING.md](RELEASING.md) with the
+release's SHA-256 checksums and applies only to that tag. Unsigned development
+builds must not be presented as stable releases.

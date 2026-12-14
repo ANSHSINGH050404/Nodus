@@ -7,6 +7,8 @@ It is built with Rust and [GPUI](https://gpui.rs), the GPU-accelerated UI
 framework that powers Zed. There is no Electron, no web view, and no database
 between you and your notes: a workspace is just a folder of Markdown files.
 
+![Nodus graph view: notes connected by WikiLinks, with the file explorer alongside](docs/assets/nodus-graph.png)
+
 ## Download
 
 [Download Nodus for Windows, macOS, or Linux](https://nodus-pi-sand.vercel.app/download). Linux x86-64 builds are packaged on Ubuntu 22.04 and require glibc 2.35 or newer. Extract the archive and run `./nodus` inside the Nodus folder.

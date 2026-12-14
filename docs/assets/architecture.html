@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Nodus architecture</title>
+<style>
+  :root{
+    --paper:#f7f3ea;
+    --card:#fffdf8;
+    --ink:#2b2418;
+    --muted:#746a59;
+    --faint:#9a9080;
+    --line:#e4ddce;
+    --line-strong:#cfc5b2;
+    --amber:#e0a33c;
+    --amber-strong:#a96d18;
+    --amber-soft:#fdf3dc;
+    --amber-line:#e9c98b;
+    --slate:#6f8fa3;
+    --slate-soft:#eef4f7;
+    --slate-line:#b9cdd8;
+    --store:#223038;
+    --store-soft:#e9eef1;
+    --mono:"Cascadia Mono","SFMono-Regular",Consolas,monospace;
+    --sans:"Inter","Segoe UI",system-ui,-apple-system,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:var(--paper)}
+  body{font-family:var(--sans);color:var(--ink);-webkit-font-smoothing:antialiased}
+  .page{width:1200px;margin:0 auto;padding:52px 54px 44px}
+
+  .header{display:flex;align-items:flex-end;justify-content:space-between;gap:46px;margin-bottom:28px}
+  .kicker{font:600 10.5px/1.2 var(--mono);letter-spacing:.22em;text-transform:uppercase;color:var(--amber-strong);margin-bottom:12px}
+  h1{margin:0 0 9px;font-size:41px;line-height:1.04;letter-spacing:-.038em;font-weight:680}
+  .lede{margin:0;max-width:700px;color:var(--muted);font-size:15px;line-height:1.52}
+  .lede b{color:var(--ink);font-weight:600}
+  .legend{display:flex;flex-direction:column;gap:8px;padding-bottom:4px;white-space:nowrap;color:var(--muted);font-size:10.5px}
+  .legend span{display:flex;align-items:center;gap:8px}
+  .sw{display:inline-block;width:24px;height:0;border-top:1.5px solid #8d9aa3;flex:none;align-self:center}
+  .sw.dash{border-top-style:dashed}
+  .sw.disk{width:14px;height:9px;min-height:9px;border:0;border-radius:2px;background:var(--store);flex:none}
+  .sw.amber{width:18px;height:8px;border:1.2px solid var(--amber-line);border-radius:2px;background:var(--amber-soft)}
+
+  .entry{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .entry-card{display:flex;align-items:center;gap:14px;padding:11px 15px;background:var(--card);border:1px solid var(--line);border-radius:14px}
+  .entry-card .tag{font:600 9px/1 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--faint);border:1px solid var(--line);border-radius:999px;padding:4px 7px;flex:none}
+  .entry-card code{font:600 11.5px/1 var(--mono);color:var(--ink);white-space:nowrap}
+  .entry-card .desc{font-size:10.5px;color:var(--muted);line-height:1.35;margin-left:auto;text-align:right}
+
+  .connector{position:relative;height:48px;display:flex;align-items:center;justify-content:center}
+  .connector::before{content:"";position:absolute;top:0;bottom:0;left:50%;width:1px;background:var(--line-strong)}
+  .connector .label{position:relative;z-index:1;background:var(--paper);border:1px solid var(--line);border-radius:999px;padding:4px 9px;font:500 9.5px/1 var(--mono);letter-spacing:.04em;color:var(--faint)}
+  .connector .arrow{position:absolute;left:50%;bottom:0;transform:translateX(-50%);width:0;height:0;border-left:4px solid transparent;border-right:4px solid transparent;border-top:5px solid var(--line-strong)}
+  .connector.both .arrow{bottom:-1px}
+  .connector.both .arrow.up{top:0;bottom:auto;border-top:0;border-bottom:5px solid var(--line-strong)}
+
+  .layer{position:relative;background:var(--card);border:1px solid var(--line);border-radius:20px;padding:17px 19px 15px;box-shadow:0 1px 0 rgba(70,55,30,.03),0 10px 30px rgba(70,55,30,.035);overflow:hidden}
+  .layer::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--amber)}
+  .layer.core::before{background:var(--slate)}
+  .layer.boundary::before{background:var(--store)}
+  .layer-head{display:flex;align-items:baseline;gap:11px;margin-bottom:13px}
+  .layer-num{font:600 9.5px/1 var(--mono);letter-spacing:.12em;color:var(--faint)}
+  .layer-title{font-size:16.5px;font-weight:670;letter-spacing:-.022em}
+  .path-chip{font:500 10px/1.4 var(--mono);color:var(--muted);background:#f3eee2;border:1px solid var(--line);border-radius:6px;padding:3px 7px}
+  .layer-note{margin-left:auto;font-size:10px;color:var(--faint);letter-spacing:.01em}
+
+  .root-node{display:flex;align-items:center;gap:13px;padding:12px 14px;background:linear-gradient(180deg,#fdf6e6,var(--amber-soft));border:1px solid var(--amber-line);border-radius:13px;margin-bottom:10px}
+  .root-node .name{font-size:14px;font-weight:670;letter-spacing:-.015em}
+  .root-node .desc{font-size:11px;color:var(--muted);margin-top:2px}
+  .root-node .badge{margin-left:auto;font:500 9px/1 var(--mono);color:var(--amber-strong);background:#fffaf0;border:1px solid var(--amber-line);border-radius:999px;padding:4px 7px;white-space:nowrap}
+
+  .grid{display:grid;gap:10px}
+  .g3{grid-template-columns:repeat(3,1fr)}
+  .g4{grid-template-columns:repeat(4,1fr)}
+  .node{background:#fffaf1;border:1px solid var(--line);border-radius:12px;padding:10px 11px;min-width:0}
+  .core .node{background:#f7fafc;border-color:#dfe8ed}
+  .node .name{display:block;font-size:12px;font-weight:660;letter-spacing:-.01em;margin-bottom:3px}
+  .node .desc{display:block;font-size:10px;line-height:1.42;color:var(--muted)}
+  .node.hot{background:var(--slate-soft);border-color:var(--slate-line);box-shadow:0 0 0 1px rgba(111,143,163,.12) inset}
+  .node.hot .name{color:#27414f}
+
+  .strip{display:flex;align-items:center;gap:7px;margin-top:10px;padding-top:9px;border-top:1px dashed var(--line)}
+  .strip .lead{font:600 8.5px/1 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--faint);margin-right:3px}
+  .strip span{font:500 9.5px/1 var(--mono);color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:3px 7px;background:#fffdf8}
+
+  .core-lower{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+  .list{border:1px dashed var(--line-strong);border-radius:12px;padding:9px 11px;background:#fbf8f1}
+  .list h4{margin:0 0 5px;font:600 8.5px/1 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--faint)}
+  .list p{margin:0;font-size:10.5px;line-height:1.58;color:var(--muted)}
+  .list strong{color:var(--ink);font-weight:600}
+
+  .stores{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+  .store{border:1px solid #2c3c45;border-radius:12px;padding:10px 11px;background:var(--store);color:#f4f1ea;min-width:0}
+  .store .path{display:inline-block;font:600 9.5px/1 var(--mono);color:#f0bb61;background:#2f4049;border-radius:5px;padding:3px 6px;margin-bottom:6px;white-space:nowrap}
+  .store .name{display:block;font-size:11px;font-weight:660;margin-bottom:2px;color:#f7f4ee}
+  .store .desc{display:block;font-size:9.5px;line-height:1.45;color:#aebac0}
+  .store.source{border-color:#c9923a;background:#26363f;box-shadow:inset 0 2px 0 #e0a33c}
+  .store.source .path{background:#3a3324;color:#f0bb61}
+
+  .bottom{display:grid;grid-template-columns:1.06fr 1.14fr .94fr;gap:12px;margin-top:18px}
+  .panel{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:13px 15px 12px}
+  .panel h3{margin:0 0 9px;font:600 8.5px/1 var(--mono);letter-spacing:.13em;text-transform:uppercase;color:var(--faint)}
+  .thread{display:flex;align-items:flex-start;gap:9px;padding:7px 0;border-top:1px dashed var(--line)}
+  .thread:first-of-type{border-top:0;padding-top:0}
+  .thread .dot{width:6px;height:6px;border-radius:50%;background:var(--amber);margin-top:4px;flex:none}
+  .thread.bg .dot{background:var(--slate)}
+  .thread .name{font-size:11px;font-weight:650;line-height:1.2}
+  .thread .desc{font-size:9.5px;line-height:1.42;color:var(--muted);margin-top:2px}
+  .thread .flag{margin-left:auto;font:500 8px/1 var(--mono);color:var(--faint);border:1px solid var(--line);border-radius:999px;padding:3px 6px;white-space:nowrap}
+
+  .steps{display:flex;flex-direction:column;gap:4px}
+  .step{display:flex;align-items:baseline;gap:8px}
+  .step .n{font:600 8px/1 var(--mono);color:var(--faint);width:12px;flex:none}
+  .step .t{font-size:10px;line-height:1.35;color:var(--muted)}
+  .step .t b{color:var(--ink);font-weight:600}
+
+  .bullets{margin:0;padding:0;list-style:none}
+  .bullets li{position:relative;padding-left:12px;font-size:10px;line-height:1.5;color:var(--muted);margin-bottom:4px}
+  .bullets li::before{content:"";position:absolute;left:0;top:5px;width:4px;height:4px;border-radius:1px;background:var(--slate)}
+  .bullets b{color:var(--ink);font-weight:600}
+
+  .foot{display:flex;justify-content:space-between;align-items:center;gap:20px;margin-top:16px;padding:0 4px;color:var(--faint);font-size:9.5px}
+  .foot b{color:var(--muted);font-weight:600}
+  .foot code{font-family:var(--mono);font-size:9px}
+</style>
+</head>
+<body>
+<div class="page">
+
+  <header class="header">
+    <div>
+      <div class="kicker">Nodus &middot; architecture</div>
+      <h1>Two layers. One plain folder.</h1>
+      <p class="lede">A GPUI shell over a UI-independent Rust core. Notes stay ordinary Markdown; <b>application state lives outside the workspace</b>, so any folder of notes stays portable.</p>
+    </div>
+    <div class="legend">
+      <span><i class="sw"></i>in-process call</span>
+      <span><i class="sw dash"></i>derived or background</span>
+      <span><i class="sw disk"></i>on disk</span>
+      <span><i class="sw amber"></i>shell owns the runtime</span>
+    </div>
+  </header>
+
+  <div class="entry">
+    <div class="entry-card">
+      <span class="tag">bin</span>
+      <code>main.rs</code>
+      <span class="desc">diagnostics::initialize() &rarr; app::run()</span>
+    </div>
+    <div class="entry-card">
+      <span class="tag">bin</span>
+      <code>nodus-updater.exe</code>
+      <span class="desc">Windows install handoff after exit</span>
+    </div>
+  </div>
+
+  <div class="connector"><span class="label">boot</span><i class="arrow"></i></div>
+
+  <section class="layer shell">
+    <div class="layer-head">
+      <span class="layer-num">01</span>
+      <span class="layer-title">GPUI shell</span>
+      <span class="path-chip">src/app</span>
+      <span class="layer-note">main thread &middot; render, input, and UI state</span>
+    </div>
+
+    <div class="root-node">
+      <div>
+        <div class="name">NodusRoot</div>
+        <div class="desc">window root &middot; command dispatch &middot; layout &middot; workspace lifecycle</div>
+      </div>
+      <span class="badge">owns WorkspaceRuntime</span>
+    </div>
+
+    <div class="grid g3">
+      <div class="node">
+        <span class="name">app::state</span>
+        <span class="desc">tabs &middot; navigation history<br>modals &middot; toasts &middot; explorer state</span>
+      </div>
+      <div class="node">
+        <span class="name">Editing surface</span>
+        <span class="desc">NoteEditor &middot; Live Preview<br>Reading &middot; Find &amp; Replace</span>
+      </div>
+      <div class="node">
+        <span class="name">Panels and views</span>
+        <span class="desc">explorer &middot; search &middot; tags &middot; backlinks<br>graph &middot; daily &middot; history &middot; recovery<br>settings &middot; project board &middot; developer</span>
+      </div>
+    </div>
+
+    <div class="strip">
+      <span class="lead">shared</span>
+      <span>theme</span><span>assets</span><span>components</span><span>text fields</span><span>actions</span>
+    </div>
+  </section>
+
+  <div class="connector both"><i class="arrow up"></i><span class="label">commands &middot; queries &middot; events</span><i class="arrow"></i></div>
+
+  <section class="layer core">
+    <div class="layer-head">
+      <span class="layer-num">02</span>
+      <span class="layer-title">Knowledge core</span>
+      <span class="path-chip">src/*</span>
+      <span class="layer-note">UI-free &middot; unit-tested with cargo test</span>
+    </div>
+
+    <div class="grid g4">
+      <div class="node">
+        <span class="name">workspace</span>
+        <span class="desc">scan &middot; FileNode &middot; lease<br>safe filesystem operations</span>
+      </div>
+      <div class="node">
+        <span class="name">notes</span>
+        <span class="desc">NoteId identity<br>NoteBuffer &middot; undo &middot; selections</span>
+      </div>
+      <div class="node">
+        <span class="name">markdown</span>
+        <span class="desc">WikiLinks &middot; highlighting<br>live preview &middot; reading model</span>
+      </div>
+      <div class="node hot">
+        <span class="name">NoteIndex</span>
+        <span class="desc">links + search + tags<br>built from one note scan</span>
+      </div>
+    </div>
+
+    <div class="core-lower">
+      <div class="list">
+        <h4>Derived projections</h4>
+        <p><strong>backlinks &middot; graph</strong> from resolved WikiLinks &middot; <strong>vault health</strong> and <strong>project views</strong> over Markdown &middot; <strong>developer workspace</strong> from code references and Git status &middot; <strong>resume</strong> context.</p>
+      </div>
+      <div class="list">
+        <h4>State and services</h4>
+        <p><strong>persistence</strong> and <strong>preferences</strong> for state.json and sessions &middot; <strong>history</strong>, <strong>recovery</strong>, <strong>backup</strong> &middot; <strong>extensions</strong> (data-only templates) &middot; <strong>daily notes</strong>, <strong>rename</strong>, <strong>update</strong>, <strong>diagnostics</strong>.</p>
+      </div>
+    </div>
+  </section>
+
+  <div class="connector both"><i class="arrow up"></i><span class="label">read &middot; atomic write &middot; session</span><i class="arrow"></i></div>
+
+  <section class="layer boundary">
+    <div class="layer-head">
+      <span class="layer-num">03</span>
+      <span class="layer-title">Boundary</span>
+      <span class="layer-note">no database &middot; no metadata inside a workspace</span>
+    </div>
+
+    <div class="stores">
+      <div class="store source">
+        <span class="path">Workspace/</span>
+        <span class="name">Plain folder</span>
+        <span class="desc">Markdown + attachments. The source of truth; unknown content is preserved verbatim.</span>
+      </div>
+      <div class="store">
+        <span class="path">Nodus/</span>
+        <span class="name">OS config directory</span>
+        <span class="desc">state.json &middot; sessions &middot; extension templates.</span>
+      </div>
+      <div class="store">
+        <span class="path">Nodus/</span>
+        <span class="name">OS local-data directory</span>
+        <span class="desc">history/ &middot; recovery/ &middot; diagnostics/app.jsonl.</span>
+      </div>
+      <div class="store">
+        <span class="path">releases</span>
+        <span class="name">GitHub</span>
+        <span class="desc">Version feed, installers, and SHA-256 checksums.</span>
+      </div>
+    </div>
+  </section>
+
+  <div class="bottom">
+    <section class="panel">
+      <h3>Runtime split</h3>
+      <div class="thread">
+        <span class="dot"></span>
+        <div><div class="name">Main thread</div><div class="desc">GPUI render, input, UI state, applying background results.</div></div>
+      </div>
+      <div class="thread bg">
+        <span class="dot"></span>
+        <div><div class="name">Background executor</div><div class="desc">Workspace scan, index build, Git status, LaTeX rasterization, update checks, backups.</div></div>
+        <span class="flag">no UI</span>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h3>One save, end to end</h3>
+      <div class="steps">
+        <div class="step"><span class="n">01</span><span class="t"><b>Edit</b> &mdash; the editor buffer emits a change</span></div>
+        <div class="step"><span class="n">02</span><span class="t"><b>Debounce</b> &mdash; autosave after a short pause</span></div>
+        <div class="step"><span class="n">03</span><span class="t"><b>Revision check</b> &mdash; external edit becomes a conflict</span></div>
+        <div class="step"><span class="n">04</span><span class="t"><b>History snapshot</b> &mdash; previous disk text is kept</span></div>
+        <div class="step"><span class="n">05</span><span class="t"><b>Atomic write</b> &mdash; replace guarded by content revision</span></div>
+        <div class="step"><span class="n">06</span><span class="t"><b>Index update</b> &mdash; links, tags, and search refresh</span></div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h3>Invariants</h3>
+      <ul class="bullets">
+        <li><b>No database.</b> The workspace is the index source.</li>
+        <li><b>No workspace metadata.</b> No .nodus/ directory.</li>
+        <li><b>No permanent delete.</b> Deletion goes to the OS trash.</li>
+        <li><b>No guessing links.</b> Ambiguous WikiLinks ask.</li>
+      </ul>
+    </section>
+  </div>
+
+  <footer class="foot">
+    <span><b>Read path</b> &nbsp; <code>scan &rarr; NoteId &rarr; markdown &rarr; NoteIndex &rarr; views</code></span>
+    <span>Nodus &middot; local-first Markdown &middot; <b>Rust + GPUI</b></span>
+  </footer>
+</div>
+
+<script>
+  // Let the headless renderer measure the page before taking a screenshot.
+  window.addEventListener("load", () => {
+    document.title = "Nodus architecture " + document.documentElement.scrollWidth + "x" + document.documentElement.scrollHeight;
+  });
+</script>
+</body>
+</html>

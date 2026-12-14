@@ -8,5 +8,8 @@ Thumbs.db
 .idea/
 .vscode/
 /marketing
-/docs/
+# Internal staging/audit snapshots stay local; the rest of docs/ is published.
+/docs/launch-readiness.md
+/docs/product-audit.md
+/docs/design-philosophy.md
 NODUS_ROADMAP.md
