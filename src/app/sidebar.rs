@@ -46,7 +46,7 @@ impl NodusRoot {
 
 // Preserve the docked preference while the sidebar is a temporary overlay.
 pub(super) fn needs_overlay(width: f32, viewport: f32) -> bool {
-    viewport - width - theme::PANEL_GAP * 2.0 < theme::MIN_CONTENT_WIDTH
+    viewport - width - theme::PANEL_GAP < theme::MIN_CONTENT_WIDTH
 }
 
 impl NodusRoot {
@@ -876,8 +876,8 @@ mod layout_tests {
     fn temporary_sidebar_keeps_at_least_480_pixels_for_the_note() {
         assert!(!needs_overlay(240.0, 1280.0));
         assert!(!needs_overlay(240.0, 900.0));
-        assert!(!needs_overlay(240.0, 736.0));
-        assert!(needs_overlay(240.0, 735.0));
+        assert!(!needs_overlay(240.0, 728.0));
+        assert!(needs_overlay(240.0, 727.0));
         assert!(needs_overlay(480.0, 900.0));
         assert!(needs_overlay(180.0, 480.0));
     }

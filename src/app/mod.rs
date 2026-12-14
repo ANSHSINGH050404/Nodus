@@ -3897,7 +3897,7 @@ impl Render for NodusRoot {
                 if this.resizing_sidebar {
                     let max_width = (f32::from(window.viewport_size().width)
                         - theme::MIN_CONTENT_WIDTH
-                        - theme::PANEL_GAP * 2.0)
+                        - theme::PANEL_GAP)
                         .clamp(theme::SIDEBAR_MIN_WIDTH, theme::SIDEBAR_MAX_WIDTH);
                     this.sidebar_width = (f32::from(ev.position.x) - theme::PANEL_GAP / 2.0)
                         .clamp(theme::SIDEBAR_MIN_WIDTH, max_width);
@@ -3933,16 +3933,9 @@ impl Render for NodusRoot {
                     .min_h_0()
                     .flex()
                     .relative()
-                    .when(!self.focus_mode, |el| {
-                        el.pr(px(theme::PANEL_GAP)).pb(px(theme::PANEL_GAP))
-                    })
                     .when(
                         !self.focus_mode && self.sidebar_overlay.is_none() && self.sidebar_open,
                         |el| el.child(render_sidebar(self, window, cx)),
-                    )
-                    .when(
-                        !self.focus_mode && (self.sidebar_overlay.is_some() || !self.sidebar_open),
-                        |el| el.pl(px(theme::PANEL_GAP)),
                     )
                     .child(self.render_main_area(window, cx))
                     .when(
@@ -3965,7 +3958,6 @@ impl Render for NodusRoot {
                                     .top_0()
                                     .bottom_0()
                                     .left_0()
-                                    .pb(px(theme::PANEL_GAP))
                                     .child(render_sidebar(self, window, cx)),
                             )
                         },
@@ -4369,19 +4361,16 @@ impl NodusRoot {
     fn document_panel(&self, content_width: gpui::Pixels) -> gpui::Div {
         div()
             .flex_1()
-            // Include both borders. A definite width keeps GPUI from measuring
-            // the header and status labels at zero width in stacked panes.
-            .w(content_width + if self.focus_mode { px(0.0) } else { px(2.0) })
+            // A definite width keeps GPUI from measuring the header and status
+            // labels at zero width in stacked panes. The panel is borderless
+            // and flush with the shell in every mode; separation comes from
+            // the surface tones.
+            .w(content_width)
             .min_w_0()
             .min_h_0()
             .flex()
             .flex_col()
             .bg(self.theme.bg)
-            .when(!self.focus_mode, |el| {
-                el.rounded(px(theme::PANEL_RADIUS))
-                    .border_1()
-                    .border_color(self.theme.border)
-            })
             .overflow_hidden()
             .relative()
     }
@@ -4391,8 +4380,7 @@ impl NodusRoot {
         self.sync_plugins(cx);
         // Stack narrow panes before the document controls crowd out the title.
         let gap = px(theme::PANEL_GAP);
-        let pane_borders = if self.focus_mode { px(0.0) } else { px(2.0) };
-        let half = (width - gap - pane_borders) / 2.0;
+        let half = (width - gap) / 2.0;
         let side_by_side = self.split_vertical && half >= px(380.0);
         let pane_width = if side_by_side { half } else { width };
         if !self.graph_open

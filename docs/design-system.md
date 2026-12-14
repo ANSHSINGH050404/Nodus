@@ -122,7 +122,7 @@ The base rhythm is four logical pixels.
 | `ROW_HEIGHT` | 28 | Navigation and list rows |
 | `CONTROL_RADIUS` | 6 | Buttons, rows, inputs |
 | `PANEL_RADIUS` | 10 | Panels, modals, cards |
-| `PANEL_GAP` | 8 | Gap between shell panels |
+| `PANEL_GAP` | 8 | Split-pane gap and sidebar resizer strip |
 | `HEADER_HEIGHT` | 44 | Note header |
 | `TAB_BAR_HEIGHT` | 36 | Tab strip |
 | `STATUS_BAR_HEIGHT` | 24 | Status bar |
@@ -255,9 +255,10 @@ Rules:
 ## Focus mode
 
 Focus mode removes the tab strip, sidebar, document header, backlinks strip and
-status bar. The note panel loses its border, rounded corners and shell gap so
-only the writing surface remains. The app is not put into operating-system
-fullscreen.
+status bar. The document panel is borderless and flush with the shell in every
+mode — separation comes from surface tones, never a panel border or shell gap —
+so focus mode changes only which chrome is shown. The app is not put into
+operating-system fullscreen.
 
 The mode is transient. Leaving restores the previous docked or overlaid sidebar
 state, backlinks strip and tab strip. The sidebar can still be summoned as a
