@@ -383,8 +383,23 @@ impl NoteBuffer {
         let offset = self.clamp_boundary(offset);
         self.text[offset..]
             .find('\n')
-            .map(|index| offset + index)
+            .map(|index| {
+                let end = offset + index;
+                if end > 0 && self.text.as_bytes()[end - 1] == b'\r' {
+                    end - 1
+                } else {
+                    end
+                }
+            })
             .unwrap_or(self.text.len())
+    }
+
+    fn newline_style(&self) -> &'static str {
+        if self.text.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        }
     }
 
     pub fn line_col(&self, offset: usize) -> (usize, usize) {
@@ -420,24 +435,26 @@ impl NoteBuffer {
 
     /// Insert a newline, continuing lists, checkboxes, and blockquotes.
     pub fn insert_newline(&mut self) {
+        let newline = self.newline_style();
         let cursor = self.cursor();
         let line_start = self.line_start(cursor);
         let prefix = &self.text[line_start..cursor];
         let Some(continuation) = list_continuation(prefix) else {
-            self.insert_text("\n");
+            self.insert_text(newline);
             return;
         };
         if continuation.is_empty {
             // Pressing Enter on an empty list item exits the list.
             self.replace_range(line_start..cursor, "", EditKind::Replace);
-            self.insert_text("\n");
+            self.insert_text(newline);
         } else {
-            self.insert_text(&format!("\n{}", continuation.text));
+            self.insert_text(&format!("{newline}{}", continuation.text));
         }
     }
 
     pub fn insert_newline_plain(&mut self) {
-        self.insert_text("\n");
+        let newline = self.newline_style();
+        self.insert_text(newline);
     }
 
     /// Indent every line touched by the selection by four spaces.
@@ -881,6 +898,61 @@ mod tests {
         buffer.set_cursor(8);
         buffer.insert_newline();
         assert_eq!(buffer.text(), "> quoted\n> ");
+    }
+
+    #[test]
+    fn crlf_end_typing_and_enter_stay_on_crlf_boundaries() {
+        // End stops before \r, so typing stays on the line; undo/redo round-trip.
+        let mut crlf_end = NoteBuffer::new("a\r\nb");
+        crlf_end.set_cursor(0);
+        crlf_end.move_end();
+        assert_eq!(crlf_end.cursor(), 1);
+        crlf_end.insert_text("X");
+        assert_eq!(crlf_end.text(), "aX\r\nb");
+        assert!(crlf_end.undo());
+        assert_eq!(crlf_end.text(), "a\r\nb");
+        assert!(crlf_end.redo());
+        assert_eq!(crlf_end.text(), "aX\r\nb");
+
+        // Line selection excludes the CRLF terminator; deletion undo restores it.
+        let mut crlf_line = NoteBuffer::new("a\r\nb");
+        crlf_line.select_line_at(0);
+        assert_eq!(crlf_line.selected_text(), "a");
+        crlf_line.backspace();
+        assert_eq!(crlf_line.text(), "\r\nb");
+        assert!(crlf_line.undo());
+        assert_eq!(crlf_line.text(), "a\r\nb");
+
+        // Enter at EOF preserves CRLF instead of mixing endings.
+        let mut crlf_eof = NoteBuffer::new("a\r\nb");
+        crlf_eof.insert_newline();
+        assert_eq!(crlf_eof.text(), "a\r\nb\r\n");
+
+        let mut crlf_plain = NoteBuffer::new("a\r\nb");
+        crlf_plain.insert_newline_plain();
+        assert_eq!(crlf_plain.text(), "a\r\nb\r\n");
+
+        // List continuation uses CRLF.
+        let mut crlf_list = NoteBuffer::new("- one\r\n- two");
+        crlf_list.set_cursor(5);
+        crlf_list.insert_newline();
+        assert_eq!(crlf_list.text(), "- one\r\n- \r\n- two");
+
+        // Enter on an empty CRLF list item exits with CRLF.
+        let mut crlf_empty_item = NoteBuffer::new("- one\r\n- ");
+        crlf_empty_item.insert_newline();
+        assert_eq!(crlf_empty_item.text(), "- one\r\n\r\n");
+
+        // LF notes are unchanged for End, typing, and Enter.
+        let mut lf_note = NoteBuffer::new("a\nb");
+        lf_note.set_cursor(0);
+        lf_note.move_end();
+        assert_eq!(lf_note.cursor(), 1);
+        lf_note.insert_text("X");
+        assert_eq!(lf_note.text(), "aX\nb");
+        lf_note.set_cursor(lf_note.len());
+        lf_note.insert_newline();
+        assert_eq!(lf_note.text(), "aX\nb\n");
     }
 
     #[test]
