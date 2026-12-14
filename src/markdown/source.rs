@@ -12,16 +12,19 @@ pub(crate) fn excluded_ranges(source: &str) -> Vec<Range<usize>> {
         .next()
         .is_some_and(|line| line.trim_start_matches('\u{feff}').trim() == "---")
     {
-        body_start = source.len();
         let mut offset = source.find('\n').map_or(source.len(), |i| i + 1);
+        let mut closed_body_start = None;
         for line in lines {
             offset += line.len();
             if matches!(line.trim(), "---" | "...") {
-                body_start = offset;
+                closed_body_start = Some(offset);
                 break;
             }
         }
-        ranges.push(0..body_start);
+        if let Some(start) = closed_body_start {
+            body_start = start;
+            ranges.push(0..body_start);
+        }
     }
     let mut code_start = None;
     for (event, range) in Parser::new(&source[body_start..]).into_offset_iter() {
