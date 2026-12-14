@@ -11,6 +11,29 @@ export default function ChangelogPage() {
       <article>
         <h2>Version {RELEASE_VERSION}</h2>
         <section className="download-row">
+          <h3>OpenCode Rune themes and bundled fonts</h3>
+          <ul>
+            <li>Nodus ships the 47 built-in OpenCode Rune themes next to the seven Classic palettes. Hover or move through the list with the arrow keys to preview a theme, press Enter to keep it, or Escape to cancel.</li>
+            <li>New profiles start with OpenCode Dark. A saved System, Light, or Dark scheme survives the upgrade, and Classic palettes keep their original colors.</li>
+            <li>Inter is bundled for interface text and Markdown prose, and OpenMono for source mode and code, so the app needs no system font. Defaults are a 696 px column, 14 px prose, and 13 px code, and Reset typography restores them without changing colors.</li>
+            <li>Fenced code is colored per token in source mode, live preview, and reading mode.</li>
+            <li>The sidebar refresh action spins while a rescan is in flight.</li>
+          </ul>
+          <p>Windows is unsigned. The universal macOS app is ad-hoc signed without Apple notarization. Linux requires glibc 2.35 or newer. See the <Link href="/guide">installation guide</Link> and verify the SHA-256 checksum for your download.</p>
+        </section>
+        <h2>Version 0.4.0</h2>
+        <section className="download-row">
+          <h3>A living graph</h3>
+          <ul>
+            <li>Notes drift around the deterministic force layout, painted on a canvas with curved links, heat around the traced note, and a stable label budget for dense areas.</li>
+            <li>Hover a note to trace its links and click to open it. Drag a note to pin it for the session.</li>
+            <li>Toggle Motion and Sound in the graph header. Sound is off by default and never blocks the graph when audio fails.</li>
+            <li>Toasts fade and rise in, fade out, and dismiss when clicked.</li>
+          </ul>
+          <p>Windows is unsigned. The universal macOS app is ad-hoc signed without Apple notarization. Linux requires glibc 2.35 or newer. See the <Link href="/guide">installation guide</Link> and verify the SHA-256 checksum for your download.</p>
+        </section>
+        <h2>Version 0.3.0</h2>
+        <section className="download-row">
           <h3>Six built-in plugins</h3>
           <p>Open the Plugin marketplace from the left rail. Install a plugin on this device, then review access before enabling it in a workspace. All six work offline.</p>
           <ul>
