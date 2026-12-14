@@ -201,23 +201,36 @@ impl SearchQuery {
         let mut query = Self::default();
         let mut token = String::new();
         let mut quoted = false;
+        let mut token_quoted = false;
+        let mut token_unquoted = false;
         for ch in input.chars() {
             if ch == '"' {
                 quoted = !quoted;
             } else if ch.is_whitespace() && !quoted {
-                query.push_token(&token);
+                query.push_token(&token, token_quoted && !token_unquoted);
                 token.clear();
+                token_quoted = false;
+                token_unquoted = false;
             } else {
+                if quoted {
+                    token_quoted = true;
+                } else {
+                    token_unquoted = true;
+                }
                 token.push(ch);
             }
         }
         // An unfinished quote keeps the remaining phrase searchable while typing.
-        query.push_token(&token);
+        query.push_token(&token, token_quoted && !token_unquoted);
         query
     }
 
-    fn push_token(&mut self, token: &str) {
+    fn push_token(&mut self, token: &str, fully_quoted: bool) {
         let token = token.to_lowercase();
+        if fully_quoted && !token.is_empty() {
+            self.terms.push(token);
+            return;
+        }
         if let Some(value) = token.strip_prefix("-tag:") {
             let value = value.trim_start_matches('#');
             if !value.is_empty() {
@@ -408,6 +421,20 @@ mod tests {
         assert_eq!(hits[0].note, note("A.md"));
         assert_eq!(&hits[0].snippet[hits[0].match_range.clone()], "Local First");
         assert_eq!(index.search("\"local first", 10)[0].note, note("A.md"));
+    }
+
+    #[test]
+    fn fully_quoted_operators_match_literally() {
+        let index = index(&[(
+            "A.md",
+            "literal tag:work and title:draft and path:here -draft",
+        )]);
+        assert_eq!(index.search("\"tag:work\"", 10).len(), 1);
+        assert_eq!(index.search("\"title:draft\"", 10).len(), 1);
+        assert_eq!(index.search("\"path:here\"", 10).len(), 1);
+        assert_eq!(index.search("\"-draft\"", 10).len(), 1);
+        assert!(index.search("tag:work", 10).is_empty());
+        assert!(index.search("title:draft -draft", 10).is_empty());
     }
 
     #[test]
