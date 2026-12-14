@@ -33,12 +33,13 @@ pub fn extract_tags(markdown: &str) -> Vec<String> {
                 tag_list = false;
                 if let Some((key, value)) = trimmed.split_once(':') {
                     if key.eq_ignore_ascii_case("tags") {
-                        tag_list = value.trim().is_empty();
-                        for part in value
-                            .trim()
-                            .trim_matches(['[', ']'])
-                            .split([',', ' ', '\t'])
-                        {
+                        let value = strip_yaml_comment(value.trim());
+                        tag_list = value.is_empty();
+                        let value = value
+                            .strip_prefix('[')
+                            .and_then(|value| value.strip_suffix(']'))
+                            .unwrap_or(value);
+                        for part in value.split([',', ' ', '\t']) {
                             push_tag(&mut tags, part);
                         }
                     }
@@ -98,10 +99,37 @@ pub fn extract_tags(markdown: &str) -> Vec<String> {
     tags
 }
 
+fn strip_yaml_comment(value: &str) -> &str {
+    let mut quote: Option<char> = None;
+    let mut previous: Option<char> = None;
+    for (index, ch) in value.char_indices() {
+        match quote {
+            Some(opening) => {
+                if ch == opening {
+                    quote = None;
+                }
+            }
+            None => {
+                if matches!(ch, '\'' | '"') {
+                    quote = Some(ch);
+                } else if ch == '#'
+                    && previous.is_none_or(|previous| {
+                        previous.is_whitespace() || matches!(previous, '[' | ',')
+                    })
+                {
+                    return &value[..index];
+                }
+            }
+        }
+        previous = Some(ch);
+    }
+    value
+}
+
 fn push_tag(tags: &mut Vec<String>, value: &str) {
-    let tag = value
+    let tag = strip_yaml_comment(value)
         .trim()
-        .trim_matches(['\'', '"', ','])
+        .trim_matches(['\'', '"', ',', ']'])
         .trim_start_matches('#');
     if !tag.is_empty() {
         tags.push(tag.to_lowercase());
@@ -144,6 +172,26 @@ mod tests {
                 "# Heading\nIdeas #Research #projects/active `#nope` https://x/#fragment\n```\n#hidden\n```"
             ),
             vec!["projects/active", "research"]
+        );
+    }
+
+    #[test]
+    fn frontmatter_tag_comments_do_not_create_phantom_tags() {
+        assert_eq!(
+            extract_tags("---\ntags: [red, blue] # comment\n---\n"),
+            vec!["blue", "red"]
+        );
+        assert_eq!(
+            extract_tags("---\ntags:\n  - red # comment\n  - blue\n---\n"),
+            vec!["blue", "red"]
+        );
+        assert_eq!(
+            extract_tags("---\ntags: ['#Work'] # comment\n---\n"),
+            vec!["work"]
+        );
+        assert_eq!(
+            extract_tags("---\ntags:\n  - '#Work' # comment\n---\n"),
+            vec!["work"]
         );
     }
 

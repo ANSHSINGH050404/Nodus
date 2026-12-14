@@ -367,6 +367,13 @@ mod tests {
     }
 
     #[test]
+    fn tag_filters_ignore_frontmatter_tag_comments() {
+        let index = index(&[("A.md", "---\ntags: [red, blue] # comment\n---\nbody")]);
+        assert_eq!(index.search("tag:blue", 10).len(), 1);
+        assert_eq!(index.search("tag:comment", 10).len(), 0);
+    }
+
+    #[test]
     fn finds_body_matches_case_insensitively() {
         let index = index(&[("A.md", "The NODUS graph is local."), ("B.md", "unrelated")]);
         let hits = index.search("nodus", 10);
