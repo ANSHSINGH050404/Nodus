@@ -12,7 +12,11 @@ use std::ops::Range;
 /// An empty query produces no matches. Overlapping occurrences are skipped so
 /// replacing match-by-match always makes forward progress.
 pub fn find_all(text: &str, query: &str) -> Vec<Range<usize>> {
-    let query: Vec<char> = query.to_lowercase().chars().collect();
+    let query: Vec<char> = query
+        .chars()
+        .flat_map(char::to_lowercase)
+        .map(fold_sigma)
+        .collect();
     if query.is_empty() || text.is_empty() {
         return Vec::new();
     }
@@ -56,6 +60,10 @@ pub fn next_index(matches: &[Range<usize>], cursor: usize, forward: bool) -> Opt
     }
 }
 
+fn fold_sigma(ch: char) -> char {
+    if ch == 'ς' { 'σ' } else { ch }
+}
+
 fn match_prefix(text: &str, query: &[char]) -> Option<usize> {
     let mut query_index = 0;
     let mut end = 0;
@@ -66,6 +74,7 @@ fn match_prefix(text: &str, query: &[char]) -> Option<usize> {
         let mut folded = ch.to_lowercase();
         let mut consumed = 0;
         for lowered in folded.by_ref() {
+            let lowered = fold_sigma(lowered);
             if query.get(query_index) != Some(&lowered) {
                 return None;
             }
@@ -104,6 +113,14 @@ mod tests {
             assert!(text.is_char_boundary(range.end));
         }
         assert_eq!(find_all("Aüber aüber", "aÜBER").len(), 2);
+    }
+
+    #[test]
+    fn greek_final_and_medial_sigma_match_consistently() {
+        assert_eq!(find_all("ΟΣ", "ΟΣ"), vec![0..4]);
+        assert_eq!(find_all("ΟΣ", "ος"), vec![0..4]);
+        assert_eq!(find_all("Ος", "οΣ"), vec![0..4]);
+        assert_eq!(find_all("ΟΣΑ", "οσα"), vec![0..6]);
     }
 
     #[test]
