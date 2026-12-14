@@ -600,6 +600,7 @@ impl NoteBuffer {
         if let Some(last) = self.undo.last_mut() {
             if last.group.is_none()
                 && edit.group.is_none()
+                && edit.before == last.after
                 && last.kind == EditKind::Insert
                 && edit.kind == EditKind::Insert
                 && last.range.start + last.inserted.len() == edit.range.start
@@ -615,6 +616,7 @@ impl NoteBuffer {
             }
             if last.group.is_none()
                 && edit.group.is_none()
+                && edit.before == last.after
                 && last.kind == EditKind::Delete
                 && edit.kind == EditKind::Delete
                 && last.removed.len() < 64
@@ -931,5 +933,43 @@ mod tests {
         buffer.set_cursor(3);
         buffer.backspace();
         assert_eq!(buffer.text(), "a");
+    }
+
+    #[test]
+    fn separated_deletions_do_not_coalesce_into_one_undo_step() {
+        // Forward deletes separated by a cursor move.
+        let mut buf = NoteBuffer::new("abcd");
+        buf.set_cursor(0);
+        buf.delete_forward();
+        buf.move_right();
+        buf.delete_forward();
+        assert_eq!(buf.text(), "bd");
+        while buf.undo() {}
+        assert_eq!(buf.text(), "abcd");
+        while buf.redo() {}
+        assert_eq!(buf.text(), "bd");
+
+        // Backspaces separated by moving the cursor.
+        let mut buf = NoteBuffer::new("abcd");
+        buf.backspace();
+        buf.set_cursor(1);
+        buf.backspace();
+        assert_eq!(buf.text(), "bc");
+        while buf.undo() {}
+        assert_eq!(buf.text(), "abcd");
+        while buf.redo() {}
+        assert_eq!(buf.text(), "bc");
+
+        // Multibyte characters separated by a cursor move.
+        let mut buf = NoteBuffer::new("aé🌏b");
+        buf.set_cursor(0);
+        buf.delete_forward();
+        buf.move_right();
+        buf.delete_forward();
+        assert_eq!(buf.text(), "éb");
+        while buf.undo() {}
+        assert_eq!(buf.text(), "aé🌏b");
+        while buf.redo() {}
+        assert_eq!(buf.text(), "éb");
     }
 }
