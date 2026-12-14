@@ -450,6 +450,19 @@ pub fn edit_property(
                     "Complex property values must be edited in Source mode"
                 );
             }
+            let mut peek = index + 1;
+            while peek < close && lines[peek].starts_with([' ', '\t']) {
+                peek += 1;
+            }
+            while peek < close
+                && (lines[peek].trim().is_empty() || lines[peek].trim_start().starts_with('#'))
+            {
+                peek += 1;
+            }
+            ensure!(
+                peek >= close || !lines[peek].starts_with([' ', '\t']),
+                "This property's list continues after a blank line or comment; edit it in Source mode"
+            );
             target = Some(offset..end);
         }
         offset += line.len();
@@ -517,5 +530,28 @@ mod edit_tests {
         assert!(removed.ends_with(source));
         assert!(!removed.contains("tags:"));
         assert!(edit_property(source, &revision(source), "bad\nkey", Some("x")).is_err());
+    }
+    #[test]
+    fn refuses_lists_continuing_after_blank_or_comment_lines() {
+        let fixtures = [
+            "---\nstatus:\n  - one\n\n  - two\n---\nBody",
+            "---\nstatus:\n  - one\n# comment\n  - two\n---\nBody",
+            "---\r\nstatus:\r\n  - one\r\n\r\n  - two\r\n---\r\nBody",
+        ];
+        for fixture in fixtures {
+            assert_eq!(
+                parse_properties(fixture)["status"],
+                PropertyValue::List(vec![
+                    PropertyValue::Text("one".into()),
+                    PropertyValue::Text("two".into())
+                ])
+            );
+            assert!(edit_property(fixture, &revision(fixture), "status", Some("done")).is_err());
+            assert!(edit_property(fixture, &revision(fixture), "status", None).is_err());
+        }
+
+        let source = "---\nstatus:\n  - one\n\nother: keep\n---\nBody\n";
+        let edited = edit_property(source, &revision(source), "status", Some("done")).unwrap();
+        assert_eq!(edited, "---\nstatus: done\n\nother: keep\n---\nBody\n");
     }
 }
