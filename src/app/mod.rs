@@ -30,6 +30,8 @@ pub mod state;
 pub mod tags;
 pub mod text_field;
 pub mod theme;
+mod theme_picker;
+mod typography;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -157,7 +159,6 @@ pub struct NodusRoot {
     pub open_tabs: Vec<TabItem>,
     pub active_tab: Option<TabKey>,
     pub history: NavigationHistory,
-    pub reading_scroll: gpui::ScrollHandle,
     pub reading_callouts: HashMap<(NoteId, u64, usize), bool>,
     pub live_preview: bool,
     pub wiki_link_selected: usize,
@@ -169,6 +170,7 @@ pub struct NodusRoot {
     popup_menu: Option<PopupMenu>,
     popup_focus: FocusHandle,
     modal_focus: FocusHandle,
+    path_focus: FocusHandle,
     pub file_filter_field: Entity<TextField>,
     pub file_filter_subscription: Option<Subscription>,
     pub selected_entry: Option<PathBuf>,
@@ -180,6 +182,8 @@ pub struct NodusRoot {
     pub sidebar_search_results: Vec<crate::search::SearchHit>,
     pub sidebar_search_subscription: Option<Subscription>,
     pub sidebar_open: bool,
+    /// A narrow window overlays the sidebar without altering the docked preference.
+    sidebar_overlay: Option<bool>,
     pub sidebar_width: f32,
     pub resizing_sidebar: bool,
     pub backlinks_open: bool,
@@ -265,6 +269,7 @@ impl Focusable for NodusRoot {
 
 impl NodusRoot {
     pub fn new(persisted: PersistedState, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        typography::install(window, cx);
         let initial_workspace = persisted
             .last_workspace
             .clone()
@@ -309,7 +314,7 @@ impl NodusRoot {
         let daily_folder_field = cx.new(|cx| TextField::new("Daily note folder", cx));
         let daily_template_field = cx.new(|cx| TextField::new("Daily template", cx));
         let preferences = persisted.preferences.clone().normalized();
-        let settings_font_field = cx.new(|cx| TextField::new("Editor font size", cx));
+        let settings_font_field = cx.new(|cx| TextField::new("px", cx));
         let settings_font_subscription = cx.subscribe_in(
             &settings_font_field,
             window,
@@ -345,7 +350,7 @@ impl NodusRoot {
             window.appearance(),
             WindowAppearance::Light | WindowAppearance::VibrantLight
         );
-        let initial_theme = theme::resolve(&preferences.theme_name, system_is_light);
+        let initial_theme = theme::resolve(&preferences.theme_id, &preferences, system_is_light);
         theme::set_active(initial_theme);
         let (recovery_journal, errors) = journal::Journal::start();
         cx.spawn(async move |weak, cx| {
@@ -409,7 +414,6 @@ impl NodusRoot {
             open_tabs: Vec::new(),
             active_tab: None,
             history: NavigationHistory::new(),
-            reading_scroll: gpui::ScrollHandle::new(),
             reading_callouts: HashMap::new(),
             live_preview: false,
             wiki_link_selected: 0,
@@ -421,6 +425,7 @@ impl NodusRoot {
             popup_menu: None,
             popup_focus: cx.focus_handle(),
             modal_focus: cx.focus_handle(),
+            path_focus: cx.focus_handle(),
             file_filter_field,
             file_filter_subscription: Some(file_filter_subscription),
             selected_entry: None,
@@ -432,7 +437,8 @@ impl NodusRoot {
             sidebar_search_results: Vec::new(),
             sidebar_search_subscription: Some(sidebar_search_subscription),
             sidebar_open: true,
-            sidebar_width: 232.0,
+            sidebar_overlay: None,
+            sidebar_width: SessionState::default().sidebar_width,
             resizing_sidebar: false,
             backlinks_open: true,
             graph_open: false,
@@ -523,11 +529,7 @@ impl NodusRoot {
                     return;
                 }
                 this.system_is_light = system_is_light;
-                if this.preferences.theme_name == theme::SYSTEM_THEME {
-                    this.theme = theme::resolve(&this.preferences.theme_name, system_is_light);
-                    theme::set_active(this.theme);
-                    cx.notify();
-                }
+                cx.notify();
             }));
 
         let close_handle = cx.entity();
@@ -1420,9 +1422,7 @@ impl NodusRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.active_note() != Some(&note) {
-            self.reading_scroll.scroll_to_item(0);
-        }
+        self.hide_sidebar_overlay();
         let default_reading = self
             .active_tab_item()
             .and_then(|t| t.note())
@@ -1442,17 +1442,7 @@ impl NodusRoot {
     ) {
         self.plugins.leave_market();
         let key = TabKey::Note(note.clone());
-        let split_slot = if self.split_active {
-            if self.split_primary.as_ref() == self.active_tab.as_ref() {
-                Some(true)
-            } else if self.split_secondary.as_ref() == self.active_tab.as_ref() {
-                Some(false)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let split_slot = self.active_split_slot();
         for folder in ancestor_folders(note.as_path()) {
             self.expanded_folders.insert(folder);
         }
@@ -1504,6 +1494,7 @@ impl NodusRoot {
                         EditorMode::Source
                     },
                     reading: default_reading,
+                    reading_scroll: gpui::ScrollHandle::new(),
                     cursor: 0,
                     scroll_y: 0.0,
                     conflict: None,
@@ -1570,6 +1561,7 @@ impl NodusRoot {
                 }
             }
             FileKind::Image => {
+                self.hide_sidebar_overlay();
                 self.graph_open = false;
                 self.open_image(relative, window, cx);
             }
@@ -1873,7 +1865,6 @@ impl NodusRoot {
                         runtime.index.add(note_id.clone(), "");
                         runtime.developer.update_note(note_id.clone(), "");
                         self.dismiss_modal(window, cx);
-                        self.reading_scroll.scroll_to_item(0);
                         self.open_note_internal(note_id, false, true, cx);
                         self.focus_active_editor(window, cx);
                         self.save_session_state(cx);
@@ -2550,7 +2541,7 @@ impl NodusRoot {
             && let Some(idx) = self.open_tabs.iter().position(|t| &t.key() == active)
         {
             let next = (idx + 1) % self.open_tabs.len();
-            self.active_tab = Some(self.open_tabs[next].key());
+            self.select_tab(self.open_tabs[next].key());
             self.focus_active_editor(window, cx);
             self.save_session_state(cx);
             cx.notify();
@@ -2576,7 +2567,7 @@ impl NodusRoot {
             } else {
                 idx - 1
             };
-            self.active_tab = Some(self.open_tabs[prev].key());
+            self.select_tab(self.open_tabs[prev].key());
             self.focus_active_editor(window, cx);
             self.save_session_state(cx);
             cx.notify();
@@ -2606,9 +2597,14 @@ impl NodusRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.sidebar_open = !self.sidebar_open;
-        if !self.sidebar_open {
+        let visible = self
+            .sidebar_overlay
+            .as_mut()
+            .unwrap_or(&mut self.sidebar_open);
+        *visible = !*visible;
+        if !*visible {
             self.close_file_filter(window, cx);
+            self.focus_active_editor(window, cx);
         }
         cx.notify();
     }
@@ -2625,6 +2621,7 @@ impl NodusRoot {
     }
 
     pub fn toggle_graph(&mut self, _: &ToggleGraph, window: &mut Window, cx: &mut Context<Self>) {
+        self.hide_sidebar_overlay();
         self.plugins.leave_market();
         self.graph_open = !self.graph_open;
         if self.graph_open {
@@ -2638,25 +2635,19 @@ impl NodusRoot {
     }
 
     pub fn set_theme(&mut self, _: &SetTheme, _window: &mut Window, cx: &mut Context<Self>) {
-        // Cycle through themes on each invocation, including System.
-        let mut names = vec![theme::SYSTEM_THEME];
-        names.extend(theme::ALL_THEMES.iter().map(|(name, _)| *name));
-        let current = self.theme_name();
-        let next_index = names
+        if matches!(self.modal, Some(ModalKind::ThemePicker { .. })) {
+            self.step_theme_preview(true, cx);
+            return;
+        }
+        let catalog = &crate::themes::CATALOG;
+        let next_index = catalog
             .iter()
-            .position(|n| *n == current)
-            .map(|i| (i + 1) % names.len())
+            .position(|entry| entry.id == self.preferences.theme_id)
+            .map(|i| (i + 1) % catalog.len())
             .unwrap_or(0);
         let mut preferences = self.preferences.clone();
-        preferences.theme_name = names[next_index].to_string();
+        preferences.theme_id = catalog[next_index].id.clone();
         self.apply_preferences(preferences, cx);
-        self.save_session_state(cx);
-        cx.notify();
-    }
-
-    /// Returns the saved theme preference, including `System`.
-    pub fn theme_name(&self) -> &str {
-        &self.preferences.theme_name
     }
 
     fn handle_file_drop(&mut self, paths: &ExternalPaths, _: &mut Window, cx: &mut Context<Self>) {
@@ -3509,6 +3500,8 @@ impl NodusRoot {
             cx.notify();
         } else if self.modal.is_some() && self.modal_is_dismissible() {
             self.dismiss_modal(window, cx);
+        } else if self.modal.is_none() && self.sidebar_overlay == Some(true) {
+            self.toggle_sidebar(&ToggleSidebar, window, cx);
         } else if self.modal.is_none() && self.plugins.visible() {
             self.plugin_back(window, cx);
         } else if self.modal.is_none() {
@@ -3567,6 +3560,33 @@ impl NodusRoot {
         self.split_primary = Some(active);
         self.split_secondary = Some(secondary);
         cx.notify();
+    }
+
+    fn active_split_slot(&self) -> Option<bool> {
+        let key = self.active_tab.as_ref()?;
+        if !self.split_active {
+            return None;
+        }
+        if self.split_primary.as_ref() == Some(key) {
+            Some(true)
+        } else if self.split_secondary.as_ref() == Some(key) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// Selecting an already visible tab focuses it in place. Other notes
+    /// replace the document in the focused pane.
+    fn select_tab(&mut self, key: TabKey) {
+        if self.split_active
+            && key.note().is_some()
+            && self.split_primary.as_ref() != Some(&key)
+            && self.split_secondary.as_ref() != Some(&key)
+        {
+            self.assign_split_note(self.active_split_slot().or(Some(true)), key.clone());
+        }
+        self.active_tab = Some(key);
     }
 
     /// Keep the split panes consistent when a note is opened from a focused
@@ -3632,6 +3652,19 @@ impl NodusRoot {
 
 impl Render for NodusRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Preview belongs to the picker. Closing or replacing it automatically
+        // restores the saved choice, even if the OS appearance changed meanwhile.
+        self.theme = theme::resolve(
+            self.displayed_theme_id(),
+            &self.preferences,
+            self.system_is_light,
+        );
+        theme::set_active(self.theme);
+        if sidebar::needs_overlay(self.sidebar_width, f32::from(window.viewport_size().width)) {
+            self.sidebar_overlay.get_or_insert(false);
+        } else {
+            self.sidebar_overlay = None;
+        }
         if (self.modal.is_some() || self.scanning)
             && self.popup_menu.take().is_some()
             && self.popup_focus.is_focused(window)
@@ -3658,8 +3691,13 @@ impl Render for NodusRoot {
             .tab_group()
             .tab_stop(false)
             .size_full()
-            .bg(self.theme.bg)
-            .font_family(self.theme.ui_font)
+            .bg(self.theme.shell)
+            .font_family(typography::UI_FONT)
+            .font_weight(typography::REGULAR)
+            .text_size(px(typography::UI_SIZE))
+            .line_height(gpui::relative(
+                typography::UI_LINE_HEIGHT / typography::UI_SIZE,
+            ))
             .text_color(self.theme.fg)
             .key_context("NodusRoot")
             .track_focus(&self.focus_handle)
@@ -3726,10 +3764,14 @@ impl Render for NodusRoot {
                 cx.listener(|this, _: &OpenBookmarks, window, cx| this.show_bookmarks(window, cx)),
             )
             .on_action(cx.listener(Self::dismiss_overlay_action))
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 if this.resizing_sidebar {
-                    this.sidebar_width = (f32::from(ev.position.x) - theme::RAIL_WIDTH)
+                    let max_width = (f32::from(window.viewport_size().width)
+                        - theme::MIN_CONTENT_WIDTH
+                        - theme::PANEL_GAP * 2.0)
                         .clamp(theme::SIDEBAR_MIN_WIDTH, theme::SIDEBAR_MAX_WIDTH);
+                    this.sidebar_width = (f32::from(ev.position.x) - theme::PANEL_GAP / 2.0)
+                        .clamp(theme::SIDEBAR_MIN_WIDTH, max_width);
                     cx.notify();
                 }
             }))
@@ -3755,16 +3797,45 @@ impl Render for NodusRoot {
             .relative()
             .flex()
             .flex_col()
-            .child(self.render_header(cx))
+            .child(self.render_top_strip(cx))
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(render_sidebar(self, window, cx))
-                    .child(self.render_main_area(window, cx)),
+                    .relative()
+                    .pr(px(theme::PANEL_GAP))
+                    .pb(px(theme::PANEL_GAP))
+                    .when(self.sidebar_overlay.is_none() && self.sidebar_open, |el| {
+                        el.child(render_sidebar(self, window, cx))
+                    })
+                    .when(self.sidebar_overlay.is_some() || !self.sidebar_open, |el| {
+                        el.pl(px(theme::PANEL_GAP))
+                    })
+                    .child(self.render_main_area(window, cx))
+                    .when(self.sidebar_overlay == Some(true), |el| {
+                        el.child(
+                            div()
+                                .id("sidebar-backdrop")
+                                .absolute()
+                                .inset_0()
+                                .occlude()
+                                .bg(self.theme.backdrop)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_sidebar(&ToggleSidebar, window, cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left_0()
+                                .pb(px(theme::PANEL_GAP))
+                                .child(render_sidebar(self, window, cx)),
+                        )
+                    }),
             )
-            .child(self.render_status_bar(cx))
             .when_some(self.modal.clone(), |el, modal| {
                 el.child(self.render_modal(modal, cx))
             })
@@ -3781,21 +3852,99 @@ impl Render for NodusRoot {
 }
 
 impl NodusRoot {
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_top_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let ws_name: SharedString = self
             .runtime
             .as_ref()
             .map(|r| r.workspace.name().to_string())
             .unwrap_or_else(|| "Open workspace".into())
             .into();
-        let active_title: SharedString = self
-            .active_tab_item()
-            .map(|tab| match tab {
-                TabItem::Note(tab) => tab.note.to_string(),
-                TabItem::Image(tab) => tab.relative.display().to_string(),
+        div()
+            .h(px(theme::HEADER_HEIGHT))
+            .flex_shrink_0()
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .child(
+                icon_button_with_tooltip(
+                    "hdr-sidebar",
+                    "sidebar",
+                    if self.sidebar_visible() {
+                        "Hide sidebar"
+                    } else {
+                        "Show sidebar"
+                    },
+                    false,
+                    self.theme,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_sidebar(&ToggleSidebar, window, cx)
+                })),
+            )
+            .child(
+                div()
+                    .id("hdr-workspace-switcher")
+                    .tab_index(0)
+                    .key_context("NodusControl")
+                    .border_1()
+                    .border_color(theme::hsla(0.0, 0.0, 0.0, 0.0))
+                    .focus(|style| style.border_color(self.theme.fg))
+                    .max_w(px(174.0))
+                    .px(px(7.0))
+                    .h(px(28.0))
+                    .rounded(px(5.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(self.theme.surface_hover))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.modal = Some(ModalKind::WorkspaceSwitcher);
+                        this.modal_field = None;
+                        cx.notify();
+                    }))
+                    .child(icon("workspace", 16.0, self.theme.muted))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_sm()
+                            .text_color(self.theme.fg)
+                            .line_clamp(1)
+                            .text_ellipsis()
+                            .child(ws_name),
+                    )
+                    .child(icon("chevron-down", 12.0, self.theme.dim)),
+            )
+            .child(self.render_tab_bar(cx))
+            .when(self.runtime.is_some(), |el| {
+                el.child(
+                    icon_button_with_tooltip("tab-new-note", "plus", "New note", false, self.theme)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_new_note_modal(&NewNote, window, cx)
+                        })),
+                )
             })
-            .unwrap_or_default()
-            .into();
+    }
+
+    fn active_document_path(&self) -> String {
+        if self.plugins.market {
+            "Plugins".to_owned()
+        } else if self.graph_open {
+            "Graph".to_owned()
+        } else {
+            self.active_tab_item()
+                .map(|tab| match tab {
+                    TabItem::Note(tab) => tab.note.to_string(),
+                    TabItem::Image(tab) => tab.relative.display().to_string(),
+                })
+                .unwrap_or_default()
+        }
+    }
+
+    fn render_note_header(&self, width: gpui::Pixels, cx: &mut Context<Self>) -> impl IntoElement {
+        let compact = width < px(560.0);
+        let active_title = self.active_document_path();
         let current_view = if self
             .active_tab_item()
             .and_then(|tab| tab.note())
@@ -3814,62 +3963,14 @@ impl NodusRoot {
             .h(px(theme::HEADER_HEIGHT))
             .flex_shrink_0()
             .px(px(8.0))
-            .bg(self.theme.surface)
-            .border_b_1()
-            .border_color(self.theme.border)
             .flex()
             .items_center()
-            .gap(px(12.0))
+            .gap(px(6.0))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(3.0))
-                    .child(
-                        icon_button_with_tooltip(
-                            "hdr-sidebar",
-                            "sidebar",
-                            "Toggle sidebar",
-                            self.sidebar_open,
-                            self.theme,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_sidebar(&ToggleSidebar, window, cx)
-                        })),
-                    )
-                    .child(
-                        div()
-                            .id("hdr-workspace-switcher")
-                            .tab_index(0)
-                            .key_context("NodusControl")
-                            .border_1()
-                            .border_color(theme::hsla(0.0, 0.0, 0.0, 0.0))
-                            .focus(|style| style.border_color(self.theme.fg))
-                            .max_w(px(120.0))
-                            .px(px(7.0))
-                            .h(px(28.0))
-                            .rounded(px(5.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(self.theme.surface_hover))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.modal = Some(ModalKind::WorkspaceSwitcher);
-                                this.modal_field = None;
-                                cx.notify();
-                            }))
-                            .child(icon("workspace", 14.0, self.theme.muted))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .text_sm()
-                                    .text_color(self.theme.fg)
-                                    .truncate()
-                                    .child(ws_name),
-                            )
-                            .child(icon("chevron-down", 12.0, self.theme.dim)),
-                    )
                     .child(
                         icon_button_with_tooltip(
                             "hdr-back",
@@ -3898,158 +3999,207 @@ impl NodusRoot {
                     ),
             )
             .child({
-                let path_tip = active_title.clone();
                 let path_theme = self.theme;
+                let (parent, name) = active_title
+                    .rsplit_once(['/', '\\'])
+                    .unwrap_or(("", &active_title));
+                let path_tip = active_title.clone();
                 div()
                     .id("hdr-active-path")
+                    .when(
+                        !active_title.is_empty() && !self.graph_open && !self.plugins.market,
+                        |el| {
+                            el.track_focus(&self.path_focus)
+                                .tab_index(0)
+                                .key_context("NodusControl")
+                                .border_1()
+                                .border_color(theme::hsla(0., 0., 0., 0.))
+                                .rounded(px(theme::CONTROL_RADIUS))
+                                .focus(|style| style.border_color(path_theme.focus))
+                        },
+                    )
                     .flex_1()
                     .min_w_0()
-                    .text_xs()
-                    .text_color(self.theme.muted)
-                    .truncate()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.0))
+                    .text_sm()
+                    .overflow_hidden()
                     .tooltip(move |_, cx| {
                         cx.new(|_| crate::app::components::LabelTooltip {
-                            label: path_tip.to_string(),
+                            label: path_tip.clone(),
                             theme: path_theme,
                         })
                         .into()
                     })
-                    .child(active_title)
+                    .when(!parent.is_empty() && width >= px(780.0), |el| {
+                        el.child(
+                            div()
+                                .max_w(gpui::relative(0.4))
+                                .min_w_0()
+                                .line_clamp(1)
+                                .text_ellipsis()
+                                .text_color(path_theme.muted)
+                                .child(parent.to_owned()),
+                        )
+                        .child(div().text_color(path_theme.dim).child("/"))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .line_clamp(1)
+                            .text_ellipsis()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(path_theme.fg)
+                            .child(name.to_owned()),
+                    )
             })
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(3.0))
-                    .when(self.active_note().is_some() && !self.graph_open, |el| {
-                        // Document-mode segmented control. Only the active
-                        // segment carries its text label; inactive segments
-                        // are icon-only with tooltips. That keeps the
-                        // header's minimum width small enough for narrow
-                        // windows while the current mode stays named.
-                        el.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(2.0))
-                                .p(px(2.0))
-                                .rounded(px(6.0))
-                                .bg(self.theme.surface_2)
-                                .border_1()
-                                .border_color(self.theme.border)
-                                .children(
-                                    [
-                                        (
-                                            EditorMode::Source,
-                                            "hdr-source",
-                                            "code",
-                                            "Source",
-                                            "Ctrl/Cmd+E",
-                                        ),
-                                        (
-                                            EditorMode::LivePreview,
-                                            "hdr-live-preview",
-                                            "edit",
-                                            "Live preview",
-                                            "Ctrl/Cmd+Shift+E",
-                                        ),
-                                        (
-                                            EditorMode::Reading,
-                                            "hdr-reading-toggle",
-                                            "book-open",
-                                            "Reading",
-                                            "Ctrl/Cmd+E",
-                                        ),
-                                    ]
-                                    .into_iter()
-                                    .map(
-                                        |(view, id, glyph, label, shortcut)| {
-                                            let active = current_view == view;
-                                            let seg_theme = self.theme;
-                                            let tip = if active {
-                                                format!("{label} (current)")
-                                            } else {
-                                                format!("Switch to {label} ({shortcut})")
-                                            };
-                                            div()
-                                                .id(id)
-                                                .h(px(24.0))
-                                                .px(px(6.0))
-                                                .rounded(px(4.0))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .gap(px(5.0))
-                                                .cursor_pointer()
-                                                .bg(if active {
-                                                    self.theme.overlay
+                    .when(
+                        self.active_note().is_some() && !self.graph_open && !self.plugins.market,
+                        |el| {
+                            // Document-mode segmented control. Only the active
+                            // segment carries its text label; inactive segments
+                            // are icon-only with tooltips. That keeps the
+                            // header's minimum width small enough for narrow
+                            // windows while the current mode stays named.
+                            el.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(2.0))
+                                    .p(px(2.0))
+                                    .rounded(px(6.0))
+                                    .bg(self.theme.bg)
+                                    .children(
+                                        [
+                                            (
+                                                EditorMode::Source,
+                                                "hdr-source",
+                                                "code",
+                                                "Source",
+                                                "Ctrl/Cmd+E",
+                                            ),
+                                            (
+                                                EditorMode::LivePreview,
+                                                "hdr-live-preview",
+                                                "edit",
+                                                "Live preview",
+                                                "Ctrl/Cmd+Shift+E",
+                                            ),
+                                            (
+                                                EditorMode::Reading,
+                                                "hdr-reading-toggle",
+                                                "book-open",
+                                                "Reading",
+                                                "Ctrl/Cmd+E",
+                                            ),
+                                        ]
+                                        .into_iter()
+                                        .map(
+                                            |(view, id, glyph, label, shortcut)| {
+                                                let active = current_view == view;
+                                                let seg_theme = self.theme;
+                                                let tip = if active {
+                                                    format!("{label} (current)")
                                                 } else {
-                                                    theme::hsla(0.0, 0.0, 0.0, 0.0)
-                                                })
-                                                .text_xs()
-                                                .font_weight(if active {
-                                                    gpui::FontWeight::MEDIUM
-                                                } else {
-                                                    gpui::FontWeight::NORMAL
-                                                })
-                                                .text_color(if active {
-                                                    self.theme.fg
-                                                } else {
-                                                    self.theme.muted
-                                                })
-                                                .hover(|s| {
-                                                    s.bg(if active {
-                                                        self.theme.overlay
+                                                    format!("Switch to {label} ({shortcut})")
+                                                };
+                                                div()
+                                                    .id(id)
+                                                    .tab_index(0)
+                                                    .key_context("NodusControl")
+                                                    .border_1()
+                                                    .border_color(theme::hsla(0., 0., 0., 0.))
+                                                    .focus(|s| s.border_color(seg_theme.focus))
+                                                    .h(px(28.0))
+                                                    .px(px(6.0))
+                                                    .rounded(px(4.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .gap(px(5.0))
+                                                    .cursor_pointer()
+                                                    .bg(if active {
+                                                        self.theme.surface_2
                                                     } else {
-                                                        self.theme.surface_hover
+                                                        theme::hsla(0.0, 0.0, 0.0, 0.0)
                                                     })
-                                                    .text_color(self.theme.fg)
-                                                })
-                                                .tooltip(move |_, cx| {
-                                                    cx.new(|_| {
-                                                        crate::app::components::LabelTooltip {
-                                                            label: tip.clone(),
-                                                            theme: seg_theme,
-                                                        }
+                                                    .text_xs()
+                                                    .font_weight(if active {
+                                                        gpui::FontWeight::MEDIUM
+                                                    } else {
+                                                        gpui::FontWeight::NORMAL
                                                     })
-                                                    .into()
-                                                })
-                                                .child(icon(
-                                                    glyph,
-                                                    12.0,
-                                                    if active {
-                                                        self.theme.accent
+                                                    .text_color(if active {
+                                                        self.theme.fg
                                                     } else {
                                                         self.theme.muted
-                                                    },
-                                                ))
-                                                .when(active, |el| el.child(label))
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        this.select_document_view(view, window, cx)
-                                                    },
-                                                ))
-                                        },
+                                                    })
+                                                    .hover(|s| {
+                                                        s.bg(if active {
+                                                            self.theme.surface_2
+                                                        } else {
+                                                            self.theme.surface_hover
+                                                        })
+                                                        .text_color(self.theme.fg)
+                                                    })
+                                                    .tooltip(move |_, cx| {
+                                                        cx.new(|_| {
+                                                            crate::app::components::LabelTooltip {
+                                                                label: tip.clone(),
+                                                                theme: seg_theme,
+                                                            }
+                                                        })
+                                                        .into()
+                                                    })
+                                                    .child(icon(
+                                                        glyph,
+                                                        12.0,
+                                                        if active {
+                                                            self.theme.fg
+                                                        } else {
+                                                            self.theme.muted
+                                                        },
+                                                    ))
+                                                    .when(active && !compact, |el| el.child(label))
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.select_document_view(
+                                                                view, window, cx,
+                                                            )
+                                                        },
+                                                    ))
+                                            },
+                                        ),
                                     ),
-                                ),
-                        )
-                    })
-                    .when(!self.graph_open, |el| {
-                        el.child(
-                            icon_button_with_tooltip(
-                                "hdr-backlinks",
-                                "link",
-                                "Toggle backlinks",
-                                self.backlinks_open,
-                                self.theme,
                             )
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.toggle_backlinks(&ToggleBacklinks, window, cx)
-                                },
-                            )),
-                        )
-                    })
+                        },
+                    )
+                    .when(
+                        !self.graph_open && !self.plugins.market && self.active_note().is_some(),
+                        |el| {
+                            el.child(
+                                icon_button_with_tooltip(
+                                    "hdr-backlinks",
+                                    "link",
+                                    "Toggle backlinks",
+                                    self.backlinks_open,
+                                    self.theme,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.toggle_backlinks(&ToggleBacklinks, window, cx)
+                                    },
+                                )),
+                            )
+                        },
+                    )
                     .when(update_active, |el| {
                         el.child(
                             icon_button_with_tooltip(
@@ -4092,26 +4242,95 @@ impl NodusRoot {
             )
     }
 
-    fn render_main_area(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let width = self.plugin_area_width(window);
-        self.sync_plugins(cx);
-        if self.plugins.market {
-            return self.render_market(width, cx).into_any_element();
-        }
-        let extensions = self.render_plugin_tools(cx);
-        let content = self.render_active_content(window, cx);
+    fn document_panel(&self, content_width: gpui::Pixels) -> gpui::Div {
         div()
             .flex_1()
+            // Include both borders. A definite width keeps GPUI from measuring
+            // the header and status labels at zero width in stacked panes.
+            .w(content_width + px(2.0))
             .min_w_0()
-            .h_full()
+            .min_h_0()
             .flex()
             .flex_col()
             .bg(self.theme.bg)
-            .when(!self.open_tabs.is_empty() || self.graph_open, |el| {
-                el.child(self.render_tab_bar(cx))
+            .rounded(px(theme::PANEL_RADIUS))
+            .border_1()
+            .border_color(self.theme.border)
+            .overflow_hidden()
+            .relative()
+    }
+
+    fn render_main_area(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let width = self.plugin_area_width(window);
+        self.sync_plugins(cx);
+        // Stack narrow panes before the document controls crowd out the title.
+        let gap = px(theme::PANEL_GAP);
+        let half = (width - gap - px(2.0)) / 2.0;
+        let side_by_side = self.split_vertical && half >= px(380.0);
+        let pane_width = if side_by_side { half } else { width };
+        if !self.graph_open
+            && !self.plugins.market
+            && let Some((primary_active, other)) = self.render_other_pane(pane_width, cx)
+        {
+            let active = self.render_active_panel(pane_width, window, cx);
+            let (first, second) = if primary_active {
+                (active, other)
+            } else {
+                (other, active)
+            };
+            return div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .flex()
+                .when(!side_by_side, |el| el.flex_col())
+                .gap(gap)
+                .child(first)
+                .child(second)
+                .into_any_element();
+        }
+        self.render_active_panel(width, window, cx)
+    }
+
+    fn render_active_panel(
+        &mut self,
+        width: gpui::Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let body = if self.plugins.market {
+            self.render_market(width, cx).into_any_element()
+        } else {
+            self.render_content_with_panel(width, window, cx)
+        };
+        self.document_panel(width)
+            .child(self.render_note_header(width, cx))
+            .when(!self.plugins.market, |el| {
+                el.when_some(self.render_plugin_tools(cx), |el, tools| el.child(tools))
             })
-            .when_some(extensions, |el, tools| el.child(tools))
-            .child(self.with_panel(content, width, cx))
+            .child(body)
+            .child(self.render_status_bar(self.active_tab_item(), cx))
+            .when(
+                self.path_focus.is_focused(window) && !self.graph_open && !self.plugins.market,
+                |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(px(theme::HEADER_HEIGHT - 4.0))
+                            .left(px(78.0))
+                            .max_w((width - px(96.0)).max(px(1.0)))
+                            .px(px(9.0))
+                            .py(px(5.0))
+                            .rounded(px(theme::CONTROL_RADIUS))
+                            .bg(self.theme.overlay)
+                            .border_1()
+                            .border_color(self.theme.border_strong)
+                            .shadow_lg()
+                            .text_sm()
+                            .child(self.active_document_path()),
+                    )
+                },
+            )
             .into_any_element()
     }
 
@@ -4120,22 +4339,19 @@ impl NodusRoot {
         div()
             .id("note-tabs")
             .h(px(theme::TAB_BAR_HEIGHT))
-            .w_full()
-            .bg(theme::active().surface)
-            .border_b_1()
-            .border_color(theme::active().border)
+            .min_w_0()
             .flex()
+            .gap(px(4.0))
             .items_center()
             .overflow_x_scroll()
             .when(self.graph_open, |bar| {
                 bar.child(
                     div()
-                        .h_full()
+                        .h(px(theme::ROW_HEIGHT))
                         .flex_shrink_0()
-                        .px(px(12.0))
-                        .border_r_1()
-                        .border_color(self.theme.border)
-                        .bg(self.theme.bg)
+                        .rounded(px(theme::CONTROL_RADIUS))
+                        .px(px(8.0))
+                        .bg(self.theme.surface_2)
                         .flex()
                         .items_center()
                         .gap(px(8.0))
@@ -4163,7 +4379,8 @@ impl NodusRoot {
             })
             .children(self.open_tabs.iter().enumerate().map(|(idx, tab)| {
                 let key = tab.key();
-                let is_active = !self.graph_open && active_key.as_ref() == Some(&key);
+                let is_active =
+                    !self.graph_open && !self.plugins.market && active_key.as_ref() == Some(&key);
                 let is_dirty = tab.is_dirty(cx);
                 let title: SharedString = tab.title().into();
                 let close_key = key.clone();
@@ -4179,7 +4396,7 @@ impl NodusRoot {
                     .id(("tab-item", idx))
                     .tab_index(0)
                     .key_context("NodusControl")
-                    .focus(|style| style.bg(self.theme.surface_hover))
+                    .focus(|style| style.border_color(self.theme.focus))
                     .group(group.clone())
                     .tooltip(move |_, cx| {
                         cx.new(|_| crate::app::components::LabelTooltip {
@@ -4195,16 +4412,18 @@ impl NodusRoot {
                             this.close_tab_by_key(&middle_close_key, window, cx);
                         }),
                     )
-                    .h_full()
+                    .h(px(theme::ROW_HEIGHT))
                     .flex_shrink_0()
                     .max_w(px(240.0))
-                    .px(px(12.0))
-                    .border_r_1()
-                    .border_color(theme::active().border)
+                    .pl(px(10.0))
+                    .pr(px(4.0))
+                    .rounded(px(theme::CONTROL_RADIUS))
+                    .border_1()
+                    .border_color(theme::hsla(0., 0., 0., 0.))
                     .bg(if is_active {
-                        theme::active().bg
+                        tab_theme.surface_2
                     } else {
-                        theme::active().surface
+                        tab_theme.shell
                     })
                     .flex()
                     .items_center()
@@ -4219,7 +4438,9 @@ impl NodusRoot {
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.graph_open = false;
-                        this.active_tab = Some(select_key.clone());
+                        this.plugins.leave_market();
+                        this.hide_sidebar_overlay();
+                        this.select_tab(select_key.clone());
                         if let Some(note) = select_key.note() {
                             this.selected_entry = Some(note.as_path().to_path_buf());
                             this.history.visit(note.clone());
@@ -4228,11 +4449,24 @@ impl NodusRoot {
                         this.save_session_state(cx);
                         cx.notify();
                     }))
+                    .child(icon(
+                        if key.note().is_some() {
+                            "file-text"
+                        } else {
+                            "image"
+                        },
+                        14.0,
+                        if is_active {
+                            tab_theme.fg
+                        } else {
+                            tab_theme.dim
+                        },
+                    ))
                     .child(
                         div()
                             .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
+                            .line_clamp(1)
+                            .text_ellipsis()
                             .text_sm()
                             .font_weight(if is_active {
                                 gpui::FontWeight::MEDIUM
@@ -4292,7 +4526,12 @@ impl NodusRoot {
             }))
     }
 
-    fn render_active_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_active_content(
+        &mut self,
+        width: gpui::Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if self.runtime.is_none() {
             return self.render_welcome_screen(cx).into_any_element();
         }
@@ -4322,39 +4561,8 @@ impl NodusRoot {
                         .rounded(px(6.0)),
                 )
                 .into_any_element(),
-            Some(_) if self.split_active => self.render_split_content(cx),
             Some(TabItem::Note(note_tab)) => {
-                let Some(editor) = note_tab.editor.as_ref() else {
-                    return div().into_any_element();
-                };
-                let content = if note_tab.reading {
-                    let document = editor.read(cx).reading_document();
-                    let revision = editor.read(cx).revision();
-                    let root = self
-                        .runtime
-                        .as_ref()
-                        .unwrap()
-                        .workspace
-                        .root()
-                        .to_path_buf();
-                    reading::render(
-                        reading::ReadingView {
-                            note: &note_tab.note,
-                            document: &document,
-                            root: &root,
-                            theme: self.theme,
-                            revision,
-                            scroll: &self.reading_scroll,
-                            callouts: &self.reading_callouts,
-                            font_size: self.preferences.font_size,
-                            line_height: self.preferences.line_height,
-                            max_width: self.preferences.editor_width,
-                        },
-                        cx,
-                    )
-                } else {
-                    editor.clone().into_any_element()
-                };
+                let content = self.render_document(note_tab, width, cx);
                 let backlinks = self
                     .runtime
                     .as_ref()
@@ -4386,7 +4594,7 @@ impl NodusRoot {
                                 .flex_shrink_0()
                                 .border_t_1()
                                 .border_color(self.theme.border)
-                                .bg(self.theme.surface)
+                                .bg(self.theme.bg)
                                 .flex()
                                 .items_center()
                                 .justify_between()
@@ -4452,95 +4660,103 @@ impl NodusRoot {
         }
     }
 
-    fn render_split_content(&self, cx: &mut Context<Self>) -> AnyElement {
-        let primary_editor = self
-            .split_primary
-            .as_ref()
-            .and_then(|key| self.editor_for_tab_key(key));
-        let secondary_editor = self
-            .split_secondary
-            .as_ref()
-            .and_then(|key| self.editor_for_tab_key(key));
-
-        let pane = |id: &'static str, key: Option<TabKey>, editor: Option<Entity<NoteEditor>>| {
-            let editor = editor?;
-            let focus_key = key.clone();
-            Some(
-                div()
-                    .id(id)
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            let Some(key) = focus_key.clone() else {
-                                return;
-                            };
-                            if this.active_tab.as_ref() == Some(&key) {
-                                return;
-                            }
-                            this.active_tab = Some(key);
-                            this.focus_active_editor(window, cx);
-                            this.save_session_state(cx);
-                            cx.notify();
-                        }),
-                    )
-                    .child(editor)
-                    .into_any_element(),
-            )
+    fn render_document(
+        &self,
+        note_tab: &NoteTab,
+        width: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(editor) = note_tab.editor.as_ref() else {
+            return div().into_any_element();
         };
-
-        let primary = pane(
-            "split-pane-primary",
-            self.split_primary.clone(),
-            primary_editor,
-        );
-        let secondary = pane(
-            "split-pane-secondary",
-            self.split_secondary.clone(),
-            secondary_editor,
-        );
-
-        match (primary, secondary) {
-            (Some(p), Some(s)) => {
-                if self.split_vertical {
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .child(p)
-                        .child(
-                            div()
-                                .w(px(1.0))
-                                .h_full()
-                                .flex_shrink_0()
-                                .bg(theme::active().border),
-                        )
-                        .child(s)
-                        .into_any_element()
-                } else {
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .child(p)
-                        .child(
-                            div()
-                                .h(px(1.0))
-                                .w_full()
-                                .flex_shrink_0()
-                                .bg(theme::active().border),
-                        )
-                        .child(s)
-                        .into_any_element()
-                }
-            }
-            (Some(p), None) => p,
-            (None, Some(s)) => s,
-            (None, None) => div().into_any_element(),
+        if note_tab.reading {
+            let document = editor.read(cx).reading_document();
+            let revision = editor.read(cx).revision();
+            let root = self
+                .runtime
+                .as_ref()
+                .unwrap()
+                .workspace
+                .root()
+                .to_path_buf();
+            reading::render(
+                reading::ReadingView {
+                    note: &note_tab.note,
+                    document: &document,
+                    root: &root,
+                    theme: self.theme,
+                    revision,
+                    scroll: &note_tab.reading_scroll,
+                    callouts: &self.reading_callouts,
+                    font_size: self.preferences.font_size,
+                    line_height: self.preferences.line_height,
+                    max_width: self.preferences.editor_width,
+                    pane_width: width,
+                },
+                cx,
+            )
+        } else {
+            editor.clone().into_any_element()
         }
+    }
+
+    fn render_other_pane(
+        &self,
+        width: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> Option<(bool, AnyElement)> {
+        let primary_active = self.active_split_slot()?;
+        let key = if primary_active {
+            &self.split_secondary
+        } else {
+            &self.split_primary
+        };
+        let key = key.as_ref()?.clone();
+        let tab = self.open_tabs.iter().find(|tab| tab.key() == key)?;
+        let content = self.render_document(tab.note()?, width, cx);
+        let header =
+            div()
+                .h(px(theme::HEADER_HEIGHT))
+                .flex_shrink_0()
+                .px(px(12.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .text_sm()
+                .text_color(self.theme.muted)
+                .child(icon("file-text", 14.0, self.theme.dim))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .line_clamp(1)
+                        .text_ellipsis()
+                        .child(tab.title()),
+                )
+                .child(
+                    icon_button_with_tooltip("close-split", "x", "Close split", false, self.theme)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.unsplit_action(&Unsplit, window, cx)
+                        })),
+                );
+        let pane = self
+            .document_panel(width)
+            .id("other-document-pane")
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    this.active_tab = Some(key.clone());
+                    this.focus_active_editor(window, cx);
+                    this.save_session_state(cx);
+                    cx.notify();
+                }),
+            )
+            .child(header)
+            .child(div().flex_1().min_h_0().flex().flex_col().child(content))
+            .child(self.render_status_bar(Some(tab), cx))
+            .into_any_element();
+        Some((primary_active, pane))
     }
 
     fn editor_for_tab_key(&self, tab_key: &TabKey) -> Option<Entity<NoteEditor>> {
@@ -4792,19 +5008,24 @@ impl NodusRoot {
             })
     }
 
-    fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let left_text: SharedString = if let Some(rt) = &self.runtime {
-            format!(
-                "{} notes · {} links",
-                rt.index.note_count(),
-                rt.index.link_count()
-            )
-            .into()
-        } else {
-            "No workspace".into()
-        };
+    fn render_status_bar(&self, tab: Option<&TabItem>, cx: &mut Context<Self>) -> impl IntoElement {
+        let left_text: SharedString =
+            if tab.is_some_and(|t| Some(&t.key()) != self.active_tab.as_ref()) {
+                "".into()
+            } else if let Some(rt) = &self.runtime {
+                let notes = rt.index.note_count();
+                let links = rt.index.link_count();
+                format!(
+                    "{notes} note{} · {links} link{}",
+                    if notes == 1 { "" } else { "s" },
+                    if links == 1 { "" } else { "s" }
+                )
+                .into()
+            } else {
+                "No workspace".into()
+            };
 
-        let right_text: SharedString = match self.active_tab_item() {
+        let right_text: SharedString = match tab {
             Some(TabItem::Note(nt)) if nt.disk_missing => {
                 "Missing on disk - text retained in Recovery and Trash".into()
             }
@@ -4845,7 +5066,7 @@ impl NodusRoot {
 
         // Save-state dot mirrors the status word (Conflict / Unsaved /
         // Saved) so the state reads at a glance without parsing text.
-        let save_dot = match self.active_tab_item() {
+        let save_dot = match tab {
             Some(TabItem::Note(nt)) if !nt.reading => {
                 let dirty = nt
                     .editor
@@ -4864,18 +5085,24 @@ impl NodusRoot {
 
         div()
             .h(px(theme::STATUS_BAR_HEIGHT))
+            .flex_shrink_0()
             .px(px(12.0))
-            .bg(theme::active().surface)
-            .border_t_1()
-            .border_color(theme::active().border)
             .flex()
             .items_center()
             .justify_between()
             .text_xs()
             .text_color(theme::active().muted)
-            .child(left_text)
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
+                    .line_clamp(1)
+                    .text_ellipsis()
+                    .child(left_text),
+            )
+            .child(
+                div()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap(px(6.0))
@@ -4889,7 +5116,13 @@ impl NodusRoot {
                                 .flex_shrink_0(),
                         )
                     })
-                    .child(right_text),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .line_clamp(1)
+                            .text_ellipsis()
+                            .child(right_text),
+                    ),
             )
     }
 
@@ -4998,6 +5231,7 @@ impl NodusRoot {
                 ModalKind::LinkDiscovery { note } => self.render_link_discovery(&note, cx),
                 ModalKind::MentionDestination { note, mention } => self.render_mention_destination(&note, &mention, cx),
                 ModalKind::Settings => self.render_settings(cx),
+                ModalKind::ThemePicker { results, selected, scroll } => self.render_theme_picker(&results, selected, scroll, cx),
                 ModalKind::Bookmarks => self.render_bookmarks(cx),
                 ModalKind::ResumeLoading { .. } => self.panel_shell("Resume my thinking", "Reading your working context…".into(), cx).child(div().text_sm().child("You can close this panel while your notes are being read.")).into_any_element(),
                 ModalKind::ResumeChanged => self.panel_shell("Resume my thinking", "Your notes changed while reading context".into(), cx).child(secondary_button("resume-retry", "Refresh context", self.theme).on_click(cx.listener(|this, _, window, cx| this.open_resume(&OpenResume, window, cx)))).into_any_element(),

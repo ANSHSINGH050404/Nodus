@@ -448,7 +448,6 @@ impl NodusRoot {
                 self.dismiss_modal(window, cx);
                 self.quick_switcher_filter.clear();
                 self.quick_switcher_selected = 0;
-                self.reading_scroll.scroll_to_item(0);
                 self.open_note_internal(note_id, false, true, cx);
                 self.focus_active_editor(window, cx);
                 self.save_session_state(cx);

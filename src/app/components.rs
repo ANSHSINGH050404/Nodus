@@ -211,7 +211,7 @@ pub fn primary_button(
         .items_center()
         .justify_center()
         .rounded(px(theme::CONTROL_RADIUS))
-        .bg(theme.accent)
+        .bg(theme.button_bg)
         .text_sm()
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(theme.accent_fg)

@@ -111,6 +111,7 @@ pub struct NoteTab {
     pub disk_missing: bool,
     pub editor_mode: EditorMode,
     pub reading: bool,
+    pub reading_scroll: gpui::ScrollHandle,
     pub cursor: usize,
     pub scroll_y: f32,
     pub conflict: Option<ConflictState>,
@@ -465,6 +466,11 @@ pub enum ModalKind {
         brief: crate::resume::ResumeBrief,
     },
     Settings,
+    ThemePicker {
+        results: Vec<&'static crate::themes::ThemeEntry>,
+        selected: usize,
+        scroll: gpui::ScrollHandle,
+    },
     Bookmarks,
     Properties {
         note: NoteId,

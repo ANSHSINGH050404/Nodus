@@ -5,6 +5,7 @@
 //! WikiLinks, inline code, emphasis) and produces contiguous styled spans for
 //! every line. Reading mode uses the separate document parser.
 
+use super::code::{Code, Token};
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -17,6 +18,7 @@ pub enum Role {
     Link,
     WikiLink,
     Code,
+    Fenced(Token),
     Quote,
     Success,
     Danger,
@@ -103,7 +105,7 @@ pub fn highlight_line(line: &str) -> HighlightedLine {
 #[derive(Default)]
 struct State {
     in_frontmatter: bool,
-    fence: Option<(char, usize)>,
+    fence: Option<(char, usize, Code)>,
 }
 
 impl State {
@@ -121,17 +123,26 @@ impl State {
             return plain(line, Style::new(Role::Muted));
         }
 
-        if let Some((fence_char, fence_len)) = self.fence {
-            let run = trimmed.chars().take_while(|ch| *ch == fence_char).count();
-            let closing = run >= fence_len && trimmed[run..].trim().is_empty();
+        if let Some((fence_char, fence_len, code)) = &mut self.fence {
+            let run = trimmed.chars().take_while(|ch| *ch == *fence_char).count();
+            let closing = run >= *fence_len && trimmed[run..].trim().is_empty();
             if closing {
                 self.fence = None;
                 return plain(line, Style::new(Role::Muted));
             }
-            return plain(line, Style::new(Role::Code).background());
+            return HighlightedLine {
+                base: Style::new(Role::Code).background(),
+                spans: code
+                    .line(line)
+                    .map(|(range, token)| Span {
+                        range,
+                        style: Style::new(Role::Fenced(token)).background(),
+                    })
+                    .collect(),
+            };
         }
         if let Some((fence_char, fence_len)) = opening_fence(trimmed) {
-            self.fence = Some((fence_char, fence_len));
+            self.fence = Some((fence_char, fence_len, Code::new(&trimmed[fence_len..])));
             return plain(line, Style::new(Role::Muted));
         }
 

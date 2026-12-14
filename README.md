@@ -117,7 +117,7 @@ or run repository code.
 
 ### Built-in plugins
 
-Open **Plugin marketplace** from the left rail or the command palette.
+Open **Plugins** from the sidebar or **Plugin marketplace** from the command palette.
 Choose **View details**, install on this device, then choose **Enable here**
 and review workspace access. Each workspace starts with all plugins disabled.
 Use **Installed** to disable a plugin here or uninstall it across workspaces.
@@ -240,22 +240,24 @@ Preview keeps their source editable.
 
 ## Color themes
 
-Nodus ships with several themes you can cycle through with `Ctrl/Cmd+T`:
+Open **Settings → Appearance → Theme** to search the 47 built-in
+[OpenCode Rune themes](https://github.com/anomalyco/opencode-rune/tree/ff194298891b4ece852afba504eb5726ad48d4bc/apps/desktop/assets)
+and seven **Classic** themes. Hover or use the arrow keys to preview a theme.
+Click or press Enter to save it, or press Escape to cancel. `Ctrl/Cmd+T`
+cycles through the themes.
 
-- **System** — follows the operating system's light or dark appearance (default)
-- **Nodus** — charcoal surfaces with the amber brand accent
-- **Light** — warm paper surfaces with a darker amber accent
-- **Dark** — neutral graphite with violet accent
-- **Nord** — arctic blue-grey
-- **Dracula** — dark purple/pink
-- **Catppuccin Mocha** — warm brown/mauve
-- **One Dark** — Atom-style dark
+New profiles start with **OpenCode** and the **Dark** color scheme. Choose
+**System** to follow your desktop or **Light** to keep a light appearance.
+Classic themes keep their original colors and fixed appearance. Nodus remembers
+your scheme when you switch back to Rune. **Increase contrast** applies to both
+collections and starts off.
 
-Settings also controls editor font size, line height, and the centered editor
-column width. Source, Live Preview, and Reading mode use the same typography
-preferences, and per-note cursor and scroll positions are restored on launch.
-
-The theme toggle button (palette icon) sits in the header next to the graph view button.
+Nodus bundles [Inter and OpenMono](https://github.com/anomalyco/opencode-rune/tree/ff194298891b4ece852afba504eb5726ad48d4bc/apps/desktop/assets/fonts)
+for offline use. Inter is used for the interface and Markdown prose. OpenMono
+is used for source mode and code. The default reading column is 696 px wide,
+with 14 px prose and 13 px code. Adjust font size, line height, and width in
+**Settings**. **Reset typography** restores these defaults while keeping your
+chosen colors.
 
 The graph lays out linked notes with a settling animation and stops repainting
 when it is still. Click a note to trace its links, drag a note to arrange the
@@ -265,9 +267,10 @@ open it. Arrow keys move the selection and Escape clears it.
 
 ## Split panes
 
-Open a note in two panes side-by-side (vertical split) or stacked (horizontal split).
-Splitting uses the active note and the next open note tab. Opening another note
-replaces the pane you last focused, and clicking a pane focuses it:
+Open two note tabs, then split the editor to see them side by side or stacked.
+When space is tight, side-by-side panes stack automatically and return to their
+original layout when the window widens. Each note keeps its own reading position.
+Click a pane to focus it. Opening another note replaces the focused pane.
 
 - `Ctrl/Cmd+\` — split vertically
 - `Ctrl/Cmd+-` — split horizontally
@@ -363,7 +366,7 @@ questions and ideas. By participating, you agree to the
 
 ## License
 
-MIT. Math renderer and font notices are in `resources/licenses/`. New packages
+MIT. Math renderer, OpenCode Rune, and font notices are in `resources/licenses/`. New packages
 include those notices and the Nodus license in their licenses directory.
 
 ## Recovery, connections, and daily notes (0.2.2)
@@ -380,9 +383,9 @@ Users upgrading from 0.2.0 or 0.2.1 must download and install 0.2.2 once because
 
 ## Settings and workspace tools (0.2.3)
 
-Open **Settings** from the header or Ctrl/Cmd+, to change the persisted theme, editor font size, line height, and centered editor width, reach daily-note settings, view shortcuts, inspect recovery, and check for updates.
+Open **Settings** from the sidebar or press `Ctrl/Cmd+,` to change the theme and typography, reach daily-note settings, view shortcuts, inspect recovery, and check for updates.
 
-Open **Bookmarks** from the header or Ctrl/Cmd+Shift+M to save the active note, selected folder, or current workspace search. Bookmarks are stored per workspace.
+Open **Bookmarks** from the sidebar or press `Ctrl/Cmd+Shift+M` to save the active note, selected folder, or current workspace search. Bookmarks are stored per workspace.
 
 Renaming or moving a Markdown note opens a preview of incoming WikiLink changes. Confirm to apply the checked changes and preserve note history. Local Markdown links, reference definitions, and image paths are adjusted when renaming or moving notes. Folder and attachment renames or moves are refused when they would break note links; move Markdown notes individually to use the rewrite preview.
 

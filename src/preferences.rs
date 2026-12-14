@@ -5,31 +5,39 @@ use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
 use crate::notes::{NoteId, is_safe_file_name};
+use crate::themes::{self, ColorScheme, DEFAULT_THEME};
 
-pub const THEME_NAMES: [&str; 8] = [
-    "System",
-    "Nodus",
-    "Light",
-    "Dark",
-    "Nord",
-    "Dracula",
-    "Catppuccin Mocha",
-    "One Dark",
-];
+fn read_theme_id<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let saved = String::deserialize(deserializer)?;
+    // Older versions saved a display name. Only Classic palettes existed then.
+    Ok(themes::CATALOG
+        .iter()
+        .find(|t| t.id == saved || (t.fixed_scheme().is_some() && t.name == saved))
+        .map_or(DEFAULT_THEME, |t| &t.id)
+        .to_owned())
+}
 
 pub const MIN_FONT_SIZE: f32 = 12.0;
 pub const MAX_FONT_SIZE: f32 = 28.0;
+pub const DEFAULT_FONT_SIZE: f32 = 14.0;
 pub const MIN_LINE_HEIGHT: f32 = 1.2;
 pub const MAX_LINE_HEIGHT: f32 = 2.2;
 pub const DEFAULT_LINE_HEIGHT: f32 = 1.6;
 pub const MIN_EDITOR_WIDTH: f32 = 480.0;
 pub const MAX_EDITOR_WIDTH: f32 = 1600.0;
-pub const DEFAULT_EDITOR_WIDTH: f32 = 860.0;
+pub const DEFAULT_EDITOR_WIDTH: f32 = 696.0;
+const TYPOGRAPHY_VERSION: u8 = 1;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
-    pub theme_name: String,
+    #[serde(alias = "theme_name", deserialize_with = "read_theme_id")]
+    pub theme_id: String,
+    pub color_scheme: ColorScheme,
+    pub increase_contrast: bool,
+    /// Missing on older profiles. Only upgrade old defaults once.
+    #[serde(default)]
+    pub typography_version: u8,
     pub font_size: f32,
     /// Line-height multiplier for Source, Live Preview, and reading text.
     pub line_height: f32,
@@ -40,8 +48,11 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            theme_name: "System".into(),
-            font_size: 15.0,
+            theme_id: DEFAULT_THEME.into(),
+            color_scheme: ColorScheme::default(),
+            increase_contrast: false,
+            typography_version: TYPOGRAPHY_VERSION,
+            font_size: DEFAULT_FONT_SIZE,
             line_height: DEFAULT_LINE_HEIGHT,
             editor_width: DEFAULT_EDITOR_WIDTH,
         }
@@ -49,9 +60,16 @@ impl Default for Preferences {
 }
 
 impl Preferences {
+    pub fn reset_typography(&mut self) {
+        self.font_size = DEFAULT_FONT_SIZE;
+        self.line_height = DEFAULT_LINE_HEIGHT;
+        self.editor_width = DEFAULT_EDITOR_WIDTH;
+        self.typography_version = TYPOGRAPHY_VERSION;
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            THEME_NAMES.contains(&self.theme_name.as_str()),
+            themes::find(&self.theme_id).is_some(),
             "Choose one of the available themes"
         );
         ensure!(
@@ -72,12 +90,22 @@ impl Preferences {
     }
 
     pub fn normalized(mut self) -> Self {
-        if !THEME_NAMES.contains(&self.theme_name.as_str()) {
-            self.theme_name = "System".into();
+        if self.typography_version == 0 {
+            if self.font_size == 15.0 {
+                self.font_size = DEFAULT_FONT_SIZE;
+            }
+            if self.editor_width == 860.0 {
+                self.editor_width = DEFAULT_EDITOR_WIDTH;
+            }
+            // The previous 1.6 line-height default is unchanged.
+            self.typography_version = TYPOGRAPHY_VERSION;
+        }
+        if themes::find(&self.theme_id).is_none() {
+            self.theme_id = DEFAULT_THEME.into();
         }
         if !self.font_size.is_finite() || !(MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&self.font_size)
         {
-            self.font_size = 15.0;
+            self.font_size = DEFAULT_FONT_SIZE;
         }
         if !self.line_height.is_finite()
             || !(MIN_LINE_HEIGHT..=MAX_LINE_HEIGHT).contains(&self.line_height)
@@ -166,7 +194,7 @@ mod tests {
     fn preferences_normalize_old_or_invalid_values() {
         assert!(
             Preferences {
-                theme_name: "Unknown".into(),
+                theme_id: "Unknown".into(),
                 font_size: 200.0,
                 ..Preferences::default()
             }
@@ -175,7 +203,7 @@ mod tests {
         );
         assert_eq!(
             Preferences {
-                theme_name: "Unknown".into(),
+                theme_id: "Unknown".into(),
                 font_size: f32::NAN,
                 ..Preferences::default()
             }
@@ -183,7 +211,81 @@ mod tests {
             Preferences::default()
         );
         let legacy: Preferences = serde_json::from_str("{}").unwrap();
-        assert_eq!(legacy, Preferences::default());
+        assert_eq!(legacy.normalized(), Preferences::default());
+    }
+
+    #[test]
+    fn old_theme_names_keep_their_original_palette_and_custom_typography() {
+        for entry in themes::matching("Classic") {
+            let prefs: Preferences = serde_json::from_value(serde_json::json!({
+                "theme_name": entry.name, "font_size": 18.0
+            }))
+            .unwrap();
+            assert_eq!(prefs.theme_id, entry.id);
+            assert_eq!(prefs.font_size, 18.0);
+            assert_eq!(prefs.color_scheme, ColorScheme::Dark);
+        }
+        for old in ["System", "Unknown"] {
+            let prefs: Preferences =
+                serde_json::from_value(serde_json::json!({"theme_name": old})).unwrap();
+            assert_eq!(prefs.normalized(), Preferences::default());
+        }
+    }
+
+    #[test]
+    fn old_defaults_migrate_once_and_reset_preserves_appearance() {
+        let old: Preferences = serde_json::from_str(
+            r#"{
+            "theme_id":"rune:nord", "color_scheme":"system", "increase_contrast":true,
+            "font_size":18.0, "line_height":1.8, "editor_width":860.0
+        }"#,
+        )
+        .unwrap();
+        let mut prefs = old.normalized();
+        assert_eq!(prefs.font_size, 18.0);
+        assert_eq!(prefs.line_height, 1.8);
+        assert_eq!(prefs.editor_width, 696.0);
+        prefs.font_size = 15.0;
+        prefs.editor_width = 860.0;
+        let saved = serde_json::to_string(&prefs).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Preferences>(&saved)
+                .unwrap()
+                .normalized(),
+            prefs
+        );
+        prefs.reset_typography();
+        assert_eq!(
+            (prefs.font_size, prefs.line_height, prefs.editor_width),
+            (14.0, 1.6, 696.0)
+        );
+        assert_eq!(prefs.theme_id, "rune:nord");
+        assert_eq!(prefs.color_scheme, ColorScheme::System);
+        assert!(prefs.increase_contrast);
+        let old: Preferences =
+            serde_json::from_str(r#"{"font_size":15,"editor_width":880}"#).unwrap();
+        let upgraded = old.normalized();
+        assert_eq!((upgraded.font_size, upgraded.editor_width), (14.0, 880.0));
+    }
+
+    #[test]
+    fn theme_identity_scheme_and_contrast_round_trip() {
+        for entry in themes::CATALOG.iter() {
+            let prefs = Preferences {
+                theme_id: entry.id.clone(),
+                color_scheme: ColorScheme::Light,
+                increase_contrast: true,
+                ..Preferences::default()
+            };
+            prefs.validate().unwrap();
+            let saved = serde_json::to_string(&prefs).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Preferences>(&saved)
+                    .unwrap()
+                    .normalized(),
+                prefs
+            );
+        }
     }
 
     #[test]

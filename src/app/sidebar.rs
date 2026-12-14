@@ -1,4 +1,4 @@
-//! Workspace rail and sidebar: file explorer, search, tags, and entry actions.
+//! Workspace navigation, file explorer, search, tags, and entry actions.
 
 use std::path::PathBuf;
 
@@ -16,7 +16,7 @@ use crate::app::{
     state::{
         ModalKind, SidebarMode, TreeRow, TreeRowInteraction, filter_tree, finish_tree_interaction,
     },
-    theme::{Theme, hsla},
+    theme::{self, Theme, hsla},
 };
 use crate::workspace::FileKind;
 
@@ -44,40 +44,140 @@ impl NodusRoot {
     }
 }
 
+// Preserve the docked preference while the sidebar is a temporary overlay.
+pub(super) fn needs_overlay(width: f32, viewport: f32) -> bool {
+    viewport - width - theme::PANEL_GAP * 2.0 < theme::MIN_CONTENT_WIDTH
+}
+
+impl NodusRoot {
+    pub(super) fn sidebar_visible(&self) -> bool {
+        self.sidebar_overlay.unwrap_or(self.sidebar_open)
+    }
+
+    pub(super) fn hide_sidebar_overlay(&mut self) {
+        if let Some(open) = &mut self.sidebar_overlay {
+            *open = false;
+        }
+    }
+}
+
 pub fn render_sidebar(
     root: &mut NodusRoot,
     window: &mut Window,
     cx: &mut Context<NodusRoot>,
 ) -> impl IntoElement {
-    let width = fitted_sidebar_width(root.sidebar_width, f32::from(window.viewport_size().width));
+    let t = root.theme;
+    let overlay = root.sidebar_overlay.is_some();
+    let width = root
+        .sidebar_width
+        .min((f32::from(window.viewport_size().width) - 32.0).max(1.0));
     let has_workspace = root.runtime.is_some();
     let mode = root.sidebar_mode;
-
+    let mode_button = |id, target, glyph, label, cx: &mut Context<NodusRoot>| {
+        nav_button(
+            id,
+            glyph,
+            label,
+            mode == target && !root.graph_open && !root.plugins.market,
+            t,
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            if this.graph_open {
+                this.graph_open = false;
+                this.save_session_state(cx);
+                this.focus_active_editor(window, cx);
+            }
+            this.plugins.leave_market();
+            this.set_sidebar_mode(target, window, cx);
+        }))
+    };
+    let nav = div()
+        .flex()
+        .flex_col()
+        .gap(px(3.0))
+        .child(mode_button(
+            "nav-files",
+            SidebarMode::Files,
+            "folder",
+            "Files",
+            cx,
+        ))
+        .child(mode_button(
+            "nav-search",
+            SidebarMode::Search,
+            "search",
+            "Search",
+            cx,
+        ))
+        .child(mode_button(
+            "nav-tags",
+            SidebarMode::Tags,
+            "tag",
+            "Tags",
+            cx,
+        ))
+        .child(
+            nav_button("nav-graph", "network", "Graph", root.graph_open, t).on_click(
+                cx.listener(|this, _, window, cx| this.toggle_graph(&ToggleGraph, window, cx)),
+            ),
+        );
+    let footer = div()
+        .flex()
+        .flex_col()
+        .gap(px(3.0))
+        .child(
+            nav_button("nav-bookmarks", "bookmark", "Bookmarks", false, t)
+                .on_click(cx.listener(|this, _, window, cx| this.show_bookmarks(window, cx))),
+        )
+        .child(
+            nav_button("nav-plugins", "plugins", "Plugins", root.plugins.market, t).on_click(
+                cx.listener(|this, _, window, cx| {
+                    this.hide_sidebar_overlay();
+                    this.toggle_market(window, cx);
+                }),
+            ),
+        )
+        .child(
+            nav_button("nav-settings", "settings", "Settings", false, t)
+                .on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))),
+        );
     div()
         .flex()
         .h_full()
         .flex_shrink_0()
-        .child(render_activity_rail(root, mode, cx))
-        .when(root.sidebar_open, |el| {
+        .child(
+            div()
+                .id("workspace-sidebar")
+                .w(px(width))
+                .h_full()
+                .bg(t.shell)
+                .py(px(6.0))
+                .px(px(8.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .when(overlay, |el| {
+                    el.occlude()
+                        .rounded(px(theme::PANEL_RADIUS))
+                        .shadow_lg()
+                        .border_1()
+                        .border_color(t.border)
+                })
+                .when(has_workspace, |el| {
+                    el.child(nav)
+                        .child(render_sidebar_header(root, mode, has_workspace, cx))
+                })
+                .child(render_sidebar_body(root, mode, cx))
+                .child(footer),
+        )
+        .when(!overlay, |el| {
             el.child(
                 div()
-                    .w(px(width))
-                    .h_full()
-                    .bg(root.theme.surface)
-                    .border_r_1()
-                    .border_color(root.theme.border)
-                    .flex()
-                    .flex_col()
-                    .child(render_sidebar_header(root, mode, has_workspace, cx))
-                    .child(render_sidebar_body(root, mode, cx)),
-            )
-            .child(
-                div()
                     .id("sidebar-resizer")
-                    .w(px(crate::app::theme::SPACE_1))
+                    .w(px(theme::PANEL_GAP))
                     .h_full()
                     .cursor_col_resize()
-                    .hover(|s| s.bg(root.theme.accent_dim))
+                    .hover(|s| s.bg(t.accent_dim))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
@@ -89,66 +189,36 @@ pub fn render_sidebar(
         })
 }
 
-fn render_activity_rail(
-    root: &NodusRoot,
-    mode: SidebarMode,
-    cx: &mut Context<NodusRoot>,
-) -> impl IntoElement {
-    let theme = root.theme;
-    let mode_button = |id, target, glyph, label| {
-        icon_button_with_tooltip(id, glyph, label, root.sidebar_open && mode == target, theme)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.set_sidebar_mode(target, window, cx);
-            }))
-    };
+fn nav_button(
+    id: &'static str,
+    glyph: &'static str,
+    label: &'static str,
+    selected: bool,
+    t: Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let color = if selected { t.fg } else { t.dim };
     div()
-        .w(px(crate::app::theme::RAIL_WIDTH))
-        .h_full()
-        .px(px(6.0))
-        .py(px(8.0))
-        .bg(theme.surface)
+        .id(id)
+        .tab_index(0)
+        .key_context("NodusControl")
+        .h(px(theme::ROW_HEIGHT))
+        .flex_shrink_0()
+        .px(px(8.0))
         .flex()
-        .flex_col()
         .items_center()
-        .gap(px(6.0))
-        .child(mode_button(
-            "rail-files",
-            SidebarMode::Files,
-            "folder",
-            "Files",
-        ))
-        .child(mode_button(
-            "rail-search",
-            SidebarMode::Search,
-            "search",
-            "Search notes",
-        ))
-        .child(mode_button("rail-tags", SidebarMode::Tags, "tag", "Tags"))
-        .child(
-            icon_button_with_tooltip("rail-graph", "network", "Graph", root.graph_open, theme)
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.toggle_graph(&ToggleGraph, window, cx)),
-                ),
-        )
-        .child(div().flex_1())
-        .child(
-            icon_button_with_tooltip(
-                "rail-marketplace",
-                "plugins",
-                "Plugin marketplace",
-                root.plugins.market,
-                theme,
-            )
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_market(window, cx))),
-        )
-        .child(
-            icon_button_with_tooltip("rail-bookmarks", "bookmark", "Bookmarks", false, theme)
-                .on_click(cx.listener(|this, _, window, cx| this.show_bookmarks(window, cx))),
-        )
-        .child(
-            icon_button_with_tooltip("rail-settings", "settings", "Settings", false, theme)
-                .on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))),
-        )
+        .gap(px(8.0))
+        .rounded(px(theme::CONTROL_RADIUS))
+        .border_1()
+        .border_color(hsla(0., 0., 0., 0.))
+        .focus(|s| s.border_color(t.focus))
+        .when(selected, |el| el.bg(t.row_active))
+        .hover(|s| s.bg(t.surface_hover).text_color(t.fg))
+        .text_sm()
+        .when(selected, |el| el.font_weight(super::typography::MEDIUM))
+        .text_color(color)
+        .cursor_pointer()
+        .child(icon(glyph, 16.0, color))
+        .child(label)
 }
 
 fn render_sidebar_header(
@@ -158,25 +228,26 @@ fn render_sidebar_header(
     cx: &mut Context<NodusRoot>,
 ) -> impl IntoElement {
     let heading = match mode {
-        SidebarMode::Files => "Files",
-        SidebarMode::Search => "Search",
-        SidebarMode::Tags => "Tags",
+        SidebarMode::Files => "Explorer",
+        SidebarMode::Search => "Workspace search",
+        SidebarMode::Tags => "All tags",
     };
     let refresh_angle = root.refresh_spin_angle();
 
     div()
-        .h(px(crate::app::theme::HEADER_HEIGHT))
-        .px(px(12.0))
-        .border_b_1()
-        .border_color(root.theme.border)
+        .h(px(30.0))
+        .flex_shrink_0()
+        .pl(px(8.0))
         .flex()
         .items_center()
         .justify_between()
         .child(
             div()
-                .text_xs()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(root.theme.muted)
+                .min_w_0()
+                .truncate()
+                .text_size(px(12.0))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(root.theme.dim)
                 .child(heading),
         )
         .child(div().flex().items_center().gap(px(2.0)).when(
@@ -195,6 +266,7 @@ fn render_sidebar_header(
                                 false,
                                 root.theme,
                             )
+                            .size(px(26.0))
                             .on_click(cx.listener(
                                 |this, _, window, cx| {
                                     this.open_new_note_modal(&NewNote, window, cx);
@@ -209,6 +281,7 @@ fn render_sidebar_header(
                                 false,
                                 root.theme,
                             )
+                            .size(px(26.0))
                             .on_click(cx.listener(
                                 |this, _, window, cx| {
                                     this.open_new_folder_modal(&NewFolder, window, cx);
@@ -223,6 +296,7 @@ fn render_sidebar_header(
                                 root.file_filter_open || !root.file_filter.is_empty(),
                                 root.theme,
                             )
+                            .size(px(26.0))
                             .on_click(cx.listener(
                                 |this, _, window, cx| this.toggle_file_filter(window, cx),
                             )),
@@ -240,6 +314,7 @@ fn render_sidebar_header(
                                 refresh_angle,
                                 root.theme,
                             )
+                            .size(px(26.0))
                             .on_click(cx.listener(
                                 |this, _, window, cx| {
                                     this.refresh_workspace(&RefreshWorkspace, window, cx);
@@ -598,10 +673,7 @@ fn render_tree_row(
                 theme.muted
             },
         ),
-        FileKind::Note => (
-            "file-text",
-            if is_active { theme.accent } else { theme.muted },
-        ),
+        FileKind::Note => ("file-text", if is_active { theme.fg } else { theme.dim }),
         FileKind::Image => ("image", theme.link),
         FileKind::Other => ("file", theme.dim),
     };
@@ -649,16 +721,18 @@ fn render_tree_row(
         })
         .group(group.clone())
         .w_full()
-        .rounded(px(4.0))
-        .h(px(crate::app::theme::ROW_HEIGHT))
+        .rounded(px(theme::CONTROL_RADIUS))
+        .h(px(theme::ROW_HEIGHT))
         .pl(indent)
         .pr(px(8.0))
         .flex()
         .items_center()
         .gap(px(6.0))
         .cursor_pointer()
-        .bg(if (is_drag_target && can_drop_on) || is_active {
+        .bg(if is_drag_target && can_drop_on {
             theme.accent_soft
+        } else if is_active {
+            theme.row_active
         } else if is_selected {
             theme.surface_2
         } else {
@@ -738,22 +812,23 @@ fn render_tree_row(
         } else {
             div().w(px(12.0)).into_any_element()
         })
-        .child(icon(icon_name, 14.0, icon_color))
+        .child(icon(icon_name, 16.0, icon_color))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
+                .line_clamp(1)
+                .text_ellipsis()
                 .text_sm()
                 .font_weight(if is_active || kind == FileKind::Folder {
-                    gpui::FontWeight::MEDIUM
+                    super::typography::MEDIUM
                 } else {
-                    gpui::FontWeight::NORMAL
+                    super::typography::REGULAR
                 })
-                .text_color(if kind == FileKind::Other && !is_active {
-                    theme.muted
-                } else {
+                .text_color(if is_active || is_selected {
                     theme.fg
+                } else {
+                    theme.dim
                 })
                 .child(display_name),
         )
@@ -790,23 +865,17 @@ fn render_tree_row(
         .when(is_drag_source, |el| el.opacity(0.5))
 }
 
-// Fit the current window without replacing the user's saved panel width.
-pub(super) fn fitted_sidebar_width(preferred: f32, viewport: f32) -> f32 {
-    use crate::app::theme::{MIN_CONTENT_WIDTH, RAIL_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH};
-    preferred
-        .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
-        .min((viewport - RAIL_WIDTH - MIN_CONTENT_WIDTH).max(SIDEBAR_MIN_WIDTH))
-}
-
 #[cfg(test)]
 mod layout_tests {
-    use super::fitted_sidebar_width;
+    use super::needs_overlay;
 
     #[test]
-    fn compact_windows_leave_room_for_the_note_without_losing_panel_preferences() {
-        assert_eq!(fitted_sidebar_width(232.0, 720.0), 196.0);
-        assert_eq!(fitted_sidebar_width(232.0, 1280.0), 232.0);
-        assert_eq!(fitted_sidebar_width(480.0, 1280.0), 480.0);
-        assert_eq!(fitted_sidebar_width(232.0, 480.0), 180.0);
+    fn temporary_sidebar_keeps_at_least_480_pixels_for_the_note() {
+        assert!(!needs_overlay(240.0, 1280.0));
+        assert!(!needs_overlay(240.0, 900.0));
+        assert!(!needs_overlay(240.0, 736.0));
+        assert!(needs_overlay(240.0, 735.0));
+        assert!(needs_overlay(480.0, 900.0));
+        assert!(needs_overlay(180.0, 480.0));
     }
 }

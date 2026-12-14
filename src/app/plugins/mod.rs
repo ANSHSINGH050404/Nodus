@@ -323,11 +323,11 @@ impl NodusRoot {
 
     pub(super) fn plugin_area_width(&self, window: &Window) -> Pixels {
         let view = f32::from(window.viewport_size().width);
-        let width = if self.sidebar_open {
-            sidebar::fitted_sidebar_width(self.sidebar_width, view) + theme::SPACE_1
+        let width = if self.sidebar_open && self.sidebar_overlay.is_none() {
+            self.sidebar_width
         } else {
             0.
         };
-        px((view - theme::RAIL_WIDTH - width).max(1.))
+        px((view - width - theme::PANEL_GAP * 2.0 - 2.0).max(1.))
     }
 }

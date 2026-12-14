@@ -612,6 +612,7 @@ impl Render for TextField {
             .h(px(theme::CONTROL_HEIGHT))
             .px(px(10.0))
             .py(px(6.0))
+            .overflow_hidden()
             .flex()
             .items_center()
             .rounded(px(theme::CONTROL_RADIUS))
@@ -622,7 +623,7 @@ impl Render for TextField {
             })
             .border_1()
             .border_color(if focused {
-                theme::active().accent
+                theme::active().focus
             } else {
                 theme::active().border_strong
             })

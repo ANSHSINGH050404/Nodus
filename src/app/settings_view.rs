@@ -1,7 +1,7 @@
 use super::*;
 use crate::preferences::{
-    DEFAULT_EDITOR_WIDTH, DEFAULT_LINE_HEIGHT, MAX_EDITOR_WIDTH, MAX_FONT_SIZE, MAX_LINE_HEIGHT,
-    MIN_EDITOR_WIDTH, MIN_FONT_SIZE, MIN_LINE_HEIGHT, Preferences,
+    DEFAULT_EDITOR_WIDTH, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT, MAX_EDITOR_WIDTH, MAX_FONT_SIZE,
+    MAX_LINE_HEIGHT, MIN_EDITOR_WIDTH, MIN_FONT_SIZE, MIN_LINE_HEIGHT, Preferences,
 };
 
 impl NodusRoot {
@@ -47,8 +47,7 @@ impl NodusRoot {
             );
             return false;
         }
-        self.theme = theme::resolve(&preferences.theme_name, self.system_is_light);
-        theme::set_active(self.theme);
+        // The root resolves colors at render time, including any temporary preview.
         for tab in &self.open_tabs {
             if let Some(editor) = tab.note().and_then(|note| note.editor.as_ref()) {
                 editor.update(cx, |editor, cx| {
@@ -119,6 +118,16 @@ impl NodusRoot {
         self.apply_preferences(preferences, cx);
     }
 
+    fn reset_typography(&mut self, cx: &mut Context<Self>) {
+        let mut preferences = self.preferences.clone();
+        preferences.reset_typography();
+        if self.apply_preferences(preferences, cx) {
+            self.settings_font_field.update(cx, |field, cx| {
+                field.set_text(format_font_size(DEFAULT_FONT_SIZE), false, cx)
+            });
+        }
+    }
+
     /// Render appearance and editor typography.
     fn render_appearance_card(&self, cx: &mut Context<Self>) -> gpui::Div {
         let theme = self.theme;
@@ -129,61 +138,8 @@ impl NodusRoot {
         let can_width_dec = self.preferences.editor_width > MIN_EDITOR_WIDTH + f32::EPSILON;
         let can_width_inc = self.preferences.editor_width < MAX_EDITOR_WIDTH - f32::EPSILON;
 
-        let mut theme_chips: Vec<AnyElement> = Vec::new();
-        let system_selected = self.preferences.theme_name == theme::SYSTEM_THEME;
-        theme_chips.push(
-            render_theme_chip(0, theme::SYSTEM_THEME, self.theme, system_selected, theme)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let mut preferences = this.preferences.clone();
-                    preferences.theme_name = theme::SYSTEM_THEME.to_string();
-                    this.apply_preferences(preferences, cx);
-                }))
-                .into_any_element(),
-        );
-        for (index, (name, candidate)) in theme::ALL_THEMES.iter().enumerate() {
-            let selected = self.preferences.theme_name == *name;
-            let chosen_name = (*name).to_string();
-            theme_chips.push(
-                render_theme_chip(index + 1, name, *candidate, selected, theme)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let mut preferences = this.preferences.clone();
-                        preferences.theme_name = chosen_name.clone();
-                        this.apply_preferences(preferences, cx);
-                    }))
-                    .into_any_element(),
-            );
-        }
-
         settings_card(theme)
-            .child(
-                div()
-                    .px(px(12.0))
-                    .py(px(10.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(theme.fg)
-                                    .child("Theme"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted)
-                                    .child("Applied across editor and panels"),
-                            ),
-                    )
-                    .child(div().grid().grid_cols(2).gap(px(6.0)).children(theme_chips)),
-            )
+            .child(self.render_theme_controls(cx))
             .child(settings_divider(theme))
             .child(
                 div()
@@ -205,13 +161,13 @@ impl NodusRoot {
                                     .text_sm()
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(theme.fg)
-                                    .child("Editor font size"),
+                                    .child("Text size"),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted)
-                                    .child("12–28 px · Source & preview"),
+                                    .child("12–28 px · Scales code too"),
                             ),
                     )
                     .child(
@@ -361,7 +317,7 @@ impl NodusRoot {
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted)
-                                    .child("Centered reading column; 480–1600 px"),
+                                    .child("Centered column · 480–1600 px"),
                             ),
                     )
                     .child(
@@ -411,6 +367,25 @@ impl NodusRoot {
                                     },
                                 )),
                             ),
+                    ),
+            )
+            .child(settings_divider(theme))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted)
+                            .child("Inter · OpenMono"),
+                    )
+                    .child(
+                        secondary_button("settings-reset-typography", "Reset typography", theme)
+                            .on_click(cx.listener(|this, _, _, cx| this.reset_typography(cx))),
                     ),
             )
     }
@@ -749,77 +724,9 @@ fn settings_action_row(
         .child(div().flex_shrink_0().child(action))
 }
 
-fn render_theme_chip(
-    index: usize,
-    name: &'static str,
-    candidate: Theme,
-    selected: bool,
-    theme: Theme,
-) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(("settings-theme", index))
-        .w_full()
-        .px(px(9.0))
-        .py(px(5.0))
-        .rounded(px(6.0))
-        .border_1()
-        .border_color(if selected { theme.accent } else { theme.border })
-        .bg(if selected {
-            theme.accent_soft
-        } else {
-            theme.surface_2
-        })
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(7.0))
-        .cursor_pointer()
-        .when(!selected, |el| el.hover(|s| s.bg(theme.surface_hover)))
-        .child(
-            div()
-                .min_w(px(0.0))
-                .flex()
-                .items_center()
-                .gap(px(7.0))
-                .child(
-                    div()
-                        .w(px(16.0))
-                        .h(px(16.0))
-                        .rounded(px(4.0))
-                        .bg(candidate.bg)
-                        .border_1()
-                        .border_color(candidate.border_strong)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .flex_shrink_0()
-                        .child(
-                            div()
-                                .w(px(7.0))
-                                .h(px(7.0))
-                                .rounded(px(2.0))
-                                .bg(candidate.accent),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(if selected {
-                            gpui::FontWeight::MEDIUM
-                        } else {
-                            gpui::FontWeight::NORMAL
-                        })
-                        .text_color(if selected { theme.fg } else { theme.muted })
-                        .truncate()
-                        .child(name),
-                ),
-        )
-        .when(selected, |el| el.child(icon("check", 12.0, theme.accent)))
-}
-
 fn stepped_font_size(current: f32, delta: f32) -> f32 {
     if !current.is_finite() {
-        return 15.0;
+        return DEFAULT_FONT_SIZE;
     }
     (current + delta)
         .round()
@@ -861,7 +768,7 @@ mod tests {
         assert_eq!(stepped_font_size(12.0, -1.0), 12.0);
         assert_eq!(stepped_font_size(28.0, 1.0), 28.0);
         assert_eq!(stepped_font_size(15.4, 1.0), 16.0);
-        assert_eq!(stepped_font_size(f32::NAN, 1.0), 15.0);
+        assert_eq!(stepped_font_size(f32::NAN, 1.0), DEFAULT_FONT_SIZE);
     }
 
     #[test]

@@ -208,7 +208,7 @@ impl NodusRoot {
             filters = filters.child(
                 secondary_button(label, label, t)
                     .when(self.plugins.filter == filter, |b| {
-                        b.bg(t.accent).text_color(t.accent_fg)
+                        b.bg(t.button_bg).text_color(t.accent_fg)
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.plugins.filter = filter;

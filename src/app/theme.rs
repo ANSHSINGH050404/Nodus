@@ -1,14 +1,48 @@
-//! Design tokens with multiple themes.
-//!
-//! Defines a `Theme` struct and the available palettes (Nodus, Light, Dark,
-//! Nord, Dracula, Catppuccin Mocha, One Dark). The active theme lives on
-//! `NodusRoot.theme` and components read it through `root.theme()`. `System`
-//! resolves to the light or brand palette from the OS appearance.
+//! Render the Rune catalog and original Classic palettes using shared GPUI tokens.
 
+use crate::markdown::code::Token;
+use crate::themes::{Classic, Source, ThemeEntry, rune_color};
 use gpui::Hsla;
+use std::{collections::HashMap, sync::LazyLock};
+
+// Resolve once so that browsing the picker never recalculates contrast during paint.
+static PALETTES: LazyLock<HashMap<&str, [[Theme; 2]; 2]>> = LazyLock::new(|| {
+    crate::themes::CATALOG
+        .iter()
+        .map(|entry| {
+            let variants = [false, true].map(|light| {
+                let original = palette(entry, light);
+                [original, original.increased_contrast()]
+            });
+            (entry.id.as_str(), variants)
+        })
+        .collect()
+});
+
+pub fn resolve(
+    id: &str,
+    preferences: &crate::preferences::Preferences,
+    system_is_light: bool,
+) -> Theme {
+    let light = preferences.color_scheme.is_light(system_is_light);
+    let variants = PALETTES
+        .get(id)
+        .unwrap_or_else(|| &PALETTES[crate::themes::DEFAULT_THEME]);
+    variants[light as usize][preferences.increase_contrast as usize]
+}
 
 pub const fn hsla(h: f32, s: f32, l: f32, a: f32) -> Hsla {
     Hsla { h, s, l, a }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Syntax {
+    keyword: Hsla,
+    number: Hsla,
+    type_name: Hsla,
+    variable: Hsla,
+    comment: Hsla,
+    punctuation: Hsla,
 }
 
 /// All design tokens for one theme.
@@ -36,6 +70,8 @@ pub struct Theme {
     pub accent_soft: Hsla,
     pub accent_dim: Hsla,
     pub accent_fg: Hsla,
+    pub button_bg: Hsla,
+    pub focus: Hsla,
 
     // Status
     pub danger: Hsla,
@@ -55,9 +91,10 @@ pub struct Theme {
     pub match_bg: Hsla,
     pub match_active_bg: Hsla,
 
-    // Typography
-    pub mono_font: &'static str,
-    pub ui_font: &'static str,
+    pub shell: Hsla,
+    pub row_active: Hsla,
+    pub code_block_bg: Hsla,
+    syntax: Option<Syntax>,
 }
 
 impl Theme {
@@ -79,6 +116,8 @@ impl Theme {
             accent_soft: hsla(263.0 / 360.0, 0.60, 0.70, 0.14),
             accent_dim: hsla(263.0 / 360.0, 0.42, 0.43, 1.0),
             accent_fg: hsla(263.0 / 360.0, 0.30, 0.12, 1.0),
+            button_bg: hsla(263.0 / 360.0, 0.60, 0.70, 1.0),
+            focus: hsla(263.0 / 360.0, 0.60, 0.70, 1.0),
             danger: hsla(0.0, 0.70, 0.62, 1.0),
             danger_soft: hsla(0.0, 0.70, 0.62, 0.14),
             success: hsla(140.0 / 360.0, 0.55, 0.55, 1.0),
@@ -93,8 +132,10 @@ impl Theme {
             active_line: hsla(0.0, 0.0, 0.13, 0.75),
             match_bg: hsla(46.0 / 360.0, 0.85, 0.55, 0.28),
             match_active_bg: hsla(32.0 / 360.0, 0.90, 0.55, 0.52),
-            mono_font: "Consolas",
-            ui_font: ".SystemUIFont",
+            shell: hsla(0.0, 0.0, 0.13, 1.0),
+            row_active: hsla(263.0 / 360.0, 0.60, 0.70, 0.14),
+            code_block_bg: hsla(0.0, 0.0, 0.14, 1.0),
+            syntax: None,
         }
     }
 
@@ -116,6 +157,8 @@ impl Theme {
             accent_soft: hsla(206.0 / 360.0, 0.78, 0.62, 0.14),
             accent_dim: hsla(206.0 / 360.0, 0.40, 0.32, 1.0),
             accent_fg: hsla(206.0 / 360.0, 0.30, 0.10, 1.0),
+            button_bg: hsla(206.0 / 360.0, 0.78, 0.62, 1.0),
+            focus: hsla(206.0 / 360.0, 0.78, 0.62, 1.0),
             danger: hsla(0.0, 0.70, 0.62, 1.0),
             danger_soft: hsla(0.0, 0.70, 0.62, 0.14),
             success: hsla(160.0 / 360.0, 0.55, 0.55, 1.0),
@@ -130,8 +173,10 @@ impl Theme {
             active_line: hsla(229.0 / 360.0, 0.12, 0.11, 0.75),
             match_bg: hsla(46.0 / 360.0, 0.85, 0.55, 0.28),
             match_active_bg: hsla(32.0 / 360.0, 0.90, 0.55, 0.52),
-            mono_font: "Consolas",
-            ui_font: ".SystemUIFont",
+            shell: hsla(229.0 / 360.0, 0.24, 0.10, 1.0),
+            row_active: hsla(206.0 / 360.0, 0.78, 0.62, 0.14),
+            code_block_bg: hsla(229.0 / 360.0, 0.12, 0.12, 1.0),
+            syntax: None,
         }
     }
 
@@ -153,6 +198,8 @@ impl Theme {
             accent_soft: hsla(300.0 / 360.0, 0.78, 0.62, 0.14),
             accent_dim: hsla(300.0 / 360.0, 0.40, 0.32, 1.0),
             accent_fg: hsla(300.0 / 360.0, 0.30, 0.10, 1.0),
+            button_bg: hsla(300.0 / 360.0, 0.78, 0.62, 1.0),
+            focus: hsla(300.0 / 360.0, 0.78, 0.62, 1.0),
             danger: hsla(340.0 / 360.0, 0.70, 0.62, 1.0),
             danger_soft: hsla(340.0 / 360.0, 0.70, 0.62, 0.14),
             success: hsla(140.0 / 360.0, 0.55, 0.55, 1.0),
@@ -167,8 +214,10 @@ impl Theme {
             active_line: hsla(280.0 / 360.0, 0.12, 0.11, 0.75),
             match_bg: hsla(46.0 / 360.0, 0.85, 0.55, 0.28),
             match_active_bg: hsla(32.0 / 360.0, 0.90, 0.55, 0.52),
-            mono_font: "Consolas",
-            ui_font: ".SystemUIFont",
+            shell: hsla(280.0 / 360.0, 0.17, 0.11, 1.0),
+            row_active: hsla(300.0 / 360.0, 0.78, 0.62, 0.14),
+            code_block_bg: hsla(280.0 / 360.0, 0.12, 0.12, 1.0),
+            syntax: None,
         }
     }
 
@@ -190,6 +239,8 @@ impl Theme {
             accent_soft: hsla(310.0 / 360.0, 0.78, 0.62, 0.14),
             accent_dim: hsla(310.0 / 360.0, 0.40, 0.32, 1.0),
             accent_fg: hsla(310.0 / 360.0, 0.30, 0.10, 1.0),
+            button_bg: hsla(310.0 / 360.0, 0.78, 0.62, 1.0),
+            focus: hsla(310.0 / 360.0, 0.78, 0.62, 1.0),
             danger: hsla(0.0, 0.70, 0.62, 1.0),
             danger_soft: hsla(0.0, 0.70, 0.62, 0.14),
             success: hsla(100.0 / 360.0, 0.55, 0.55, 1.0),
@@ -204,8 +255,10 @@ impl Theme {
             active_line: hsla(325.0 / 360.0, 0.12, 0.11, 0.75),
             match_bg: hsla(46.0 / 360.0, 0.85, 0.55, 0.28),
             match_active_bg: hsla(32.0 / 360.0, 0.90, 0.55, 0.52),
-            mono_font: "Consolas",
-            ui_font: ".SystemUIFont",
+            shell: hsla(325.0 / 360.0, 0.21, 0.10, 1.0),
+            row_active: hsla(310.0 / 360.0, 0.78, 0.62, 0.14),
+            code_block_bg: hsla(325.0 / 360.0, 0.12, 0.12, 1.0),
+            syntax: None,
         }
     }
 
@@ -227,6 +280,8 @@ impl Theme {
             accent_soft: hsla(255.0 / 360.0, 0.78, 0.70, 0.14),
             accent_dim: hsla(255.0 / 360.0, 0.40, 0.32, 1.0),
             accent_fg: hsla(255.0 / 360.0, 0.30, 0.06, 1.0),
+            button_bg: hsla(255.0 / 360.0, 0.78, 0.70, 1.0),
+            focus: hsla(255.0 / 360.0, 0.78, 0.70, 1.0),
             danger: hsla(350.0 / 360.0, 0.70, 0.62, 1.0),
             danger_soft: hsla(350.0 / 360.0, 0.70, 0.62, 0.14),
             success: hsla(130.0 / 360.0, 0.55, 0.55, 1.0),
@@ -241,8 +296,10 @@ impl Theme {
             active_line: hsla(210.0 / 360.0, 0.12, 0.11, 0.75),
             match_bg: hsla(46.0 / 360.0, 0.85, 0.55, 0.28),
             match_active_bg: hsla(32.0 / 360.0, 0.90, 0.55, 0.52),
-            mono_font: "Consolas",
-            ui_font: ".SystemUIFont",
+            shell: hsla(210.0 / 360.0, 0.11, 0.11, 1.0),
+            row_active: hsla(255.0 / 360.0, 0.78, 0.70, 0.14),
+            code_block_bg: hsla(210.0 / 360.0, 0.12, 0.12, 1.0),
+            syntax: None,
         }
     }
 
@@ -265,6 +322,8 @@ impl Theme {
             accent_soft: hsla(37.6 / 360.0, 0.90, 0.63, 0.16),
             accent_dim: hsla(38.0 / 360.0, 0.55, 0.40, 1.0),
             accent_fg: hsla(210.0 / 360.0, 0.06, 0.10, 1.0),
+            button_bg: hsla(37.633136 / 360.0, 0.894180, 0.629412, 1.0),
+            focus: hsla(37.633136 / 360.0, 0.894180, 0.629412, 1.0),
             danger: hsla(2.0 / 360.0, 0.68, 0.63, 1.0),
             danger_soft: hsla(2.0 / 360.0, 0.68, 0.63, 0.16),
             success: hsla(145.0 / 360.0, 0.52, 0.56, 1.0),
@@ -279,8 +338,10 @@ impl Theme {
             active_line: hsla(210.0 / 360.0, 0.05, 0.115, 0.8),
             match_bg: hsla(37.6 / 360.0, 0.90, 0.63, 0.30),
             match_active_bg: hsla(37.6 / 360.0, 0.92, 0.58, 0.56),
-            mono_font: "Consolas",
-            ui_font: ".SystemUIFont",
+            shell: hsla(210.0 / 360.0, 0.05, 0.125, 1.0),
+            row_active: hsla(37.6 / 360.0, 0.90, 0.63, 0.16),
+            code_block_bg: hsla(210.0 / 360.0, 0.06, 0.115, 1.0),
+            syntax: None,
         }
     }
 
@@ -302,6 +363,8 @@ impl Theme {
             accent_soft: hsla(37.6 / 360.0, 0.72, 0.46, 0.16),
             accent_dim: hsla(37.6 / 360.0, 0.60, 0.66, 1.0),
             accent_fg: hsla(40.0 / 360.0, 0.25, 0.98, 1.0),
+            button_bg: hsla(37.6 / 360.0, 0.80, 0.31, 1.0),
+            focus: hsla(37.6 / 360.0, 0.80, 0.31, 1.0),
             danger: hsla(2.0 / 360.0, 0.62, 0.42, 1.0),
             danger_soft: hsla(2.0 / 360.0, 0.62, 0.42, 0.14),
             success: hsla(150.0 / 360.0, 0.48, 0.32, 1.0),
@@ -316,43 +379,201 @@ impl Theme {
             active_line: hsla(40.0 / 360.0, 0.20, 0.94, 0.9),
             match_bg: hsla(37.6 / 360.0, 0.80, 0.55, 0.34),
             match_active_bg: hsla(37.6 / 360.0, 0.82, 0.48, 0.55),
-            mono_font: "Consolas",
-            ui_font: ".SystemUIFont",
+            shell: hsla(40.0 / 360.0, 0.28, 0.947, 1.0),
+            row_active: hsla(37.6 / 360.0, 0.72, 0.46, 0.16),
+            code_block_bg: hsla(40.0 / 360.0, 0.20, 0.92, 1.0),
+            syntax: None,
         }
     }
 }
 
-/// The theme name that follows the operating system's light/dark appearance.
-pub const SYSTEM_THEME: &str = "System";
-
-/// All concrete palettes available to the renderer.
-pub const ALL_THEMES: [(&str, Theme); 7] = [
-    ("Nodus", Theme::nodus()),
-    ("Dark", Theme::dark()),
-    ("Light", Theme::light()),
-    ("Nord", Theme::nord()),
-    ("Dracula", Theme::dracula()),
-    ("Catppuccin Mocha", Theme::catppuccin_mocha()),
-    ("One Dark", Theme::one_dark()),
-];
-
-/// Resolve a saved preference name to a concrete palette.
-///
-/// `System` maps to [`Theme::light`] on light appearances and [`Theme::nodus`]
-/// on dark appearances. Unknown names fall back to the brand palette.
-pub fn resolve(name: &str, system_is_light: bool) -> Theme {
-    if name == SYSTEM_THEME {
-        return if system_is_light {
-            Theme::light()
-        } else {
-            Theme::nodus()
-        };
+/// Classic palettes ignore the requested appearance.
+pub fn palette(entry: &ThemeEntry, is_light: bool) -> Theme {
+    let overrides = match &entry.source {
+        Source::Classic(classic) => {
+            return match classic {
+                Classic::Nodus => Theme::nodus(),
+                Classic::Dark => Theme::dark(),
+                Classic::Light => Theme::light(),
+                Classic::Nord => Theme::nord(),
+                Classic::Dracula => Theme::dracula(),
+                Classic::CatppuccinMocha => Theme::catppuccin_mocha(),
+                Classic::OneDark => Theme::one_dark(),
+            };
+        }
+        Source::Rune { light, dark } => {
+            if is_light {
+                light
+            } else {
+                dark
+            }
+        }
+    };
+    let color = |key| Hsla::from(gpui::rgba(rune_color(overrides, is_light, key)));
+    let accent = color("text-text-accent");
+    let surface = color("background-bg-layer-01");
+    let warning = color("state-fg-warning");
+    let shell = color("background-bg-deep");
+    Theme {
+        bg: color("background-bg-base"),
+        surface,
+        surface_2: color("background-bg-layer-02"),
+        surface_hover: color("background-bg-layer-03"),
+        overlay: surface,
+        backdrop: color("overlay-simple-overlay-scrim"),
+        fg: color("text-text-base"),
+        muted: color("text-text-muted"),
+        dim: color("text-text-faint"),
+        border: color("border-border-base"),
+        border_strong: color("border-border-strong"),
+        focus: color("border-border-focus"),
+        accent,
+        accent_soft: color("state-bg-info"),
+        accent_dim: color("state-border-info"),
+        button_bg: color("background-bg-accent"),
+        accent_fg: color("text-text-contrast"),
+        danger: color("state-fg-danger"),
+        danger_soft: color("state-bg-danger"),
+        success: color("state-fg-success"),
+        success_soft: color("state-bg-success"),
+        warning,
+        link: color("text-text-code-accent"),
+        wikilink: color("syntax-type"),
+        code_fg: color("syntax-string"),
+        code_bg: color("surface-raised-base-hover"),
+        quote_bg: surface,
+        selection: accent.opacity(0.24),
+        active_line: surface.opacity(0.8),
+        match_bg: warning.opacity(0.28),
+        match_active_bg: warning.opacity(0.52),
+        shell,
+        row_active: shell.blend(color("overlay-simple-overlay-pressed")),
+        code_block_bg: color("background-stronger"),
+        syntax: Some(Syntax {
+            keyword: color("syntax-keyword"),
+            number: color("syntax-constant"),
+            type_name: color("syntax-type"),
+            variable: color("syntax-variable"),
+            comment: color("syntax-comment"),
+            punctuation: color("syntax-punctuation"),
+        }),
     }
-    ALL_THEMES
-        .iter()
-        .find(|(theme_name, _)| *theme_name == name)
-        .map(|(_, theme)| *theme)
-        .unwrap_or_else(Theme::nodus)
+}
+
+fn luminance(color: Hsla) -> f32 {
+    let rgb = color.to_rgb();
+    let linear = |channel: f32| {
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
+}
+
+fn contrast(a: Hsla, b: Hsla) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+fn readable(color: Hsla, backgrounds: &[Hsla]) -> Hsla {
+    let ratio = |c| {
+        backgrounds
+            .iter()
+            .map(|&bg| contrast(c, bg))
+            .fold(f32::MAX, f32::min)
+    };
+    if ratio(color) >= 4.5 {
+        return color;
+    }
+    let black = hsla(0.0, 0.0, 0.0, 1.0);
+    let white = hsla(0.0, 0.0, 1.0, 1.0);
+    let target = if ratio(black) > ratio(white) {
+        black
+    } else {
+        white
+    };
+    // Keep as much of the source hue as possible.
+    for step in 1..=32 {
+        let candidate = color.blend(target.opacity(step as f32 / 32.0));
+        if ratio(candidate) >= 4.5 {
+            return candidate;
+        }
+    }
+    target
+}
+
+impl Theme {
+    pub fn inline_code_fg(self) -> Hsla {
+        if self.syntax.is_some() {
+            self.fg
+        } else {
+            self.code_fg
+        }
+    }
+
+    pub fn token_color(&self, token: Token) -> Hsla {
+        let Some(syntax) = self.syntax else {
+            return self.code_fg;
+        };
+        match token {
+            Token::Plain => self.muted,
+            Token::Keyword => syntax.keyword,
+            Token::Number => syntax.number,
+            Token::Type => syntax.type_name,
+            Token::Identifier => syntax.variable,
+            Token::String => self.code_fg,
+            Token::Comment => syntax.comment,
+            Token::Punctuation => syntax.punctuation,
+        }
+    }
+
+    pub fn increased_contrast(mut self) -> Self {
+        let surfaces = [
+            self.bg,
+            self.surface,
+            self.surface_2,
+            self.surface_hover,
+            self.overlay,
+            self.bg.blend(self.accent_soft),
+            self.surface.blend(self.accent_soft),
+            self.bg.blend(self.selection),
+            self.code_bg,
+            self.code_block_bg,
+            self.shell,
+            self.shell.blend(self.row_active),
+        ];
+        for color in [
+            &mut self.fg,
+            &mut self.muted,
+            &mut self.dim,
+            &mut self.accent,
+            &mut self.link,
+            &mut self.wikilink,
+            &mut self.code_fg,
+            &mut self.focus,
+            &mut self.danger,
+            &mut self.success,
+            &mut self.warning,
+        ] {
+            *color = readable(*color, &surfaces);
+        }
+        if let Some(syntax) = &mut self.syntax {
+            for color in [
+                &mut syntax.keyword,
+                &mut syntax.number,
+                &mut syntax.type_name,
+                &mut syntax.variable,
+                &mut syntax.comment,
+                &mut syntax.punctuation,
+            ] {
+                *color = readable(*color, &[self.code_block_bg, self.bg.blend(self.selection)]);
+            }
+        }
+        self.accent_fg = readable(self.accent_fg, &[self.button_bg]);
+        self
+    }
 }
 
 // Backward-compatible module-level constants pointing to the Dark theme.
@@ -388,9 +609,9 @@ pub const MATCH_ACTIVE_BG: Hsla = Theme::dark().match_active_bg;
 
 // Shared geometry: compact native controls on a consistent four-pixel rhythm.
 pub const CONTROL_HEIGHT: f32 = 32.0;
-pub const CONTROL_RADIUS: f32 = 5.0;
-pub const PANEL_RADIUS: f32 = 8.0;
-pub const ROW_HEIGHT: f32 = 30.0;
+pub const CONTROL_RADIUS: f32 = 6.0;
+pub const PANEL_RADIUS: f32 = 10.0;
+pub const ROW_HEIGHT: f32 = 28.0;
 pub const SPACE_1: f32 = 4.0;
 pub const SPACE_2: f32 = 8.0;
 pub const SPACE_3: f32 = 12.0;
@@ -403,18 +624,16 @@ pub const HEADER_HEIGHT: f32 = 44.0;
 pub const TAB_BAR_HEIGHT: f32 = 36.0;
 pub const STATUS_BAR_HEIGHT: f32 = 24.0;
 pub const INSPECTOR_WIDTH: f32 = 296.0;
-pub const RAIL_WIDTH: f32 = 44.0;
-pub const RAIL_WIDTH_COMPACT: f32 = 44.0;
 pub const MIN_CONTENT_WIDTH: f32 = 480.0;
 pub const SIDEBAR_MIN_WIDTH: f32 = 180.0;
 pub const SIDEBAR_MAX_WIDTH: f32 = 480.0;
 pub const MODAL_RADIUS: f32 = 10.0;
-pub const MONO_FONT: &str = "Consolas";
-pub const UI_FONT: &str = ".SystemUIFont";
+pub const PANEL_GAP: f32 = 8.0;
 
 std::thread_local! {
-    #[allow(clippy::missing_const_for_thread_local)] // Initializer already uses a const block.
-    static ACTIVE_THEME: std::cell::Cell<Theme> = const { std::cell::Cell::new(Theme::nodus()) };
+    static ACTIVE_THEME: std::cell::Cell<Theme> = std::cell::Cell::new(
+        PALETTES[crate::themes::DEFAULT_THEME][0][0]
+    );
 }
 
 /// Current palette on GPUI's UI thread, including legacy renderers.
@@ -454,18 +673,6 @@ mod tests {
         }
     }
 
-    fn luminance(color: Hsla) -> f32 {
-        let rgb = color.to_rgb();
-        let linear = |channel: f32| {
-            if channel <= 0.04045 {
-                channel / 12.92
-            } else {
-                ((channel + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
-    }
-
     #[test]
     fn default_palettes_keep_small_text_and_primary_actions_readable() {
         for theme in [Theme::nodus(), Theme::light()] {
@@ -487,50 +694,11 @@ mod tests {
     }
 
     #[test]
-    fn every_saved_theme_name_resolves_to_a_palette() {
-        assert!(crate::preferences::THEME_NAMES.contains(&SYSTEM_THEME));
-        for name in crate::preferences::THEME_NAMES {
-            if name == SYSTEM_THEME {
-                continue;
-            }
-            let theme = resolve(name, false);
-            assert_eq!(
-                theme,
-                ALL_THEMES
-                    .iter()
-                    .find(|(candidate, _)| *candidate == name)
-                    .map(|(_, theme)| *theme)
-                    .expect("preference theme must exist in ALL_THEMES")
-            );
-        }
-    }
-
-    fn relative_luminance(color: Hsla) -> f32 {
-        let rgb = color.to_rgb();
-        let linear = |channel: f32| {
-            if channel <= 0.04045 {
-                channel / 12.92
-            } else {
-                ((channel + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
-    }
-
-    fn contrast(foreground: Hsla, background: Hsla) -> f32 {
-        let (lighter, darker) = {
-            let (fg, bg) = (
-                relative_luminance(foreground),
-                relative_luminance(background),
-            );
-            if fg >= bg { (fg, bg) } else { (bg, fg) }
-        };
-        (lighter + 0.05) / (darker + 0.05)
-    }
-
-    #[test]
-    fn primary_and_secondary_text_meet_wcag_aa_on_every_palette() {
-        for (name, theme) in ALL_THEMES {
+    fn primary_and_secondary_text_meet_wcag_aa_on_classic_palettes() {
+        for entry in crate::themes::matching("Classic") {
+            let name = &entry.name;
+            let theme = palette(entry, false);
+            assert_eq!(theme, palette(entry, true));
             assert!(
                 contrast(theme.fg, theme.bg) >= 7.0,
                 "{name} foreground contrast"
@@ -556,9 +724,117 @@ mod tests {
     }
 
     #[test]
-    fn system_follows_appearance_and_unknown_names_fall_back_to_brand() {
-        assert_eq!(resolve(SYSTEM_THEME, true), Theme::light());
-        assert_eq!(resolve(SYSTEM_THEME, false), Theme::nodus());
-        assert_eq!(resolve("missing", false), Theme::nodus());
+    fn opencode_inherits_base_and_overrides_syntax() {
+        let entry = crate::themes::find(crate::themes::DEFAULT_THEME).unwrap();
+        let light = palette(entry, true);
+        let dark = palette(entry, false);
+        assert_eq!(light.bg, Hsla::from(gpui::rgb(0xffffff)));
+        assert_eq!(dark.bg, Hsla::from(gpui::rgb(0x161616)));
+        assert_eq!(light.code_fg, Hsla::from(gpui::rgb(0x198b43)));
+        assert_eq!(dark.code_fg, Hsla::from(gpui::rgb(0x96e3a6)));
+        assert_eq!(dark.border, Hsla::from(gpui::rgba(0xffffff1a)));
+    }
+
+    #[test]
+    fn default_matches_opencode_dark_even_on_a_light_desktop() {
+        let prefs = crate::preferences::Preferences::default();
+        let dark = resolve(&prefs.theme_id, &prefs, true);
+        assert_eq!(dark, resolve(&prefs.theme_id, &prefs, false));
+        assert_eq!(dark.shell, Hsla::from(gpui::rgb(0x080808)));
+        assert_eq!(dark.bg, Hsla::from(gpui::rgb(0x161616)));
+        assert_eq!(dark.fg, Hsla::from(gpui::rgb(0xfafafa)));
+        assert_eq!(dark.muted, Hsla::from(gpui::rgb(0xaeaeae)));
+        assert_eq!(dark.surface_2, Hsla::from(gpui::rgb(0x2e2e2e)));
+        assert_eq!(dark.code_bg, Hsla::from(gpui::rgb(0x282828)));
+        assert_eq!(dark.code_block_bg, Hsla::from(gpui::rgb(0x151515)));
+        assert_eq!(
+            dark.token_color(Token::Keyword),
+            Hsla::from(gpui::rgb(0xf799c6))
+        );
+        assert_eq!(
+            dark.token_color(Token::Number),
+            Hsla::from(gpui::rgb(0x93e9f6))
+        );
+        assert_eq!(
+            dark.token_color(Token::Type),
+            Hsla::from(gpui::rgb(0x9e99f7))
+        );
+    }
+
+    #[test]
+    fn system_changes_variant_and_classic_preserves_the_rune_scheme() {
+        use crate::themes::ColorScheme;
+        let mut prefs = crate::preferences::Preferences {
+            color_scheme: ColorScheme::System,
+            ..Default::default()
+        };
+        let nord = crate::themes::find("rune:nord").unwrap();
+        for light in [true, false] {
+            assert_eq!(resolve(&nord.id, &prefs, light), palette(nord, light));
+        }
+        prefs.color_scheme = ColorScheme::Light;
+        assert_eq!(resolve("classic:nord", &prefs, true), Theme::nord());
+        assert_eq!(resolve(&nord.id, &prefs, false), palette(nord, true));
+        prefs.color_scheme = ColorScheme::Dark;
+        assert_eq!(resolve(&nord.id, &prefs, true), palette(nord, false));
+        assert_ne!(palette(nord, false), Theme::nord());
+        assert_ne!(palette(nord, false), palette(nord, true));
+    }
+
+    #[test]
+    fn every_variant_can_increase_contrast() {
+        for entry in crate::themes::CATALOG.iter() {
+            for light in [true, false] {
+                let theme = palette(entry, light).increased_contrast();
+                for fg in [
+                    theme.fg,
+                    theme.muted,
+                    theme.dim,
+                    theme.accent,
+                    theme.link,
+                    theme.wikilink,
+                    theme.code_fg,
+                    theme.focus,
+                    theme.success,
+                    theme.danger,
+                    theme.warning,
+                ] {
+                    for bg in [
+                        theme.bg,
+                        theme.surface,
+                        theme.surface_2,
+                        theme.shell,
+                        theme.shell.blend(theme.row_active),
+                        theme.code_bg,
+                        theme.code_block_bg,
+                        theme.surface.blend(theme.accent_soft),
+                        theme.bg.blend(theme.selection),
+                    ] {
+                        assert!(
+                            contrast(fg, bg) >= 4.5,
+                            "{} light={light} {fg:?} on {bg:?}",
+                            entry.id
+                        );
+                    }
+                }
+                for token in [
+                    Token::Plain,
+                    Token::Keyword,
+                    Token::Number,
+                    Token::Type,
+                    Token::Identifier,
+                    Token::String,
+                    Token::Comment,
+                    Token::Punctuation,
+                ] {
+                    assert!(
+                        contrast(theme.token_color(token), theme.code_block_bg) >= 4.5,
+                        "{} light={light} {token:?}",
+                        entry.id
+                    );
+                }
+                assert!(contrast(theme.accent_fg, theme.button_bg) >= 4.5);
+            }
+        }
     }
 }

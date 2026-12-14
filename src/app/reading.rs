@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, Context, InteractiveText, StyledText, TextRun, UnderlineStyle, div, font, img,
+    AnyElement, Context, InteractiveText, StyledText, TextRun, UnderlineStyle, canvas, div, img,
     prelude::*, px,
 };
 
@@ -10,7 +10,9 @@ use crate::app::{
     assets::icon,
     state::{ModalKind, ToastKind},
     theme::Theme,
+    typography::{self, Metrics},
 };
+use crate::markdown::code::Code;
 use crate::markdown::reading::{Block, Inline, ReadingDocument};
 use crate::notes::NoteId;
 
@@ -25,6 +27,7 @@ pub struct ReadingView<'a> {
     pub font_size: f32,
     pub line_height: f32,
     pub max_width: f32,
+    pub pane_width: gpui::Pixels,
 }
 
 pub fn render(view: ReadingView<'_>, cx: &mut Context<NodusRoot>) -> AnyElement {
@@ -39,8 +42,9 @@ pub fn render(view: ReadingView<'_>, cx: &mut Context<NodusRoot>) -> AnyElement 
         font_size,
         line_height,
         max_width,
+        pane_width,
     } = view;
-    let line_height = (font_size * line_height).max(1.0);
+    let prose = Metrics::prose(font_size, line_height);
     let root_entity = cx.entity();
     let mut renderer = ReadingRenderer {
         note,
@@ -51,27 +55,46 @@ pub fn render(view: ReadingView<'_>, cx: &mut Context<NodusRoot>) -> AnyElement 
         math_count: 0,
         root_entity,
         callouts,
-        font_size,
-        line_height,
+        prose,
         cx,
     };
+    // Each block is a direct scroll item so links to headings can target its
+    // index. Use the actual column width during measurement as well as paint.
+    let padding = px(24.0);
+    let column = (pane_width - padding * 2.0).clamp(px(1.0), px(max_width));
     let blocks: Vec<_> = document
         .blocks
         .iter()
         .map(|block| {
             div()
-                .w_full()
+                .w(column)
+                .max_w_full()
                 .flex_shrink_0()
-                .max_w(px(max_width))
+                .when(matches!(block, Block::Code { .. }), |el| el.pb(px(12.0)))
                 .child(renderer.block(block))
                 .into_any_element()
         })
         .collect();
-    div().id("markdown-preview-scroll").flex_1().min_h_0().overflow_y_scroll()
-        .track_scroll(scroll).flex().flex_col().items_center().gap(px(10.0)).p(px(28.0))
+    div()
+        .id("markdown-preview-scroll")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .track_scroll(scroll)
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(12.0))
+        .p(padding)
+        .font_family(typography::UI_FONT)
+        .font_weight(prose.weight)
+        .text_size(px(prose.size))
+        .line_height(px(prose.height))
         .children(blocks)
-        .when(document.truncated, |el| el.child(div().text_xs().text_color(theme.muted)
-                .child("Preview is limited to the first 500 source lines. Open Source mode to read the rest.")))
+        .when(document.truncated, |el| {
+            el.child(div().w(column).max_w_full().text_xs().text_color(theme.muted)
+                .child("Preview is limited to the first 500 source lines. Open Source mode to read the rest."))
+        })
         .into_any_element()
 }
 
@@ -84,8 +107,7 @@ struct ReadingRenderer<'a, 'b, 'c> {
     math_count: usize,
     root_entity: gpui::Entity<NodusRoot>,
     callouts: &'a std::collections::HashMap<(NoteId, u64, usize), bool>,
-    font_size: f32,
-    line_height: f32,
+    prose: Metrics,
     cx: &'b mut Context<'c, NodusRoot>,
 }
 
@@ -121,7 +143,13 @@ impl ReadingRenderer<'_, '_, '_> {
                     .get(&key)
                     .copied()
                     .unwrap_or(collapsed.unwrap_or(false));
-                let title = self.content(title, true);
+                let title = self.content(
+                    title,
+                    Metrics {
+                        weight: typography::STRONG,
+                        ..self.prose
+                    },
+                );
                 let children: Vec<_> = blocks.iter().map(|block| self.block(block)).collect();
                 let color = match kind.as_str() {
                     "warning" | "caution" | "attention" => t.warning,
@@ -180,41 +208,32 @@ impl ReadingRenderer<'_, '_, '_> {
                     .when(!folded, |el| el.children(children))
                     .into_any_element()
             }
-            Block::Paragraph(content) => {
-                let content = self.content(content, false);
-                div()
-                    .text_size(px(self.font_size))
-                    .child(content)
-                    .into_any_element()
-            }
+            Block::Paragraph(content) => self.content(content, self.prose),
             Block::Heading { level, content } => {
-                let content = self.content(content, true);
+                let metrics = self.prose.heading(*level);
                 div()
-                    .pt(px(10.0))
-                    .text_size(px(match level {
-                        1 => 30.0,
-                        2 => 25.0,
-                        3 => 21.0,
-                        _ => 18.0,
-                    }))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(content)
+                    .pt(px(8.0))
+                    .child(self.content(content, metrics))
                     .into_any_element()
             }
             Block::Code { language, text } => {
                 let id = self.id();
+                let metrics = self.prose.code();
+                let mut code = Code::new(language);
                 div()
                     .rounded(px(6.0))
-                    .bg(t.code_bg)
+                    .bg(t.code_block_bg)
                     .border_1()
                     .border_color(t.border)
+                    .overflow_hidden()
                     .when(!language.is_empty(), |el| {
                         el.child(
                             div()
                                 .px(px(12.0))
-                                .py(px(5.0))
-                                .text_xs()
-                                .text_color(t.dim)
+                                .pt(px(8.0))
+                                .text_size(px(12.0))
+                                .line_height(px(16.0))
+                                .text_color(t.muted)
                                 .child(language.clone()),
                         )
                     })
@@ -223,14 +242,27 @@ impl ReadingRenderer<'_, '_, '_> {
                             .id(("reading-code", id))
                             .overflow_x_scroll()
                             .p(px(12.0))
-                            .font_family(super::theme::MONO_FONT)
-                            .text_sm()
-                            .text_color(t.fg)
+                            .font_family(typography::MONO_FONT)
+                            .text_size(px(metrics.size))
+                            .line_height(px(metrics.height))
                             .children(text.lines().map(|line| {
+                                let runs = code
+                                    .line(line)
+                                    .map(|(range, token)| TextRun {
+                                        len: range.len(),
+                                        font: typography::face(true, metrics.weight),
+                                        color: t.token_color(token),
+                                        background_color: None,
+                                        underline: None,
+                                        strikethrough: None,
+                                    })
+                                    .collect();
                                 div()
-                                    .min_h(px(22.0))
+                                    .min_h(px(metrics.height))
                                     .whitespace_nowrap()
-                                    .child(if line.is_empty() { " " } else { line }.to_string())
+                                    .when(!line.is_empty(), |el| {
+                                        el.child(StyledText::new(line.to_owned()).with_runs(runs))
+                                    })
                             })),
                     )
                     .into_any_element()
@@ -238,9 +270,9 @@ impl ReadingRenderer<'_, '_, '_> {
             Block::Quote(blocks) => {
                 let children: Vec<_> = blocks.iter().map(|block| self.block(block)).collect();
                 div()
-                    .border_l_2()
-                    .border_color(t.accent)
-                    .pl(px(14.0))
+                    .border_l_1()
+                    .border_color(t.border_strong)
+                    .pl(px(8.0))
                     .py(px(4.0))
                     .flex()
                     .flex_col()
@@ -292,7 +324,8 @@ impl ReadingRenderer<'_, '_, '_> {
                                 .into_any_element()
                         } else {
                             div()
-                                .min_w(px(26.0))
+                                .min_w(px(16.0))
+                                .text_right()
                                 .text_color(t.muted)
                                 .child(marker)
                                 .into_any_element()
@@ -318,7 +351,7 @@ impl ReadingRenderer<'_, '_, '_> {
                     .pl(px(8.0))
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
+                    .gap(px(8.0))
                     .children(children)
                     .into_any_element()
             }
@@ -358,7 +391,15 @@ impl ReadingRenderer<'_, '_, '_> {
         let children: Vec<_> = cells
             .iter()
             .map(|cell| {
-                let content = self.content(cell, heading);
+                let metrics = if heading {
+                    Metrics {
+                        weight: typography::STRONG,
+                        ..self.prose
+                    }
+                } else {
+                    self.prose
+                };
+                let content = self.content(cell, metrics);
                 div()
                     .flex_1()
                     .min_w(px(140.0))
@@ -378,7 +419,7 @@ impl ReadingRenderer<'_, '_, '_> {
             .into_any_element()
     }
 
-    fn content(&mut self, spans: &[Inline], heading: bool) -> AnyElement {
+    fn content(&mut self, spans: &[Inline], metrics: Metrics) -> AnyElement {
         if spans.iter().any(|span| span.style.math.is_some()) {
             let mut pieces = Vec::new();
             for span in spans {
@@ -390,13 +431,15 @@ impl ReadingRenderer<'_, '_, '_> {
                             text: word.into(),
                             style: span.style.clone(),
                         };
-                        pieces.push(self.text(&[word], heading));
+                        pieces.push(self.text(&[word], metrics));
                     }
                 }
             }
             return div()
                 .flex()
                 .flex_wrap()
+                .text_size(px(metrics.size))
+                .line_height(px(metrics.height))
                 .items_center()
                 .gap(px(2.0))
                 .children(pieces)
@@ -407,7 +450,7 @@ impl ReadingRenderer<'_, '_, '_> {
         for span in spans {
             if let Some(target) = &span.style.image {
                 if !text_spans.is_empty() {
-                    children.push(self.text(&text_spans, heading));
+                    children.push(self.text(&text_spans, metrics));
                     text_spans.clear();
                 }
                 let image_path = [
@@ -449,15 +492,12 @@ impl ReadingRenderer<'_, '_, '_> {
             }
         }
         if !text_spans.is_empty() {
-            children.push(self.text(&text_spans, heading));
+            children.push(self.text(&text_spans, metrics));
         }
         div()
             .text_color(self.theme.fg)
-            .line_height(px(if heading {
-                self.line_height.max(34.0)
-            } else {
-                self.line_height
-            }))
+            .text_size(px(metrics.size))
+            .line_height(px(metrics.height))
             .flex()
             .flex_col()
             .gap(px(4.0))
@@ -465,27 +505,46 @@ impl ReadingRenderer<'_, '_, '_> {
             .into_any_element()
     }
 
-    fn text(&mut self, spans: &[Inline], heading: bool) -> AnyElement {
+    fn text(&mut self, spans: &[Inline], metrics: Metrics) -> AnyElement {
         let t = self.theme;
         let mut text = String::new();
         let mut runs = Vec::new();
         let mut ranges = Vec::new();
         let mut targets = Vec::new();
+        let mut code_ranges = Vec::new();
+        let mut line_start = 0;
+        // A quarter-em space in the prose face gives inline code a small
+        // horizontal inset. These spaces only exist in the rendered text.
+        let code_padding = |text: &mut String, runs: &mut Vec<TextRun>| {
+            let space = '\u{2005}';
+            text.push(space);
+            runs.push(TextRun {
+                len: space.len_utf8(),
+                font: typography::face(false, metrics.weight),
+                color: t.fg,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            });
+        };
         for span in spans {
             if span.text.is_empty() {
                 continue;
             }
             let start = text.len();
-            text.push_str(&span.text);
             let style = &span.style;
-            let mut text_font = font(if style.code {
-                super::theme::MONO_FONT
-            } else {
-                super::theme::UI_FONT
-            });
-            if heading || style.bold {
-                text_font = text_font.bold();
+            if style.code {
+                code_padding(&mut text, &mut runs);
             }
+            text.push_str(&span.text);
+            let weight = if style.bold {
+                typography::STRONG
+            } else if style.code {
+                typography::MEDIUM
+            } else {
+                metrics.weight
+            };
+            let mut text_font = typography::face(style.code, weight);
             if style.italic {
                 text_font = text_font.italic();
             }
@@ -493,6 +552,8 @@ impl ReadingRenderer<'_, '_, '_> {
                 t.wikilink
             } else if style.link.is_some() {
                 t.link
+            } else if style.code {
+                t.inline_code_fg()
             } else {
                 t.fg
             };
@@ -500,7 +561,7 @@ impl ReadingRenderer<'_, '_, '_> {
                 len: span.text.len(),
                 font: text_font,
                 color,
-                background_color: style.code.then_some(t.code_bg),
+                background_color: None,
                 underline: (style.link.is_some() || style.wiki_link.is_some()).then_some(
                     UnderlineStyle {
                         thickness: px(1.0),
@@ -513,6 +574,13 @@ impl ReadingRenderer<'_, '_, '_> {
                     color: Some(color),
                 }),
             });
+            if style.code {
+                code_padding(&mut text, &mut runs);
+                code_ranges.push((line_start, start - line_start..text.len() - line_start));
+            }
+            if let Some(newline) = text[start..].rfind('\n') {
+                line_start = start + newline + 1;
+            }
             if let Some(target) = &style.wiki_link {
                 ranges.push(start..text.len());
                 targets.push((true, target.clone()));
@@ -524,12 +592,43 @@ impl ReadingRenderer<'_, '_, '_> {
         let note = self.note.clone();
         let id = self.id();
         let styled = StyledText::new(text).with_runs(runs);
+        let layout = styled.layout().clone();
         let root_entity = self.root_entity.clone();
         let preview_root = root_entity.clone();
         let preview_targets = targets.clone();
         let preview_ranges = ranges.clone();
         let preview_note = note.clone();
         div()
+            .relative()
+            .when(!code_ranges.is_empty(), |el| {
+                el.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, _, window, _| {
+                            for (offset, range) in code_ranges {
+                                let Some(line) = layout.line_layout_for_index(offset) else {
+                                    continue;
+                                };
+                                let Some(origin) = layout.position_for_index(offset) else {
+                                    continue;
+                                };
+                                for bounds in typography::range_bounds(
+                                    &line,
+                                    origin,
+                                    layout.line_height(),
+                                    range,
+                                ) {
+                                    window.paint_quad(typography::inline_code_background(
+                                        bounds, t.code_bg,
+                                    ));
+                                }
+                            }
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
             .child(
                 InteractiveText::new(("reading-text", id), styled)
                     .tooltip(move |index, _, cx| {
@@ -808,7 +907,7 @@ impl NodusRoot {
         if let (Some(heading), Some(editor)) = (heading, editor) {
             let document = editor.read(cx).reading_document();
             if let Some(index) = heading_block(&document, heading) {
-                self.reading_scroll.scroll_to_top_of_item(index);
+                tab.reading_scroll.scroll_to_top_of_item(index);
             } else {
                 self.push_toast(
                     ToastKind::Info,

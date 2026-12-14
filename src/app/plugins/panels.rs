@@ -25,7 +25,7 @@ impl Render for DragLabel {
             .p_2()
             .max_w(px(230.))
             .rounded_md()
-            .bg(t.accent)
+            .bg(t.button_bg)
             .text_color(t.accent_fg)
             .child(self.0.clone())
     }
@@ -259,7 +259,7 @@ impl NodusRoot {
                             .min_w_0()
                             .flex_1()
                             .when(day == today, |d| d.text_color(t.accent))
-                            .when(day == date, |d| d.bg(t.accent).text_color(t.accent_fg))
+                            .when(day == date, |d| d.bg(t.button_bg).text_color(t.accent_fg))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.plugins.date = day;
                                 cx.notify();
@@ -684,10 +684,10 @@ impl NodusRoot {
             )
     }
 
-    pub(in crate::app) fn with_panel(
-        &self,
-        content: AnyElement,
+    pub(in crate::app) fn render_content_with_panel(
+        &mut self,
         width: Pixels,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(kind) = self
@@ -695,7 +695,7 @@ impl NodusRoot {
             .current
             .filter(|k| self.enabled(*k) && !self.graph_open)
         else {
-            return content;
+            return self.render_active_content(width, window, cx);
         };
         let body = div().flex().flex_1().min_h_0().min_w_0();
         if width < px(700.) {
@@ -706,6 +706,7 @@ impl NodusRoot {
         } else {
             px(360.)
         };
+        let content = self.render_active_content(width - panel_width, window, cx);
         body.child(div().flex().flex_col().min_w_0().flex_1().child(content))
             .child(self.panel(kind, panel_width, cx))
             .into_any_element()

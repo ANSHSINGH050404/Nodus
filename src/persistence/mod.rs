@@ -55,7 +55,7 @@ impl Default for SessionState {
             active: None,
             reading: false,
             live_preview: false,
-            sidebar_width: 232.0,
+            sidebar_width: 240.0,
             backlinks_open: true,
             graph_open: false,
             positions: BTreeMap::new(),
@@ -126,7 +126,8 @@ impl AppState {
             }
             Err(error) => return Err(error),
         };
-        if let Ok(state) = serde_json::from_slice(&bytes) {
+        if let Ok(mut state) = serde_json::from_slice::<Self>(&bytes) {
+            state.preferences = state.preferences.normalized();
             return Ok(state);
         }
         let mut backup = path.with_extension("corrupt.json");
@@ -296,6 +297,41 @@ mod tests {
     }
 
     #[test]
+    fn loading_an_older_profile_upgrades_typography_once_and_keeps_the_chosen_scheme() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.json");
+        let new_profile = AppState::load_from(&path);
+        assert_eq!(
+            new_profile.preferences.theme_id,
+            crate::themes::DEFAULT_THEME
+        );
+        assert_eq!(
+            new_profile.preferences.color_scheme,
+            crate::themes::ColorScheme::Dark
+        );
+        atomic_write(
+            &path,
+            r#"{"preferences":{
+            "theme_id":"rune:onedarkpro", "color_scheme":"system",
+            "font_size":18, "line_height":1.8, "editor_width":860
+        }}"#,
+        )
+        .unwrap();
+        let mut state = AppState::load_from(&path);
+        assert_eq!(state.preferences.theme_id, "rune:onedarkpro");
+        assert_eq!(
+            state.preferences.color_scheme,
+            crate::themes::ColorScheme::System
+        );
+        assert_eq!(state.preferences.font_size, 18.0);
+        assert_eq!(state.preferences.line_height, 1.8);
+        assert_eq!(state.preferences.editor_width, 696.0);
+        state.preferences.editor_width = 860.0;
+        state.save().unwrap();
+        assert_eq!(AppState::load_from(&path).preferences, state.preferences);
+    }
+
+    #[test]
     fn saving_loaded_state_keeps_its_explicit_storage_path() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("isolated/state.json");
@@ -357,7 +393,7 @@ mod tests {
         fs::write(&path, r#"{"sessions":{"c:/vault":{}}}"#).unwrap();
         let state = AppState::load_from(&path);
         assert!(state.last_workspace.is_none());
-        assert_eq!(state.session("C:/vault").unwrap().sidebar_width, 232.0);
+        assert_eq!(state.session("C:/vault").unwrap().sidebar_width, 240.0);
     }
 
     #[test]
@@ -452,7 +488,7 @@ mod tests {
             ..SessionState::default()
         };
         reconcile_session(&mut session, &[]);
-        assert_eq!(session.sidebar_width, 232.0);
+        assert_eq!(session.sidebar_width, 240.0);
         session.sidebar_width = 9999.0;
         reconcile_session(&mut session, &[]);
         assert_eq!(session.sidebar_width, 480.0);

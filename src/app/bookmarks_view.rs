@@ -148,7 +148,10 @@ impl NodusRoot {
                     );
                     return;
                 }
-                self.sidebar_open = true;
+                *self
+                    .sidebar_overlay
+                    .as_mut()
+                    .unwrap_or(&mut self.sidebar_open) = true;
                 self.sidebar_mode = SidebarMode::Files;
                 let mut ancestor = Some(path.as_path());
                 while let Some(folder) = ancestor {

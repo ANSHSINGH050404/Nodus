@@ -17,6 +17,7 @@ pub mod project_views;
 pub mod recovery;
 pub mod search;
 pub mod tags;
+pub mod themes;
 pub mod update;
 pub mod vault_health;
 pub mod workspace;

@@ -229,7 +229,7 @@ fn error_view(source: &str, error: &str, theme: Theme) -> AnyElement {
         .child(format!("Math preview unavailable: {error}"))
         .child(
             div()
-                .font_family(super::theme::MONO_FONT)
+                .font_family(super::typography::MONO_FONT)
                 .child(source.chars().take(240).collect::<String>()),
         )
         .into_any_element()

@@ -9,16 +9,20 @@ use std::ops::Range;
 use std::{cell::OnceCell, rc::Rc};
 
 use crate::app::actions::*;
-use crate::app::theme;
+use crate::app::{
+    theme,
+    typography::{self, Metrics, caret_position, range_bounds},
+};
 use crate::markdown::live_preview::{LineProjection, reveal_line};
 use crate::markdown::{HighlightedLine, Role, highlight_document};
 use crate::notes::{EditKind, NoteBuffer};
+use crate::preferences::{DEFAULT_EDITOR_WIDTH, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT};
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, GlobalElementId, Hsla,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    ScrollDelta, ScrollWheelEvent, ShapedLine, Style, TextRun, UTF16Selection, UnderlineStyle,
-    Window, div, fill, font, point, prelude::*, px,
+    ScrollDelta, ScrollWheelEvent, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle,
+    Window, WrappedLine, div, fill, font, point, prelude::*, px,
 };
 
 #[derive(Clone, Debug)]
@@ -28,10 +32,14 @@ pub enum EditorEvent {
 
 impl EventEmitter<EditorEvent> for NoteEditor {}
 
-const DEFAULT_FONT_SIZE: f32 = 15.0;
-const DEFAULT_LINE_HEIGHT: f32 = 1.6;
-const DEFAULT_EDITOR_WIDTH: f32 = 860.0;
 const GUTTER_WIDTH: f32 = 30.0;
+const SCROLLBAR_SPACE: f32 = 10.0;
+
+#[derive(Clone, Copy)]
+enum ScrollTarget {
+    Line(usize),
+    Offset(usize),
+}
 
 pub struct NoteEditor {
     font_size: f32,
@@ -44,11 +52,17 @@ pub struct NoteEditor {
     composition: crate::notes::composition::Composition,
     highlighted: Vec<HighlightedLine>,
     line_offsets: Vec<usize>,
-    #[allow(dead_code)]
-    shaped: Vec<ShapedLine>,
+
     content_width: f32,
     content_height: f32,
     shapes_dirty: bool,
+    // A source line can span several visual rows. The last entry is the
+    // bottom of the document, so each height is a difference of two tops.
+    line_tops: Vec<f32>,
+    revealed: Range<usize>,
+    wrap_width: Pixels,
+    scroll_target: Option<ScrollTarget>,
+    last_cursor: Option<usize>,
     scroll_y: f32,
     viewport_height: f32,
     viewport_origin: Point<Pixels>,
@@ -69,7 +83,10 @@ impl NoteEditor {
     pub fn new(text: impl Into<String>, cx: &mut Context<Self>) -> Self {
         let buffer = NoteBuffer::new(text);
         let (highlighted, line_offsets) = Self::analyze(buffer.text());
-        let content_height = buffer.line_count() as f32 * DEFAULT_FONT_SIZE * 1.6;
+        let content_height = buffer.line_count() as f32
+            * Metrics::prose(DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT)
+                .code()
+                .height;
         Self {
             font_size: DEFAULT_FONT_SIZE,
             line_height_factor: DEFAULT_LINE_HEIGHT,
@@ -81,10 +98,15 @@ impl NoteEditor {
             composition: Default::default(),
             highlighted,
             line_offsets,
-            shaped: Vec::new(),
+
             content_width: GUTTER_WIDTH,
             content_height,
             shapes_dirty: true,
+            line_tops: Vec::new(),
+            revealed: 0..0,
+            wrap_width: px(DEFAULT_EDITOR_WIDTH),
+            scroll_target: None,
+            last_cursor: None,
             scroll_y: 0.0,
             viewport_height: 0.0,
             viewport_origin: point(px(0.0), px(0.0)),
@@ -103,10 +125,7 @@ impl NoteEditor {
             DEFAULT_FONT_SIZE
         };
         if (self.font_size - size).abs() > f32::EPSILON {
-            let first_visible_line = self.scroll_y / self.line_height();
             self.font_size = size;
-            self.scroll_y = first_visible_line * self.line_height();
-            self.content_height = self.buffer.line_count() as f32 * self.line_height();
             self.shapes_dirty = true;
             cx.notify();
         }
@@ -119,10 +138,7 @@ impl NoteEditor {
             DEFAULT_LINE_HEIGHT
         };
         if (self.line_height_factor - factor).abs() > f32::EPSILON {
-            let first_visible_line = self.scroll_y / self.line_height();
             self.line_height_factor = factor;
-            self.scroll_y = first_visible_line * self.line_height();
-            self.content_height = self.buffer.line_count() as f32 * self.line_height();
             self.shapes_dirty = true;
             cx.notify();
         }
@@ -149,7 +165,8 @@ impl NoteEditor {
         } else {
             0.0
         };
-        self.clamp_scroll();
+        self.last_cursor = Some(self.cursor());
+        self.scroll_target = None;
         cx.notify();
     }
 
@@ -278,27 +295,47 @@ impl NoteEditor {
         };
         self.find_active = Some(index);
         self.buffer.select(range.start, range.end);
-        self.reveal_offset(range.start);
+        self.scroll_target = Some(ScrollTarget::Offset(range.start));
     }
 
-    fn reveal_offset(&mut self, offset: usize) {
-        let line = self.line_index_for_offset(offset);
-        let top = line as f32 * self.line_height();
-        let bottom = top + self.line_height();
-        let viewport = self.viewport_height.max(self.line_height() * 3.0);
-        if top < self.scroll_y || bottom > self.scroll_y + viewport {
-            self.scroll_y = (top - viewport / 2.0).max(0.0);
-            self.clamp_scroll();
+    fn metrics(&self) -> Metrics {
+        let prose = Metrics::prose(self.font_size, self.line_height_factor);
+        if self.live_preview {
+            prose
+        } else {
+            prose.code()
         }
-        self.shapes_dirty = true;
     }
 
     fn line_height(&self) -> f32 {
-        self.font_size * self.line_height_factor
+        self.metrics().height
+    }
+
+    fn line_metrics(&self, index: usize) -> Metrics {
+        let metrics = self.metrics();
+        if !self.live_preview {
+            return metrics;
+        }
+        match self.highlighted[index].base.role {
+            Role::Code => metrics.code(),
+            Role::Heading => {
+                let level = self
+                    .line_text(index)
+                    .trim_start()
+                    .bytes()
+                    .take_while(|&b| b == b'#')
+                    .count();
+                metrics.heading(level as u8)
+            }
+            _ => metrics,
+        }
     }
 
     fn text_x(&self) -> f32 {
-        let digits = self.buffer.line_count().max(1).ilog10() + 1;
+        if self.live_preview {
+            return 0.0;
+        }
+        let digits = self.line_offsets.len().max(1).ilog10() + 1;
         GUTTER_WIDTH.max((digits + 2) as f32 * self.font_size * 0.65)
     }
 
@@ -385,7 +422,6 @@ impl NoteEditor {
         let (highlighted, line_offsets) = Self::analyze(self.buffer.text());
         self.highlighted = highlighted;
         self.line_offsets = line_offsets;
-        self.content_height = self.buffer.line_count() as f32 * self.line_height();
         self.shapes_dirty = true;
         let len = self.buffer.text().len();
         self.buffer
@@ -409,7 +445,7 @@ impl NoteEditor {
     }
 
     pub fn line_count(&self) -> usize {
-        self.buffer.line_count()
+        self.line_offsets.len()
     }
 
     pub fn line_col(&self, offset: usize) -> (usize, usize) {
@@ -422,8 +458,7 @@ impl NoteEditor {
 
     /// Scroll so the given line is at the top of the viewport.
     pub fn scroll_to_line(&mut self, line: usize) {
-        self.scroll_y = (line as f32) * self.line_height();
-        self.clamp_scroll();
+        self.scroll_target = Some(ScrollTarget::Line(line));
     }
 
     pub fn reveal_line(&mut self, line: usize) {
@@ -479,67 +514,168 @@ impl NoteEditor {
     }
 
     fn line_index_for_offset(&self, offset: usize) -> usize {
-        let mut line = 0;
-        for &next in self.line_offsets.iter().skip(1) {
-            if offset < next {
-                break;
-            }
-            line += 1;
-        }
-        line
+        self.line_offsets
+            .partition_point(|&start| start <= offset)
+            .saturating_sub(1)
+    }
+
+    fn line_at_y(&self, y: f32) -> usize {
+        self.line_tops
+            .partition_point(|&top| top <= y)
+            .saturating_sub(1)
+            .min(self.line_count().saturating_sub(1))
+    }
+
+    fn line_top(&self, index: usize) -> f32 {
+        self.line_tops
+            .get(index)
+            .copied()
+            .unwrap_or_else(|| index as f32 * self.line_height())
     }
 
     fn clamp_scroll(&mut self) {
-        self.scroll_y = self.scroll_y.clamp(0.0, self.content_height);
+        self.scroll_y = self
+            .scroll_y
+            .clamp(0.0, (self.content_height - self.viewport_height).max(0.0));
     }
 
-    /// Map a window point to a utf-8 byte offset into the buffer.
-    fn byte_for_point(&self, window: &mut Window, position: Point<Pixels>) -> usize {
+    /// Hit testing uses the same projected text, font runs and wrap boundaries as paint.
+    fn byte_for_point(&self, window: &Window, position: Point<Pixels>) -> usize {
         let position = position - self.viewport_origin;
-        let line = if self.line_height() > 0.0 {
-            ((position.y.to_f64() as f32 + self.scroll_y) / self.line_height()).floor() as usize
-        } else {
-            0
+        let y = f32::from(position.y) + self.scroll_y;
+        if y >= self.content_height {
+            return self.buffer.text().len();
         }
-        .min(self.buffer.line_count().saturating_sub(1));
-        let projection = self.projection(line);
-        let line_text = projection.text.clone();
-        let base_style = window.text_style();
-        let base_font = base_style.font();
-        let base_color = base_style.color;
-        let hl = projection.highlighted.clone();
-        let runs = Self::build_runs(&line_text, &hl, base_font, base_color, window);
-        let shaped = window.text_system().shape_line(
-            line_text.clone().into(),
-            px(self.font_size),
-            &runs,
-            None,
+        let index = self.line_at_y(y);
+        let projection = self.projection(index);
+        let line = self.shape(index, &projection, window);
+        let point = point(
+            position.x - px(self.text_x()),
+            px((y - self.line_top(index)).max(0.0)),
         );
-        let x = px(position.x.to_f64() as f32 - self.text_x()).max(px(0.0));
-        let byte = shaped.closest_index_for_x(x).min(line_text.len());
-        *self.line_offsets.get(line).unwrap_or(&0) + projection.display_to_source(byte)
+        let byte = line
+            .closest_index_for_position(point, px(self.line_metrics(index).height))
+            .unwrap_or_else(|boundary| boundary);
+        self.line_offsets[index] + projection.display_to_source(byte)
     }
 
-    fn ensure_shaped(&mut self, window: &mut Window) {
-        if !self.shapes_dirty {
-            return;
+    fn offset_position(&self, offset: usize, window: &Window) -> (Point<Pixels>, Pixels) {
+        let index = self.line_index_for_offset(offset);
+        let projection = self.projection(index);
+        let line = self.shape(index, &projection, window);
+        let height = px(self.line_metrics(index).height);
+        let byte = projection.source_to_display(offset - self.line_offsets[index]);
+        let row = caret_position(&line, byte, height);
+        let origin = self.viewport_origin
+            + point(px(self.text_x()), px(self.line_top(index) - self.scroll_y));
+        (origin + row, height)
+    }
+
+    fn layout_lines(&mut self, window: &Window, viewport: Bounds<Pixels>) {
+        self.viewport_origin = viewport.origin;
+        self.viewport_height = f32::from(viewport.size.height);
+        let width = (viewport.size.width - px(self.text_x() + SCROLLBAR_SPACE)).max(px(1.0));
+        let selection = self.buffer.selection();
+        let revealed = if self.live_preview {
+            self.line_index_for_offset(selection.start)
+                ..self.line_index_for_offset(selection.end) + 1
+        } else {
+            0..0
+        };
+        let rebuild = self.shapes_dirty || self.wrap_width != width;
+        if rebuild || self.revealed != revealed {
+            let anchor = self.line_at_y(self.scroll_y);
+            let old_top = self.line_top(anchor);
+            let old_height = self.line_top(anchor + 1) - old_top;
+            self.wrap_width = width;
+            let mut tops = Vec::with_capacity(self.line_count() + 1);
+            let mut y = 0.0;
+            let mut max_width = self.text_x();
+            for index in 0..self.line_count() {
+                tops.push(y);
+                // Moving the caret only changes wrapping on lines whose Markdown
+                // markers have just been shown or hidden.
+                if !rebuild && self.revealed.contains(&index) == revealed.contains(&index) {
+                    y += self.line_tops[index + 1] - self.line_tops[index];
+                    continue;
+                }
+                let metrics = self.line_metrics(index);
+                if self.line_text(index).is_empty() {
+                    y += metrics.height;
+                    continue;
+                }
+                let line = self.shape(index, &self.projection(index), window);
+                max_width = max_width.max(f32::from(line.width()) + self.text_x());
+                y += f32::from(line.size(px(metrics.height)).height);
+            }
+            tops.push(y);
+            if !self.line_tops.is_empty() && old_height > 0.0 {
+                let fraction = ((self.scroll_y - old_top) / old_height).clamp(0.0, 1.0);
+                self.scroll_y = tops[anchor] + fraction * (tops[anchor + 1] - tops[anchor]);
+            }
+            self.line_tops = tops;
+            self.content_height = y;
+            self.content_width = if rebuild {
+                max_width
+            } else {
+                self.content_width.max(max_width)
+            };
+            self.revealed = revealed;
+            self.shapes_dirty = false;
         }
-        let base_style = window.text_style();
-        let base_font = base_style.font();
-        let base_color = base_style.color;
-        let mut width = self.text_x();
-        for (index, hl) in self.highlighted.iter().enumerate() {
-            let line_text: String = self.line_text(index).to_string();
-            let runs = Self::build_runs(&line_text, hl, base_font.clone(), base_color, window);
-            let line =
-                window
-                    .text_system()
-                    .shape_line(line_text.into(), px(self.font_size), &runs, None);
-            width = width.max(line.width.to_f64() as f32 + self.text_x());
+
+        let cursor = self.cursor();
+        let moved = self
+            .last_cursor
+            .replace(cursor)
+            .is_some_and(|old| old != cursor);
+        let target = self
+            .scroll_target
+            .take()
+            .or_else(|| moved.then_some(ScrollTarget::Offset(cursor)));
+        match target {
+            Some(ScrollTarget::Line(index)) => {
+                self.scroll_y = self.line_top(index.min(self.line_count().saturating_sub(1)));
+            }
+            Some(ScrollTarget::Offset(offset)) => {
+                let (position, height) = self.offset_position(offset, window);
+                let top = f32::from(position.y - self.viewport_origin.y);
+                let bottom = top + f32::from(height);
+                if top < 0.0 {
+                    self.scroll_y += top;
+                } else if bottom > self.viewport_height {
+                    self.scroll_y += bottom - self.viewport_height;
+                }
+            }
+            None => {}
         }
-        self.content_width = width;
-        self.content_height = self.buffer.line_count() as f32 * self.line_height();
-        self.shapes_dirty = false;
+        self.clamp_scroll();
+    }
+
+    fn shape(&self, index: usize, projection: &LineProjection, window: &Window) -> WrappedLine {
+        let metrics = self.line_metrics(index);
+        let base_font = typography::face(
+            !self.live_preview || projection.highlighted.base.role == Role::Code,
+            metrics.weight,
+        );
+        let runs = Self::build_runs(
+            &projection.text,
+            &projection.highlighted,
+            base_font,
+            theme::active().fg,
+        );
+        window
+            .text_system()
+            .shape_text(
+                projection.text.clone().into(),
+                px(metrics.size),
+                &runs,
+                Some(self.wrap_width),
+                None,
+            )
+            .ok()
+            .and_then(|mut lines| lines.pop())
+            .unwrap_or_default()
     }
 
     fn build_runs(
@@ -547,9 +683,7 @@ impl NoteEditor {
         hl: &HighlightedLine,
         base_font: Font,
         base_color: Hsla,
-        window: &mut Window,
     ) -> Vec<TextRun> {
-        let _ = window;
         let mut runs = Vec::new();
         let mut cursor = 0usize;
         for span in &hl.spans {
@@ -565,9 +699,13 @@ impl NoteEditor {
             }
             if span.range.end > span.range.start && span.range.end <= text.len() {
                 let segment = &text[span.range.clone()];
-                let mut font = base_font.clone();
+                let mut font = match span.style.role {
+                    Role::Fenced(_) => typography::face(true, typography::REGULAR),
+                    Role::Code => typography::face(true, typography::MEDIUM),
+                    _ => base_font.clone(),
+                };
                 if span.style.bold {
-                    font = font.bold();
+                    font.weight = typography::STRONG;
                 }
                 if span.style.italic {
                     font = font.italic();
@@ -582,11 +720,8 @@ impl NoteEditor {
                     len: segment.len(),
                     font,
                     color,
-                    background_color: if span.style.background {
-                        Some(theme::active().code_bg)
-                    } else {
-                        None
-                    },
+                    // Code fills are painted underneath selection and search.
+                    background_color: None,
                     underline,
                     strikethrough: span.style.strike.then_some(gpui::StrikethroughStyle {
                         thickness: px(1.0),
@@ -616,7 +751,6 @@ impl NoteEditor {
         let (highlighted, line_offsets) = Self::analyze(text);
         self.highlighted = highlighted;
         self.line_offsets = line_offsets;
-        self.content_height = self.buffer.line_count() as f32 * self.line_height();
         self.shapes_dirty = true;
         if !self.find_query.is_empty() {
             self.refresh_find_matches();
@@ -689,22 +823,25 @@ impl NoteEditor {
         cx.notify();
     }
 
-    fn move_up(&mut self, _: &EditorMoveUp, _window: &mut Window, cx: &mut Context<Self>) {
-        let cursor = self.buffer.cursor();
-        let (line, col) = self.buffer.line_col(cursor);
-        let target = line.saturating_sub(1);
-        let offset = self.buffer.offset_for_line_col(target, col);
-        self.buffer.set_cursor(offset);
-        cx.notify();
+    fn move_up(&mut self, _: &EditorMoveUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_vertical(false, window, cx);
     }
 
-    fn move_down(&mut self, _: &EditorMoveDown, _window: &mut Window, cx: &mut Context<Self>) {
-        let cursor = self.buffer.cursor();
-        let (line, col) = self.buffer.line_col(cursor);
-        let target = (line + 1).min(self.buffer.line_count().saturating_sub(1));
-        let offset = self.buffer.offset_for_line_col(target, col);
-        self.buffer.set_cursor(offset);
-        cx.notify();
+    fn move_down(&mut self, _: &EditorMoveDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_vertical(true, window, cx);
+    }
+
+    fn move_vertical(&mut self, down: bool, window: &Window, cx: &mut Context<Self>) {
+        let (mut position, height) = self.offset_position(self.cursor(), window);
+        // Sample just across the row boundary. Adjacent headings, prose and
+        // code may each have a different line height in Live Preview.
+        position.y += if down { height + px(1.0) } else { -px(1.0) };
+        let y = f32::from(position.y - self.viewport_origin.y) + self.scroll_y;
+        if (0.0..self.content_height).contains(&y) {
+            self.buffer
+                .set_cursor(self.byte_for_point(window, position));
+            cx.notify();
+        }
     }
 
     fn move_word_left(
@@ -873,7 +1010,8 @@ fn role_color(role: Role) -> Hsla {
         Role::Accent => theme::active().accent,
         Role::Link => theme::active().link,
         Role::WikiLink => theme::active().wikilink,
-        Role::Code => theme::active().code_fg,
+        Role::Code => theme::active().inline_code_fg(),
+        Role::Fenced(token) => theme::active().token_color(token),
         Role::Quote => theme::active().muted,
         Role::Success => theme::active().success,
         Role::Danger => theme::active().danger,
@@ -961,36 +1099,16 @@ impl EntityInputHandler for NoteEditor {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let range = self.range_from_utf16(&range_utf16);
-        if range.is_empty() {
-            return None;
-        }
-        let line = self.line_index_for_offset(range.start);
-        let projection = self.projection(line);
-        let line_text = projection.text.clone();
-        let base_style = window.text_style();
-        let base_font = base_style.font();
-        let base_color = base_style.color;
-        let hl = projection.highlighted.clone();
-        let runs = Self::build_runs(&line_text, &hl, base_font, base_color, window);
-        let shaped = window.text_system().shape_line(
-            line_text.clone().into(),
-            px(self.font_size),
-            &runs,
-            None,
-        );
-        let line_start = *self.line_offsets.get(line).unwrap_or(&0);
-        let start_in = range.start.saturating_sub(line_start);
-        let end_in = range.end.saturating_sub(line_start);
-        let x1 = shaped.x_for_index(projection.source_to_display(start_in).min(shaped.len()));
-        let x2 = shaped.x_for_index(projection.source_to_display(end_in).min(shaped.len()));
-        let top =
-            bounds.origin.y.to_f64() as f32 + (line as f32 * self.line_height()) - self.scroll_y;
+        let (start, height) = self.offset_position(range.start, window);
+        let (end, _) = self.offset_position(range.end, window);
+        let right = if end.y == start.y {
+            end.x
+        } else {
+            bounds.right()
+        };
         Some(Bounds::from_corners(
-            point(bounds.origin.x + px(self.text_x()) + x1, px(top)),
-            point(
-                bounds.origin.x + px(self.text_x()) + x2,
-                px(top + self.line_height()),
-            ),
+            start,
+            point(right.max(start.x + px(1.0)), start.y + height),
         ))
     }
 
@@ -1019,8 +1137,23 @@ struct EditorPrepaint {
 struct EditorSlot {
     index: usize,
     bounds: Bounds<Pixels>,
-    line: ShapedLine,
+    line: WrappedLine,
+    height: Pixels,
     projection: LineProjection,
+}
+
+impl EditorSlot {
+    fn highlight(
+        &self,
+        origin: Point<Pixels>,
+        range: Range<usize>,
+        color: Hsla,
+        window: &mut Window,
+    ) {
+        for bounds in range_bounds(&self.line, origin, self.height, range) {
+            window.paint_quad(fill(bounds, color));
+        }
+    }
 }
 
 impl IntoElement for EditorTextElement {
@@ -1049,14 +1182,10 @@ impl Element for EditorTextElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let (layout_id, state) = self.editor.update(cx, |editor, cx| {
-            editor.ensure_shaped(window);
-            let mut style = Style::default();
-            style.size.width = px(editor.content_width).into();
-            style.size.height = px(editor.content_height).into();
-            (window.request_layout(style, [], cx), ())
-        });
-        (layout_id, state)
+        let mut style = Style::default();
+        style.size.width = gpui::relative(1.0).into();
+        style.size.height = gpui::relative(1.0).into();
+        (window.request_layout(style, [], cx), ())
     }
 
     fn prepaint(
@@ -1069,69 +1198,35 @@ impl Element for EditorTextElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         self.editor.update(cx, |editor, _cx| {
-            editor.viewport_origin = bounds.origin;
-            editor.viewport_height = bounds.size.height.to_f64() as f32;
-            editor.ensure_shaped(window);
-            let scroll_y = editor.scroll_y;
-            let viewport = bounds;
-            let line_count = editor.buffer.line_count();
-            let content_height = line_count as f32 * editor.line_height();
-
-            let first = if editor.line_height() > 0.0 {
-                (scroll_y / editor.line_height()).floor() as usize
-            } else {
-                0
-            }
-            .min(line_count.saturating_sub(1));
-            let last = if editor.line_height() > 0.0 {
-                ((scroll_y + viewport.size.height.to_f64() as f32) / editor.line_height()).ceil()
-                    as usize
-                    + 1
-            } else {
-                line_count
-            }
-            .min(line_count);
-
-            let base_style = window.text_style();
-            let base_font = base_style.font();
-            let base_color = base_style.color;
-            let _text = editor.buffer.text();
-
-            let mut slots = Vec::with_capacity(last.saturating_sub(first));
-            let mut y = first as f32 * editor.line_height() - scroll_y;
-            for index in first..last {
+            editor.layout_lines(window, bounds);
+            let first = editor.line_at_y(editor.scroll_y);
+            let last = editor.line_at_y(editor.scroll_y + editor.viewport_height);
+            let mut slots = Vec::with_capacity(last - first + 1);
+            for index in first..=last {
                 let projection = editor.projection(index);
-                let line_text = projection.text.clone();
-                let hl = projection.highlighted.clone();
-                let runs =
-                    NoteEditor::build_runs(&line_text, &hl, base_font.clone(), base_color, window);
-                let line = window.text_system().shape_line(
-                    line_text.into(),
-                    px(editor.font_size),
-                    &runs,
-                    None,
+                let line = editor.shape(index, &projection, window);
+                let height = px(editor.line_metrics(index).height);
+                let origin = point(
+                    bounds.left(),
+                    bounds.top() + px(editor.line_top(index) - editor.scroll_y),
                 );
-                let slot_bounds = Bounds::from_corners(
-                    point(viewport.origin.x, viewport.origin.y + px(y)),
-                    point(
-                        viewport.origin.x + viewport.size.width,
-                        viewport.origin.y + px(y + editor.line_height()),
-                    ),
+                let slot_bounds = Bounds::new(
+                    origin,
+                    gpui::size(bounds.size.width, line.size(height).height),
                 );
                 slots.push(EditorSlot {
                     index,
                     bounds: slot_bounds,
                     line,
+                    height,
                     projection,
                 });
-                y += editor.line_height();
             }
-
             EditorPrepaint {
                 slots,
-                viewport,
-                scroll_y,
-                content_height,
+                viewport: bounds,
+                scroll_y: editor.scroll_y,
+                content_height: editor.content_height,
             }
         })
     }
@@ -1146,7 +1241,7 @@ impl Element for EditorTextElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let font_size = self.editor.read(cx).font_size;
+        let font_size = self.editor.read(cx).metrics().size;
         let line_height = self.editor.read(cx).line_height();
         let text_x = self.editor.read(cx).text_x();
         let focus_handle = self.editor.read(cx).focus_handle.clone();
@@ -1184,30 +1279,32 @@ impl Element for EditorTextElement {
             )
         };
 
-        for slot in &prepaint.slots {
-            let number = format!("{}", slot.index + 1);
-            let _base_style = window.text_style();
-            let font = font(theme::MONO_FONT);
-            let runs = vec![TextRun {
-                len: number.len(),
-                font,
-                color: theme::active().dim,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            }];
-            let number_line =
-                window
-                    .text_system()
-                    .shape_line(number.clone().into(), px(font_size), &runs, None);
-            let _ = number_line.paint(
-                point(prepaint.viewport.origin.x + px(6.0), slot.bounds.origin.y),
-                px(line_height),
-                window,
-                cx,
-            );
+        if !self.editor.read(cx).live_preview {
+            for slot in &prepaint.slots {
+                let number = format!("{}", slot.index + 1);
+                let font = font(typography::MONO_FONT);
+                let runs = vec![TextRun {
+                    len: number.len(),
+                    font,
+                    color: theme::active().dim,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                }];
+                let number_line = window.text_system().shape_line(
+                    number.clone().into(),
+                    px(font_size),
+                    &runs,
+                    None,
+                );
+                let _ = number_line.paint(
+                    point(prepaint.viewport.origin.x + px(6.0), slot.bounds.origin.y),
+                    px(line_height),
+                    window,
+                    cx,
+                );
+            }
         }
-
         for slot in &prepaint.slots {
             let origin = point(
                 prepaint.viewport.origin.x + px(text_x),
@@ -1220,129 +1317,86 @@ impl Element for EditorTextElement {
                 .copied()
                 .unwrap_or(buffer_len);
 
-            // Find/replace match highlights (before selection so the active
-            // match remains visible through the selection color). Matches are
-            // sorted, so binary-search the first one that can overlap this line
-            // instead of scanning every match for every rendered line.
+            if hl.base.role == Role::Code {
+                window.paint_quad(fill(
+                    Bounds::from_corners(origin, slot.bounds.bottom_right()),
+                    theme::active().code_block_bg,
+                ));
+            } else {
+                for span in &hl.spans {
+                    if span.style.background {
+                        for bounds in
+                            range_bounds(&slot.line, origin, slot.height, span.range.clone())
+                        {
+                            window.paint_quad(typography::inline_code_background(
+                                bounds,
+                                theme::active().code_bg,
+                            ));
+                        }
+                    }
+                }
+            }
+
+            let display_range = |range: &Range<usize>| {
+                let start = range.start.max(ls).saturating_sub(ls);
+                let end = range.end.min(le).saturating_sub(ls);
+                slot.projection.source_to_display(start)..slot.projection.source_to_display(end)
+            };
+            // Paint find results before the selection so both remain visible.
             let first_match = find_matches.partition_point(|range| range.end <= ls);
             for (offset, range) in find_matches[first_match..].iter().enumerate() {
                 if range.start >= le {
                     break;
                 }
-                let index = first_match + offset;
-                let start = range.start.max(ls) - ls;
-                let end = range.end.min(le) - ls;
-                let x1 = slot.line.x_for_index(
-                    slot.projection
-                        .source_to_display(start)
-                        .min(slot.line.len()),
+                let color = if find_active == Some(first_match + offset) {
+                    theme::active().match_active_bg
+                } else {
+                    theme::active().match_bg
+                };
+                slot.highlight(origin, display_range(range), color, window);
+            }
+            if selection.start < le && selection.end > ls {
+                slot.highlight(
+                    origin,
+                    display_range(&selection),
+                    theme::active().selection,
+                    window,
                 );
-                let x2 = slot
-                    .line
-                    .x_for_index(slot.projection.source_to_display(end).min(slot.line.len()));
-                if x2 <= x1 {
-                    continue;
-                }
-                window.paint_quad(fill(
-                    Bounds::from_corners(
-                        point(origin.x + x1, slot.bounds.origin.y),
-                        point(origin.x + x2, slot.bounds.origin.y + px(line_height)),
-                    ),
-                    if find_active == Some(index) {
-                        theme::active().match_active_bg
-                    } else {
-                        theme::active().match_bg
-                    },
-                ));
             }
 
-            // Selection background.
-            if selection.start < selection.end {
-                let s = selection.start.max(ls);
-                let e = selection.end.min(le);
-                if s < e {
-                    let x1 = slot.line.x_for_index(
-                        slot.projection
-                            .source_to_display(s - ls)
-                            .min(slot.line.len()),
-                    );
-                    let x2 = slot.line.x_for_index(
-                        slot.projection
-                            .source_to_display(e - ls)
-                            .min(slot.line.len()),
-                    );
-                    window.paint_quad(fill(
-                        Bounds::from_corners(
-                            point(origin.x + x1, slot.bounds.origin.y),
-                            point(origin.x + x2, slot.bounds.origin.y + px(line_height)),
-                        ),
-                        theme::active().selection,
-                    ));
-                }
-            }
-
-            // Code backgrounds.
-            for span in &hl.spans {
-                if span.style.background && span.range.end > span.range.start {
-                    let x1 = slot.line.x_for_index(span.range.start.min(slot.line.len()));
-                    let x2 = slot.line.x_for_index(span.range.end.min(slot.line.len()));
-                    window.paint_quad(fill(
-                        Bounds::from_corners(
-                            point(origin.x + x1, slot.bounds.origin.y),
-                            point(origin.x + x2, slot.bounds.origin.y + px(line_height)),
-                        ),
-                        theme::active().code_bg,
-                    ));
-                }
-            }
-
-            // Cursor.
+            let _ = slot
+                .line
+                .paint(origin, slot.height, TextAlign::Left, None, window, cx);
             if focused && cursor_line == slot.index {
-                let cx_ = slot.line.x_for_index(
-                    slot.projection
-                        .source_to_display(cursor_in_line)
-                        .min(slot.line.len()),
-                );
+                let byte = slot.projection.source_to_display(cursor_in_line);
+                let caret = origin + caret_position(&slot.line, byte, slot.height);
                 window.paint_quad(fill(
                     Bounds::from_corners(
-                        point(origin.x + cx_, slot.bounds.origin.y + px(2.0)),
-                        point(
-                            origin.x + cx_ + px(1.5),
-                            slot.bounds.origin.y + px(line_height - 4.0),
-                        ),
+                        caret + point(px(0.0), px(2.0)),
+                        caret + point(px(1.5), slot.height - px(2.0)),
                     ),
-                    theme::active().accent,
+                    theme::active().fg,
                 ));
             }
-
-            let _ = slot.line.paint(origin, px(line_height), window, cx);
         }
 
-        // Scrollbar thumb.
-        let viewport_height = prepaint.viewport.size.height.to_f64() as f32;
-        let content_height = prepaint.content_height;
-        if content_height > viewport_height {
-            let ratio = viewport_height / content_height;
-            let thumb_height = (viewport_height * ratio).max(20.0);
-            let max_scroll = content_height - viewport_height;
-            let thumb_y = if max_scroll > 0.0 {
-                (prepaint.scroll_y / max_scroll) * (viewport_height - thumb_height)
-            } else {
-                0.0
-            };
-            window.paint_quad(fill(
-                Bounds::from_corners(
-                    point(
-                        prepaint.viewport.origin.x + prepaint.viewport.size.width - px(8.0),
-                        prepaint.viewport.origin.y + px(thumb_y),
-                    ),
-                    point(
-                        prepaint.viewport.origin.x + prepaint.viewport.size.width,
-                        prepaint.viewport.origin.y + px(thumb_y + thumb_height),
-                    ),
+        // Keep the scroll indicator clear of the text and its selection.
+        let viewport_height = f32::from(prepaint.viewport.size.height);
+        let max_scroll = prepaint.content_height - viewport_height;
+        if max_scroll > 0.0 && viewport_height > 0.0 {
+            let height = (viewport_height * viewport_height / prepaint.content_height)
+                .max(20.0)
+                .min(viewport_height);
+            let y = (prepaint.scroll_y / max_scroll) * (viewport_height - height);
+            let thumb = Bounds::new(
+                point(
+                    prepaint.viewport.right() - px(4.0),
+                    prepaint.viewport.top() + px(y),
                 ),
-                theme::active().border_strong,
-            ));
+                gpui::size(px(3.0), px(height)),
+            );
+            window
+                .paint_quad(fill(thumb, theme::active().muted.opacity(0.26)).corner_radii(px(1.5)));
         }
     }
 }
@@ -1391,20 +1445,28 @@ impl Render for NoteEditor {
                     ScrollDelta::Pixels(p) => p.y.to_f64() as f32,
                     ScrollDelta::Lines(l) => l.y * this.line_height(),
                 };
-                this.scroll_y = (this.scroll_y + delta).clamp(0.0, this.content_height);
+                this.scroll_y -= delta;
+                this.clamp_scroll();
                 cx.notify();
             }))
             .child(
-                div().w_full().h_full().flex().justify_center().child(
-                    div()
-                        .w_full()
-                        .h_full()
-                        .max_w(px(self.editor_max_width))
-                        .overflow_hidden()
-                        .child(EditorTextElement {
-                            editor: cx.entity(),
-                        }),
-                ),
+                div()
+                    .w_full()
+                    .h_full()
+                    .px(px(24.0))
+                    .py(px(14.0))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w_full()
+                            .h_full()
+                            .max_w(px(self.editor_max_width))
+                            .overflow_hidden()
+                            .child(EditorTextElement {
+                                editor: cx.entity(),
+                            }),
+                    ),
             )
             .into_any_element()
     }

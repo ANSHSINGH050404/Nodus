@@ -49,7 +49,8 @@ Keep **Theme** and **Color scheme** independent. A user can choose Rune's Nord o
 then switch between System, Light and Dark without losing Nord. Follow the
 operating system while System is selected. Save preferences outside the workspace.
 
-Start new installs and existing System users on OpenCode with System selected.
+New profiles start with **OpenCode Dark**.
+Preserve a saved System, Light or Dark preference on upgrade.
 Group the seven original Nodus palettes under **Classic**. Preserve an explicitly
 selected palette on upgrade, including when an OpenCode theme shares its name.
 Show the fixed light or dark appearance of a Classic palette and disable the
@@ -73,7 +74,8 @@ colors with labels or symbols in both presentations.
 
 ## Typography
 
-Use Inter for interface text and Markdown prose, and IBM Plex Mono for Source
+Use the reference app's [bundled Inter and OpenMono fonts](https://github.com/anomalyco/opencode-rune/tree/ff194298891b4ece852afba504eb5726ad48d4bc/apps/desktop/assets/fonts).
+Use Inter for interface text and Markdown prose, and OpenMono for Source
 mode and code. Apply the chosen colors in Source mode, Live Preview and Reading
 mode. Preserve custom font size, line height and column width on upgrade.
 

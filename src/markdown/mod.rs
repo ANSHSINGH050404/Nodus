@@ -1,6 +1,7 @@
 //! Markdown support: WikiLink extraction, syntax highlighting, and the
 //! reading-mode document model.
 
+pub mod code;
 pub mod highlight;
 pub mod live_preview;
 pub(crate) mod paths;
