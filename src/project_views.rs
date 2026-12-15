@@ -3,9 +3,10 @@
 //! Frontmatter support is intentionally a small YAML-like subset, not a full
 //! YAML parser. Only top-level `key: value` pairs, inline scalar lists, and
 //! indented `- item` lists are recognized. Nested mappings, quoted YAML escape
-//! processing, aliases, block scalars, and malformed lines are ignored. The
-//! Projection leaves source untouched. The conservative property editor changes
-//! only supported targeted entries and preserves unrelated source bytes.
+//! processing, YAML anchor/alias references, block scalars, and malformed lines
+//! are ignored. The projection leaves source untouched. The conservative
+//! property editor changes only supported targeted entries and preserves
+//! unrelated source bytes.
 
 use crate::notes::NoteId;
 use std::cmp::Ordering;
@@ -570,5 +571,23 @@ mod edit_tests {
             PropertyValue::Text("done".into())
         );
         assert_eq!(edited.matches("status:").count(), 1);
+    }
+
+    #[test]
+    fn unrelated_property_edits_preserve_alias_text_verbatim() {
+        let source = "\u{feff}---\r\n# Keep alias quoting and comments\r\ntitle: 🦀\r\nstatus: draft\r\naliases:\r\n  - \"Café\"\r\n  - Legacy Name\r\ncomplex:\r\n  nested: keep\r\n---\r\nBody [[Legacy Name]]\r\n";
+        let edited = edit_property(source, &revision(source), "status", Some("done")).unwrap();
+        assert_eq!(edited, source.replace("status: draft", "status: done"));
+        let properties = parse_properties(&edited);
+        assert_eq!(
+            properties["aliases"],
+            PropertyValue::List(vec![
+                PropertyValue::Text("Café".into()),
+                PropertyValue::Text("Legacy Name".into()),
+            ])
+        );
+        assert_eq!(properties["status"], PropertyValue::Text("done".into()));
+        assert_eq!(properties["complex"], PropertyValue::List(Vec::new()));
+        assert!(edited.contains("aliases:\r\n  - \"Café\"\r\n  - Legacy Name\r\n"));
     }
 }

@@ -536,4 +536,76 @@ mod tests {
         );
         assert_eq!(history.list(&note("Source.md")).unwrap().len(), 1);
     }
+
+    #[test]
+    fn alias_links_follow_rename_and_preserve_frontmatter_aliases() {
+        let (root, index) = fixture(&[
+            (
+                "Folder/Old.md",
+                "---\naliases:\n  - Legacy\n  - \"Café\"\n---\nBody",
+            ),
+            ("Source.md", "[[Legacy]] and [[Folder/Old#Part]]"),
+            ("Other.md", "---\naliases: [Other Alias]\n---\nOther body"),
+            ("Links.md", "[[Other Alias]]"),
+        ]);
+        fs::create_dir(root.path().join("Archive")).unwrap();
+        let plan = build_plan_to(
+            root.path(),
+            &index,
+            &note("Folder/Old.md"),
+            &note("Archive/New.md"),
+        )
+        .unwrap();
+        assert_eq!(plan.link_count(), 2);
+        let source = plan
+            .edits
+            .iter()
+            .find(|edit| edit.note == note("Source.md"))
+            .unwrap();
+        assert_eq!(source.updated, "[[Archive/New]] and [[Archive/New#Part]]");
+        assert!(plan.edits.iter().all(|edit| edit.note != note("Links.md")));
+
+        let history = HistoryStore::for_workspace(root.path()).unwrap();
+        apply_plan(root.path(), &plan, &history).unwrap();
+        let renamed = fs::read_to_string(root.path().join("Archive/New.md")).unwrap();
+        assert_eq!(
+            renamed,
+            "---\naliases:\n  - Legacy\n  - \"Café\"\n---\nBody"
+        );
+        let updated_source = fs::read_to_string(root.path().join("Source.md")).unwrap();
+        assert_eq!(updated_source, "[[Archive/New]] and [[Archive/New#Part]]");
+        let untouched_links = fs::read_to_string(root.path().join("Links.md")).unwrap();
+        assert_eq!(untouched_links, "[[Other Alias]]");
+
+        let rebuilt = LinkIndex::build([
+            (note("Archive/New.md"), renamed),
+            (note("Source.md"), updated_source),
+            (
+                note("Other.md"),
+                "---\naliases: [Other Alias]\n---\nOther body".into(),
+            ),
+            (note("Links.md"), untouched_links),
+        ]);
+        assert_eq!(
+            rebuilt.resolve("Legacy"),
+            LinkResolution::Note(note("Archive/New.md"))
+        );
+        assert_eq!(
+            rebuilt.resolve("Café"),
+            LinkResolution::Note(note("Archive/New.md"))
+        );
+        let outgoing = rebuilt.outgoing(&note("Source.md"));
+        assert_eq!(outgoing.len(), 2);
+        assert!(
+            outgoing
+                .iter()
+                .all(|link| link.resolution == LinkResolution::Note(note("Archive/New.md")))
+        );
+        assert_eq!(rebuilt.backlinks(&note("Archive/New.md")).len(), 1);
+        assert_eq!(
+            rebuilt.resolve("Other Alias"),
+            LinkResolution::Note(note("Other.md"))
+        );
+        assert_eq!(rebuilt.backlinks(&note("Other.md")).len(), 1);
+    }
 }

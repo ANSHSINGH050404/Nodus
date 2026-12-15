@@ -12,13 +12,15 @@ use crate::app::{
     theme::Theme,
     typography::{self, Metrics},
 };
+use crate::backlinks::LinkIndex;
 use crate::markdown::code::Code;
-use crate::markdown::reading::{Block, Inline, ReadingDocument};
+use crate::markdown::reading::{Block, Inline, ReadingDocument, WikiEmbed};
 use crate::notes::NoteId;
 
 pub struct ReadingView<'a> {
     pub note: &'a NoteId,
     pub document: &'a ReadingDocument,
+    pub links: &'a LinkIndex,
     pub root: &'a Path,
     pub theme: Theme,
     pub revision: u64,
@@ -34,6 +36,7 @@ pub fn render(view: ReadingView<'_>, cx: &mut Context<NodusRoot>) -> AnyElement 
     let ReadingView {
         note,
         document,
+        links,
         root,
         theme,
         revision,
@@ -47,7 +50,9 @@ pub fn render(view: ReadingView<'_>, cx: &mut Context<NodusRoot>) -> AnyElement 
     let prose = Metrics::prose(font_size, line_height);
     let root_entity = cx.entity();
     let mut renderer = ReadingRenderer {
-        note,
+        note: note.clone(),
+        stack: vec![note.clone()],
+        links,
         root,
         theme,
         revision,
@@ -99,7 +104,9 @@ pub fn render(view: ReadingView<'_>, cx: &mut Context<NodusRoot>) -> AnyElement 
 }
 
 struct ReadingRenderer<'a, 'b, 'c> {
-    note: &'a NoteId,
+    note: NoteId,
+    stack: Vec<NoteId>,
+    links: &'a LinkIndex,
     root: &'a Path,
     theme: Theme,
     revision: u64,
@@ -295,33 +302,48 @@ impl ReadingRenderer<'_, '_, '_> {
                         let blocks: Vec<_> =
                             item.blocks.iter().map(|block| self.block(block)).collect();
                         let marker = if let Some(task) = &item.task {
-                            let task = task.clone();
                             let checked = task.checked;
-                            let root_entity = self.root_entity.clone();
-                            let note = self.note.clone();
-                            let revision = self.revision;
-                            let id = self.id();
-                            div()
-                                .id(("reading-task", id))
-                                .w(px(20.0))
-                                .h(px(20.0))
-                                .mt(px(3.0))
-                                .border_1()
-                                .border_color(if checked { t.accent } else { t.muted })
-                                .rounded(px(3.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(t.surface_hover))
-                                .when(checked, |el| el.child(icon("check", 14.0, t.accent)))
-                                .on_click(move |_, window, cx| {
-                                    root_entity.update(cx, |this, cx| {
-                                        window.focus(&this.focus_handle);
-                                        this.toggle_reading_task(&note, &task, revision, cx)
+                            if self.embedded() {
+                                div()
+                                    .w(px(20.0))
+                                    .h(px(20.0))
+                                    .mt(px(3.0))
+                                    .border_1()
+                                    .border_color(if checked { t.accent } else { t.muted })
+                                    .rounded(px(3.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(checked, |el| el.child(icon("check", 14.0, t.accent)))
+                                    .into_any_element()
+                            } else {
+                                let task = task.clone();
+                                let root_entity = self.root_entity.clone();
+                                let note = self.note.clone();
+                                let revision = self.revision;
+                                let id = self.id();
+                                div()
+                                    .id(("reading-task", id))
+                                    .w(px(20.0))
+                                    .h(px(20.0))
+                                    .mt(px(3.0))
+                                    .border_1()
+                                    .border_color(if checked { t.accent } else { t.muted })
+                                    .rounded(px(3.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(t.surface_hover))
+                                    .when(checked, |el| el.child(icon("check", 14.0, t.accent)))
+                                    .on_click(move |_, window, cx| {
+                                        root_entity.update(cx, |this, cx| {
+                                            window.focus(&this.focus_handle);
+                                            this.toggle_reading_task(&note, &task, revision, cx)
+                                        })
                                     })
-                                })
-                                .into_any_element()
+                                    .into_any_element()
+                            }
                         } else {
                             div()
                                 .min_w(px(16.0))
@@ -419,6 +441,204 @@ impl ReadingRenderer<'_, '_, '_> {
             .into_any_element()
     }
 
+    fn embedded(&self) -> bool {
+        self.stack.len() > 1
+    }
+
+    fn embed_title(embed: &WikiEmbed) -> String {
+        let mut label = embed.target.clone();
+        if let Some(heading) = &embed.heading {
+            label.push('#');
+            label.push_str(heading);
+        }
+        label
+    }
+
+    fn render_embed(&mut self, embed: &WikiEmbed) -> AnyElement {
+        let links = self.links;
+        let resolution = crate::markdown::reading::resolve_note_embed(
+            embed,
+            &self.stack,
+            |target| links.resolve(target),
+            |note| links.source(note).map(str::to_owned),
+        );
+        match resolution {
+            Ok(resolved) => {
+                let heading = resolved.heading.clone();
+                let mut title = resolved.note.to_string();
+                if let Some(heading) = &heading {
+                    title.push('#');
+                    title.push_str(heading);
+                }
+                let open = Some((resolved.note.clone(), heading));
+                let children = self.embed_blocks(resolved.note, resolved.document);
+                self.embed_card(title, open, children)
+            }
+            Err(error) => {
+                let t = self.theme;
+                let title = Self::embed_title(embed);
+                let open = match &error {
+                    crate::markdown::reading::NoteEmbedError::Cycle { note, .. }
+                    | crate::markdown::reading::NoteEmbedError::DepthExceeded { note, .. }
+                    | crate::markdown::reading::NoteEmbedError::SourceUnavailable { note } => {
+                        Some((note.clone(), embed.heading.clone()))
+                    }
+                    crate::markdown::reading::NoteEmbedError::HeadingMissing { note, .. } => {
+                        Some((note.clone(), None))
+                    }
+                    crate::markdown::reading::NoteEmbedError::Missing { .. }
+                    | crate::markdown::reading::NoteEmbedError::Ambiguous { .. } => None,
+                };
+                let mut children = vec![
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(6.0))
+                        .text_sm()
+                        .text_color(t.muted)
+                        .child(icon("alert-triangle", 14.0, t.warning))
+                        .child(div().flex_1().min_w_0().child(error.message()))
+                        .into_any_element(),
+                ];
+                if let crate::markdown::reading::NoteEmbedError::Ambiguous { candidates, .. } =
+                    &error
+                {
+                    for candidate in candidates {
+                        let id = self.id();
+                        let root_entity = self.root_entity.clone();
+                        let note = candidate.clone();
+                        let heading = embed.heading.clone();
+                        let label = candidate.to_string();
+                        children.push(
+                            div()
+                                .id(("embed-candidate", id))
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(3.0))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(t.surface_hover))
+                                .text_xs()
+                                .text_color(t.link)
+                                .child(icon("file-text", 12.0, t.link))
+                                .child(label)
+                                .on_click(move |_, window, cx| {
+                                    root_entity.update(cx, |this, cx| {
+                                        this.finish_reading_navigation(
+                                            note.clone(),
+                                            heading.as_deref(),
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                })
+                                .into_any_element(),
+                        );
+                    }
+                }
+                self.embed_card(title, open, children)
+            }
+        }
+    }
+
+    fn embed_blocks(&mut self, note: NoteId, document: ReadingDocument) -> Vec<AnyElement> {
+        let truncated = document.truncated;
+        let previous_note = self.note.clone();
+        let previous_stack_len = self.stack.len();
+        self.note = note.clone();
+        self.stack.push(note);
+        let mut blocks: Vec<AnyElement> = document
+            .blocks
+            .iter()
+            .map(|block| self.block(block))
+            .collect();
+        self.stack.truncate(previous_stack_len);
+        self.note = previous_note;
+        if truncated {
+            blocks.push(
+                div()
+                    .text_xs()
+                    .text_color(self.theme.muted)
+                    .child("Embedded preview is limited to its first 500 source lines. Open the note to read the rest.")
+                    .into_any_element(),
+            );
+        }
+        blocks
+    }
+
+    fn embed_card(
+        &mut self,
+        title: String,
+        open: Option<(NoteId, Option<String>)>,
+        children: Vec<AnyElement>,
+    ) -> AnyElement {
+        let t = self.theme;
+        let id = self.id();
+        let root_entity = self.root_entity.clone();
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(icon("file-text", 13.0, t.muted))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .line_clamp(1)
+                    .text_ellipsis()
+                    .text_xs()
+                    .text_color(t.muted)
+                    .child(title),
+            )
+            .when_some(open, move |el, (note, heading)| {
+                el.child(
+                    div()
+                        .id(("embed-open", id))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(3.0))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(t.surface_hover))
+                        .text_xs()
+                        .text_color(t.accent)
+                        .child("Open note")
+                        .child(icon("external-link", 12.0, t.accent))
+                        .on_click(move |_, window, cx| {
+                            let note = note.clone();
+                            let heading = heading.clone();
+                            root_entity.update(cx, |this, cx| {
+                                this.finish_reading_navigation(
+                                    note.clone(),
+                                    heading.as_deref(),
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }),
+                )
+            });
+        div()
+            .w_full()
+            .p(px(12.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(t.border)
+            .bg(t.surface_2)
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(header)
+            .when(!children.is_empty(), |el| {
+                el.child(div().flex().flex_col().gap(px(8.0)).children(children))
+            })
+            .into_any_element()
+    }
+
     fn content(&mut self, spans: &[Inline], metrics: Metrics) -> AnyElement {
         if spans.iter().any(|span| span.style.math.is_some()) {
             let mut pieces = Vec::new();
@@ -448,13 +668,19 @@ impl ReadingRenderer<'_, '_, '_> {
         let mut children = Vec::new();
         let mut text_spans = Vec::new();
         for span in spans {
-            if let Some(target) = &span.style.image {
+            if let Some(embed) = &span.style.note_embed {
+                if !text_spans.is_empty() {
+                    children.push(self.text(&text_spans, metrics));
+                    text_spans.clear();
+                }
+                children.push(self.render_embed(embed));
+            } else if let Some(target) = &span.style.image {
                 if !text_spans.is_empty() {
                     children.push(self.text(&text_spans, metrics));
                     text_spans.clear();
                 }
                 let image_path = [
-                    local_target(self.note, target),
+                    local_target(&self.note, target),
                     local_path(Path::new(""), target),
                 ]
                 .into_iter()
@@ -1056,29 +1282,7 @@ impl NodusRoot {
 }
 
 fn heading_block(document: &ReadingDocument, heading: &str) -> Option<usize> {
-    let normalized = |value: &str| {
-        value
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase()
-    };
-    let heading = normalized(&decode_destination(heading)?);
-    if heading.is_empty() {
-        return None;
-    }
-    document.blocks.iter().position(|block| match block {
-        Block::Heading { content, .. } => {
-            let title = normalized(
-                &content
-                    .iter()
-                    .map(|span| span.text.as_str())
-                    .collect::<String>(),
-            );
-            title == heading || title.replace(' ', "-") == heading
-        }
-        _ => false,
-    })
+    crate::markdown::reading::heading_index(document, heading)
 }
 
 #[cfg(test)]
@@ -1124,5 +1328,31 @@ mod tests {
         ] {
             assert_eq!(local_target(&note, target), None, "{target}");
         }
+    }
+
+    #[test]
+    fn embedded_note_context_resolves_relative_links_and_images() {
+        let host = NoteId::parse("Notes/Host.md").unwrap();
+        let embedded = NoteId::parse("Guides/Embed.md").unwrap();
+        assert_eq!(
+            local_target(&embedded, "diagram.png"),
+            Some(PathBuf::from("Guides/diagram.png"))
+        );
+        assert_eq!(
+            local_target(&embedded, "diagram.png#Overview"),
+            Some(PathBuf::from("Guides/diagram.png"))
+        );
+        assert_eq!(
+            local_target(&embedded, "../Shared.md"),
+            Some(PathBuf::from("Shared.md"))
+        );
+        assert_eq!(
+            local_target(&host, "diagram.png"),
+            Some(PathBuf::from("Notes/diagram.png"))
+        );
+        assert_ne!(
+            local_target(&embedded, "diagram.png"),
+            local_target(&host, "diagram.png")
+        );
     }
 }

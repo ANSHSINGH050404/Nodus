@@ -4,6 +4,12 @@ use std::ops::Range;
 
 use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag};
 
+use crate::backlinks::LinkResolution;
+use crate::notes::NoteId;
+
+/// Maximum number of nested note embeds rendered below the host note.
+pub const MAX_EMBED_DEPTH: usize = 8;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadingDocument {
     pub blocks: Vec<Block>,
@@ -75,6 +81,14 @@ pub struct Inline {
     pub style: InlineStyle,
 }
 
+/// A note embed parsed from `![[Target#Heading|Label]]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WikiEmbed {
+    pub target: String,
+    pub heading: Option<String>,
+    pub label: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InlineStyle {
     pub bold: bool,
@@ -85,6 +99,7 @@ pub struct InlineStyle {
     pub wiki_link: Option<String>,
     pub image: Option<String>,
     pub math: Option<String>,
+    pub note_embed: Option<WikiEmbed>,
 }
 
 pub fn parse(markdown: &str) -> ReadingDocument {
@@ -132,8 +147,7 @@ enum Node<'a> {
     Container(Tag<'a>, Vec<Node<'a>>),
     Leaf(Event<'a>),
     Embed {
-        path: String,
-        caption: String,
+        embed: WikiEmbed,
     },
     Task(TaskMarker),
     Callout {
@@ -215,11 +229,22 @@ fn collect_nodes<'a>(
                     continue;
                 }
                 if tag == Tag::Paragraph {
-                    if let Some((path, caption)) = obsidian_embed(&source[range]) {
-                        nodes.push(Node::Embed {
-                            path: path.into(),
-                            caption: caption.into(),
-                        });
+                    if let Some(embed) = obsidian_embed(&source[range.clone()]) {
+                        nodes.push(Node::Embed { embed });
+                        continue;
+                    }
+                }
+                // pulldown-cmark emits `![[...]]` as a WikiLink image; route
+                // it through the embed parser wherever it appears inline.
+                if matches!(
+                    &tag,
+                    Tag::Image {
+                        link_type: LinkType::WikiLink { .. },
+                        ..
+                    }
+                ) {
+                    if let Some(embed) = obsidian_embed(&source[range.clone()]) {
+                        nodes.push(Node::Embed { embed });
                         continue;
                     }
                 }
@@ -241,6 +266,189 @@ fn collect_nodes<'a>(
     nodes
 }
 
+/// Find a top-level heading by visible text, case, percent encoding, or hyphens.
+pub fn heading_index(document: &ReadingDocument, heading: &str) -> Option<usize> {
+    let normalized = |value: &str| {
+        value
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    let heading = normalized(&decode_fragment(heading)?);
+    if heading.is_empty() {
+        return None;
+    }
+    document.blocks.iter().position(|block| match block {
+        Block::Heading { content, .. } => {
+            let title = normalized(
+                &content
+                    .iter()
+                    .map(|span| span.text.as_str())
+                    .collect::<String>(),
+            );
+            title == heading || title.replace(' ', "-") == heading
+        }
+        _ => false,
+    })
+}
+
+/// Return the blocks from a matching top-level heading through its subsection.
+pub fn heading_section(document: &ReadingDocument, heading: &str) -> Option<ReadingDocument> {
+    let index = heading_index(document, heading)?;
+    let Block::Heading { level, .. } = &document.blocks[index] else {
+        return None;
+    };
+    let level = *level;
+    let end = document.blocks[index + 1..]
+        .iter()
+        .position(|block| matches!(block, Block::Heading { level: next, .. } if *next <= level))
+        .map_or(document.blocks.len(), |offset| index + 1 + offset);
+    Some(ReadingDocument {
+        blocks: document.blocks[index..end].to_vec(),
+        truncated: document.truncated,
+    })
+}
+
+fn decode_fragment(target: &str) -> Option<String> {
+    let mut bytes = Vec::new();
+    let raw = target.as_bytes();
+    let mut index = 0;
+    while index < raw.len() {
+        if raw[index] == b'%' {
+            let hex = std::str::from_utf8(raw.get(index + 1..index + 3)?).ok()?;
+            bytes.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            bytes.push(raw[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// A note embed resolved to its readable document section.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedNoteEmbed {
+    pub note: NoteId,
+    pub heading: Option<String>,
+    pub document: ReadingDocument,
+}
+
+/// Why a note embed could not be shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoteEmbedError {
+    Missing {
+        target: String,
+    },
+    Ambiguous {
+        target: String,
+        candidates: Vec<NoteId>,
+    },
+    Cycle {
+        note: NoteId,
+        chain: Vec<NoteId>,
+    },
+    DepthExceeded {
+        note: NoteId,
+        limit: usize,
+    },
+    SourceUnavailable {
+        note: NoteId,
+    },
+    HeadingMissing {
+        note: NoteId,
+        heading: String,
+    },
+}
+
+impl NoteEmbedError {
+    /// Human-readable fallback text for the embedded note placeholder.
+    pub fn message(&self) -> String {
+        match self {
+            Self::Missing { target } => format!("Note not found: {target}"),
+            Self::Ambiguous { target, candidates } => format!(
+                "Embed target is ambiguous: {target} matches {}. Use a workspace-relative path or unique title.",
+                candidates
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Self::Cycle { note, chain } => format!(
+                "Embed cycle stopped at {note}: {}",
+                chain
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" -> ")
+            ),
+            Self::DepthExceeded { note, limit } => format!(
+                "Embed depth limit reached ({limit}) before {note}. Open the note to read the rest."
+            ),
+            Self::SourceUnavailable { note } => format!("Embedded note is unavailable: {note}"),
+            Self::HeadingMissing { note, heading } => {
+                format!("Heading not found in {note}: {heading}")
+            }
+        }
+    }
+}
+
+/// Resolve one note embed against a workspace link index and note source.
+///
+/// `stack` is the host note followed by its ancestor embeds. Cycles, depth,
+/// missing targets, duplicate titles, and missing headings return readable
+/// fallback errors instead of recursing.
+pub fn resolve_note_embed(
+    embed: &WikiEmbed,
+    stack: &[NoteId],
+    resolve: impl FnOnce(&str) -> LinkResolution,
+    source: impl FnOnce(&NoteId) -> Option<String>,
+) -> Result<ResolvedNoteEmbed, NoteEmbedError> {
+    let note = match resolve(&embed.target) {
+        LinkResolution::Note(note) => note,
+        LinkResolution::Ambiguous(candidates) => {
+            return Err(NoteEmbedError::Ambiguous {
+                target: embed.target.clone(),
+                candidates,
+            });
+        }
+        LinkResolution::Missing => {
+            return Err(NoteEmbedError::Missing {
+                target: embed.target.clone(),
+            });
+        }
+    };
+    if let Some(position) = stack.iter().position(|current| current == &note) {
+        let mut chain = stack[position..].to_vec();
+        chain.push(note.clone());
+        return Err(NoteEmbedError::Cycle { note, chain });
+    }
+    if stack.len() > MAX_EMBED_DEPTH {
+        return Err(NoteEmbedError::DepthExceeded {
+            note,
+            limit: MAX_EMBED_DEPTH,
+        });
+    }
+    let Some(source) = source(&note) else {
+        return Err(NoteEmbedError::SourceUnavailable { note });
+    };
+    let document = parse(&source);
+    let document = if let Some(heading) = embed.heading.as_deref() {
+        heading_section(&document, heading).ok_or_else(|| NoteEmbedError::HeadingMissing {
+            note: note.clone(),
+            heading: heading.to_string(),
+        })?
+    } else {
+        document
+    };
+    Ok(ResolvedNoteEmbed {
+        note,
+        heading: embed.heading.clone(),
+        document,
+    })
+}
+
 fn blocks(nodes: &[Node<'_>]) -> Vec<Block> {
     let mut out = Vec::new();
     let mut pending = Vec::new();
@@ -250,6 +458,15 @@ fn blocks(nodes: &[Node<'_>]) -> Vec<Block> {
                 out.push(Block::Paragraph(std::mem::take(&mut pending)));
             }
             append_paragraph_blocks(children, &mut out);
+            continue;
+        }
+        if matches!(node, Node::Embed { .. }) {
+            if !pending.is_empty() {
+                out.push(Block::Paragraph(std::mem::take(&mut pending)));
+            }
+            let mut spans = Vec::new();
+            append_inline(node, &InlineStyle::default(), &mut spans);
+            out.push(Block::Paragraph(spans));
             continue;
         }
         let block = match node {
@@ -425,10 +642,22 @@ fn table_cells(nodes: &[Node<'_>]) -> Vec<Vec<Inline>> {
         .collect()
 }
 
-fn obsidian_embed(source: &str) -> Option<(&str, &str)> {
+fn obsidian_embed(source: &str) -> Option<WikiEmbed> {
     let inner = source.trim().strip_prefix("![[")?.strip_suffix("]]")?;
-    let (path, caption) = inner.split_once('|').unwrap_or((inner, inner));
-    (!path.is_empty() && !inner.contains("]]") && !inner.contains('\n')).then_some((path, caption))
+    if inner.contains("]]") || inner.contains('\n') {
+        return None;
+    }
+    let (target, heading, label) = crate::markdown::wikilink::parse_wikilink_inner(inner)?;
+    Some(WikiEmbed {
+        target,
+        heading,
+        label,
+    })
+}
+
+fn is_image_embed_target(target: &str) -> bool {
+    let path = target.split('#').next().unwrap_or(target);
+    crate::workspace::is_image_path(std::path::Path::new(path))
 }
 
 fn inlines(nodes: &[Node<'_>]) -> Vec<Inline> {
@@ -446,12 +675,20 @@ fn plain_text(nodes: &[Node<'_>]) -> String {
 fn append_inline(node: &Node<'_>, style: &InlineStyle, out: &mut Vec<Inline>) {
     let mut style = style.clone();
     let text = match node {
-        Node::Embed { path, caption } => {
-            style.image = Some(path.clone());
-            out.push(Inline {
-                text: caption.clone(),
-                style,
-            });
+        Node::Embed { embed } => {
+            if is_image_embed_target(&embed.target) {
+                style.image = Some(embed.target.clone());
+                out.push(Inline {
+                    text: embed.label.clone().unwrap_or_else(|| embed.target.clone()),
+                    style,
+                });
+            } else {
+                style.note_embed = Some(embed.clone());
+                out.push(Inline {
+                    text: String::new(),
+                    style,
+                });
+            }
             return;
         }
         Node::Container(tag, children) => {
@@ -997,5 +1234,339 @@ mod tests {
         );
         assert!(matches!(&doc.blocks[1], Block::Math(tex) if tex.trim() == "\\frac{a}{b}"));
         assert!(matches!(&doc.blocks[2], Block::Code { text, .. } if text == "$code$\n"));
+    }
+
+    fn note(path: &str) -> NoteId {
+        NoteId::parse(path).unwrap()
+    }
+
+    fn embed_index(notes: &[(&str, &str)]) -> crate::backlinks::LinkIndex {
+        crate::backlinks::LinkIndex::build(
+            notes
+                .iter()
+                .map(|(path, text)| (note(path), (*text).to_owned())),
+        )
+    }
+
+    fn first_note_embed(document: &ReadingDocument) -> WikiEmbed {
+        document
+            .blocks
+            .iter()
+            .find_map(|block| match block {
+                Block::Paragraph(spans) => {
+                    spans.iter().find_map(|span| span.style.note_embed.clone())
+                }
+                _ => None,
+            })
+            .expect("note embed")
+    }
+
+    fn note_embed(markdown: &str) -> WikiEmbed {
+        first_note_embed(&parse(markdown))
+    }
+
+    fn resolve_embed(
+        embed: &WikiEmbed,
+        stack: &[NoteId],
+        index: &crate::backlinks::LinkIndex,
+    ) -> Result<ResolvedNoteEmbed, NoteEmbedError> {
+        resolve_note_embed(
+            embed,
+            stack,
+            |target| index.resolve(target),
+            |note| index.source(note).map(str::to_owned),
+        )
+    }
+
+    fn block_summary(document: &ReadingDocument) -> Vec<String> {
+        document
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Heading { content, .. } => Some(format!("h:{}", text(content))),
+                Block::Paragraph(spans) => Some(format!("p:{}", text(spans))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn parses_note_embeds_headings_labels_and_preserves_images_and_escapes() {
+        let document = parse(
+            "![[Guide]]\n\n![[Folder/Guide#Café Notes|Section]]\n\n![[images/dog.png|Good dog]]\n\n\\![[Guide]]\n\n[[Guide]]",
+        );
+        let Block::Paragraph(spans) = &document.blocks[0] else {
+            panic!("embed")
+        };
+        assert_eq!(spans.len(), 1);
+        assert_eq!(
+            spans[0].style.note_embed,
+            Some(WikiEmbed {
+                target: "Guide".into(),
+                heading: None,
+                label: None,
+            })
+        );
+        assert_eq!(spans[0].style.image, None);
+        let Block::Paragraph(spans) = &document.blocks[1] else {
+            panic!("heading embed")
+        };
+        assert_eq!(
+            spans[0].style.note_embed,
+            Some(WikiEmbed {
+                target: "Folder/Guide".into(),
+                heading: Some("Café Notes".into()),
+                label: Some("Section".into()),
+            })
+        );
+        let Block::Paragraph(spans) = &document.blocks[2] else {
+            panic!("image embed")
+        };
+        assert_eq!(spans[0].text, "Good dog");
+        assert_eq!(spans[0].style.image.as_deref(), Some("images/dog.png"));
+        assert_eq!(spans[0].style.note_embed, None);
+        let Block::Paragraph(spans) = &document.blocks[3] else {
+            panic!("escaped embed")
+        };
+        assert_eq!(text(spans), "![[Guide]]");
+        assert!(spans.iter().all(|span| span.style.note_embed.is_none()));
+        let Block::Paragraph(spans) = &document.blocks[4] else {
+            panic!("wikilink")
+        };
+        assert_eq!(spans[0].style.wiki_link.as_deref(), Some("Guide"));
+        assert_eq!(spans[0].style.note_embed, None);
+    }
+
+    #[test]
+    fn inline_note_embeds_are_not_treated_as_images() {
+        let document = parse("Before ![[Guide#Part|Label]] after\n\n- Item ![[Other]]");
+        let Block::Paragraph(spans) = &document.blocks[0] else {
+            panic!("paragraph")
+        };
+        assert_eq!(spans[0].text, "Before ");
+        assert_eq!(spans[1].style.image, None);
+        assert_eq!(
+            spans[1].style.note_embed,
+            Some(WikiEmbed {
+                target: "Guide".into(),
+                heading: Some("Part".into()),
+                label: Some("Label".into()),
+            })
+        );
+        assert_eq!(spans[2].text, " after");
+        let Block::List { items, .. } = &document.blocks[1] else {
+            panic!("list")
+        };
+        let embeds: Vec<_> = items[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Paragraph(spans) => {
+                    spans.iter().find_map(|span| span.style.note_embed.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            embeds,
+            vec![WikiEmbed {
+                target: "Other".into(),
+                heading: None,
+                label: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn resolves_alias_and_heading_embeds_with_section_boundaries() {
+        let index = embed_index(&[
+            ("Host.md", "![[Handbook]]"),
+            (
+                "Notes/Guide.md",
+                "---\naliases: [Handbook]\n---\n# Intro\nintro\n## Café Notes\nkeep\n### Deep\ndeeper\n# Next\nstop",
+            ),
+        ]);
+        let embed = WikiEmbed {
+            target: "handbook".into(),
+            heading: Some("CAFÉ%20NOTES".into()),
+            label: Some("ignored".into()),
+        };
+        let resolved = resolve_embed(&embed, &[note("Host.md")], &index).unwrap();
+        assert_eq!(resolved.note, note("Notes/Guide.md"));
+        assert_eq!(resolved.heading.as_deref(), Some("CAFÉ%20NOTES"));
+        assert_eq!(
+            block_summary(&resolved.document),
+            vec!["h:Café Notes", "p:keep", "h:Deep", "p:deeper"]
+        );
+        assert!(!resolved.document.truncated);
+    }
+
+    #[test]
+    fn resolves_nested_embeds_from_each_note_and_stops_cycles() {
+        let index = embed_index(&[
+            ("Host.md", "![[Middle]]"),
+            ("Middle.md", "Middle\n\n![[Leaf]]\n\n![[Host]]"),
+            ("Leaf.md", "Leaf body"),
+        ]);
+        let host = note("Host.md");
+        let host_source = index.source(&host).unwrap().to_owned();
+        let middle_embed = note_embed(&host_source);
+        let middle = resolve_embed(&middle_embed, std::slice::from_ref(&host), &index).unwrap();
+        assert_eq!(middle.note, note("Middle.md"));
+        let middle_text = block_summary(&middle.document);
+        assert_eq!(middle_text[0], "p:Middle");
+
+        let leaf_embed = first_note_embed(&middle.document);
+        assert_eq!(leaf_embed.target, "Leaf");
+        let leaf =
+            resolve_embed(&leaf_embed, &[host.clone(), middle.note.clone()], &index).unwrap();
+        assert_eq!(leaf.note, note("Leaf.md"));
+        assert_eq!(block_summary(&leaf.document), vec!["p:Leaf body"]);
+
+        let host_embed = middle
+            .document
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Paragraph(spans) => {
+                    spans.iter().find_map(|span| span.style.note_embed.clone())
+                }
+                _ => None,
+            })
+            .find(|embed| embed.target == "Host")
+            .unwrap();
+        let error =
+            resolve_embed(&host_embed, &[host.clone(), middle.note.clone()], &index).unwrap_err();
+        assert_eq!(
+            error,
+            NoteEmbedError::Cycle {
+                note: host.clone(),
+                chain: vec![host.clone(), middle.note.clone(), host.clone()],
+            }
+        );
+        assert!(
+            error
+                .message()
+                .contains("Embed cycle stopped at Host.md: Host.md -> Middle.md -> Host.md")
+        );
+        assert_eq!(index.source(&host), Some(host_source.as_str()));
+        assert_eq!(
+            index.source(&note("Middle.md")),
+            Some("Middle\n\n![[Leaf]]\n\n![[Host]]")
+        );
+        assert_eq!(index.source(&note("Leaf.md")), Some("Leaf body"));
+    }
+
+    #[test]
+    fn reports_missing_ambiguous_heading_source_and_depth_errors() {
+        let index = embed_index(&[
+            ("Host.md", "host"),
+            ("One/Plan.md", "one"),
+            ("Two/Plan.md", "two"),
+            ("Guide.md", "Guide body"),
+        ]);
+        let missing = resolve_embed(
+            &WikiEmbed {
+                target: "Nowhere".into(),
+                heading: None,
+                label: None,
+            },
+            &[note("Host.md")],
+            &index,
+        )
+        .unwrap_err();
+        assert_eq!(
+            missing,
+            NoteEmbedError::Missing {
+                target: "Nowhere".into(),
+            }
+        );
+        assert_eq!(missing.message(), "Note not found: Nowhere");
+
+        let ambiguous = resolve_embed(
+            &WikiEmbed {
+                target: "Plan".into(),
+                heading: None,
+                label: None,
+            },
+            &[note("Host.md")],
+            &index,
+        )
+        .unwrap_err();
+        assert_eq!(
+            ambiguous,
+            NoteEmbedError::Ambiguous {
+                target: "Plan".into(),
+                candidates: vec![note("One/Plan.md"), note("Two/Plan.md")],
+            }
+        );
+        assert_eq!(
+            ambiguous.message(),
+            "Embed target is ambiguous: Plan matches One/Plan.md, Two/Plan.md. Use a workspace-relative path or unique title."
+        );
+
+        let heading = resolve_embed(
+            &WikiEmbed {
+                target: "Guide".into(),
+                heading: Some("Nope".into()),
+                label: None,
+            },
+            &[note("Host.md")],
+            &index,
+        )
+        .unwrap_err();
+        assert_eq!(
+            heading,
+            NoteEmbedError::HeadingMissing {
+                note: note("Guide.md"),
+                heading: "Nope".into(),
+            }
+        );
+        assert_eq!(heading.message(), "Heading not found in Guide.md: Nope");
+
+        let unavailable = resolve_note_embed(
+            &WikiEmbed {
+                target: "Guide".into(),
+                heading: None,
+                label: None,
+            },
+            &[note("Host.md")],
+            |_| LinkResolution::Note(note("Guide.md")),
+            |_| None,
+        )
+        .unwrap_err();
+        assert_eq!(
+            unavailable,
+            NoteEmbedError::SourceUnavailable {
+                note: note("Guide.md"),
+            }
+        );
+        assert_eq!(
+            unavailable.message(),
+            "Embedded note is unavailable: Guide.md"
+        );
+
+        let embed = WikiEmbed {
+            target: "Guide".into(),
+            heading: None,
+            label: None,
+        };
+        let mut stack: Vec<NoteId> = (0..MAX_EMBED_DEPTH)
+            .map(|index| note(&format!("Ancestor{index}.md")))
+            .collect();
+        assert!(resolve_embed(&embed, &stack, &index).is_ok());
+        stack.push(note("Ancestor8.md"));
+        let depth = resolve_embed(&embed, &stack, &index).unwrap_err();
+        assert_eq!(
+            depth,
+            NoteEmbedError::DepthExceeded {
+                note: note("Guide.md"),
+                limit: MAX_EMBED_DEPTH,
+            }
+        );
+        assert_eq!(
+            depth.message(),
+            "Embed depth limit reached (8) before Guide.md. Open the note to read the rest."
+        );
     }
 }

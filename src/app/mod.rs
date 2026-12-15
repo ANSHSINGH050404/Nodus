@@ -4798,17 +4798,18 @@ impl NodusRoot {
         if note_tab.reading {
             let document = editor.read(cx).reading_document();
             let revision = editor.read(cx).revision();
-            let root = self
-                .runtime
-                .as_ref()
-                .unwrap()
-                .workspace
-                .root()
-                .to_path_buf();
+            let (root, index) = {
+                let runtime = self.runtime.as_ref().unwrap();
+                (
+                    runtime.workspace.root().to_path_buf(),
+                    runtime.index.clone(),
+                )
+            };
             reading::render(
                 reading::ReadingView {
                     note: &note_tab.note,
                     document: &document,
+                    links: index.links(),
                     root: &root,
                     theme: self.theme,
                     revision,

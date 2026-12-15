@@ -1,6 +1,6 @@
 //! Read-only analysis of note links and local file references in a vault.
 
-use crate::backlinks::{LinkIndex, UnresolvedLink};
+use crate::backlinks::{LinkIndex, LinkResolution, UnresolvedLink};
 use crate::markdown::extract_wikilinks;
 use crate::notes::NoteId;
 use pulldown_cmark::{Event, Parser, Tag};
@@ -69,11 +69,15 @@ pub fn analyze_vault(
             .into_iter()
             .filter(|link| link.embed)
         {
-            // A Markdown-target embed is a note link, not an attachment.
+            // Markdown-target and NoteIndex-resolved embeds are note links,
+            // not attachments. Extensionless note embeds are resolved by stem
+            // or frontmatter alias, so check the link index as well.
             let path = embed.target.split('#').next().unwrap_or(&embed.target);
-            if path.to_ascii_lowercase().ends_with(".md")
-                || path.to_ascii_lowercase().ends_with(".markdown")
-            {
+            let markdown_target = path.to_ascii_lowercase().ends_with(".md")
+                || path.to_ascii_lowercase().ends_with(".markdown");
+            let resolved_note = !crate::workspace::is_image_path(Path::new(path))
+                && !matches!(links.resolve(&embed.target), LinkResolution::Missing);
+            if markdown_target || resolved_note {
                 continue;
             }
             if let Some(target) = path.to_string().into_local_target() {
@@ -211,5 +215,29 @@ mod tests {
         let links = LinkIndex::build(notes.clone());
         let report = analyze_vault(root.path(), &notes, &links);
         assert_eq!(report.missing_attachments.len(), 1);
+    }
+
+    #[test]
+    fn note_embeds_are_resolved_by_index_not_reported_as_missing_attachments() {
+        let root = tempfile::tempdir().unwrap();
+        let notes = vec![
+            (note("Guide.md"), "# Guide\nBody".to_owned()),
+            (note("One/Plan.md"), "one".to_owned()),
+            (note("Two/Plan.md"), "two".to_owned()),
+            (
+                note("Index.md"),
+                "![[Guide]]\n![[Guide#Section]]\n![[Plan]]\n![[missing.png]]\n".to_owned(),
+            ),
+        ];
+        let links = LinkIndex::build(notes.clone());
+        let report = analyze_vault(root.path(), &notes, &links);
+
+        assert_eq!(report.missing_attachments.len(), 1);
+        assert_eq!(report.missing_attachments[0].source, note("Index.md"));
+        assert_eq!(report.missing_attachments[0].target, "missing.png");
+        assert_eq!(links.backlinks(&note("Guide.md")).len(), 2);
+        assert!(report.unresolved_links.iter().any(|link| {
+            link.source == note("Index.md") && link.target == "Plan" && link.ambiguous
+        }));
     }
 }

@@ -84,6 +84,14 @@ src/
   Its workspace preference uses a backward-compatible session field.
 - Callouts are structured reading-model blocks with original task offsets.
   Fold state lives in the root view and survives task edits within that revision.
+- Reading-mode note embeds resolve through the runtime link index and a bounded
+  ancestor stack (8 levels). Embedded tasks stay read-only, and links and images
+  resolve relative to the embedded note. Cycles, depth limits, missing notes or
+  headings, and duplicate titles return readable fallback text in the model.
+- The link index resolves exact workspace paths, then paths without extensions,
+  then case-insensitive titles, then simple frontmatter aliases from the
+  supported property subset. Ambiguous lookups stay ambiguous for the chooser;
+  unrelated property edits preserve alias source bytes verbatim.
 - `app/math.rs` typesets formulas through the pinned `latex-rust` dependency on
   the background executor. Theme-aware PNG results share a bounded application
   cache, with two concurrent jobs, parser and image limits, and explicit errors.

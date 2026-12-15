@@ -1,13 +1,15 @@
 //! WikiLink resolution, outgoing links, and backlinks.
 //!
 //! Resolution is deliberately predictable: an exact workspace-relative path
-//! wins, then a case-insensitive file stem. If a stem matches more than one
-//! note the link is ambiguous and the UI must ask; Nodus never guesses.
+//! wins, then a case-insensitive file stem, then a simple frontmatter alias.
+//! If any lookup matches more than one note the link is ambiguous and the UI
+//! must ask; Nodus never guesses.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::markdown::extract_wikilinks;
 use crate::notes::NoteId;
+use crate::project_views::{PropertyValue, parse_properties};
 
 mod mentions;
 pub use mentions::{UnlinkedMention, link_mention};
@@ -80,6 +82,7 @@ struct StoredLink {
 struct SourceDoc {
     text: String,
     links: Vec<StoredLink>,
+    aliases: Vec<String>,
 }
 
 /// The in-memory link graph. Build it once from a workspace scan, then call
@@ -92,6 +95,7 @@ pub struct LinkIndex {
     by_path: HashMap<String, Vec<NoteId>>,
     by_path_no_ext: HashMap<String, Vec<NoteId>>,
     by_stem: HashMap<String, Vec<NoteId>>,
+    by_alias: HashMap<String, Vec<NoteId>>,
     outgoing: HashMap<NoteId, Vec<OutgoingLink>>,
     backlinks: HashMap<NoteId, Vec<Backlink>>,
     unresolved: HashMap<NoteId, Vec<UnresolvedLink>>,
@@ -106,8 +110,9 @@ impl LinkIndex {
     pub fn build(notes: impl IntoIterator<Item = (NoteId, String)>) -> Self {
         let mut index = Self::new();
         for (note, text) in notes {
-            index.register(&note);
-            index.docs.insert(note.clone(), extract_doc(&text));
+            let doc = extract_doc(&text);
+            index.register(&note, &doc.aliases);
+            index.docs.insert(note, doc);
         }
         index.rebuild_edges();
         index
@@ -155,31 +160,44 @@ impl LinkIndex {
         self.docs.contains_key(note)
     }
 
-    /// Replace a note's text and update only that note's edges.
+    /// Replace a note's text and refresh its edges and aliases.
     pub fn update(&mut self, note: NoteId, text: &str) {
-        if !self.docs.contains_key(&note) {
+        let Some(old_aliases) = self.docs.get(&note).map(|doc| doc.aliases.clone()) else {
             self.insert(note, text);
             return;
+        };
+        let new_doc = extract_doc(text);
+        if old_aliases == new_doc.aliases {
+            self.remove_outgoing(&note);
+            self.docs.insert(note.clone(), new_doc);
+            self.add_outgoing(&note);
+            return;
         }
-        self.remove_outgoing(&note);
-        self.docs.insert(note.clone(), extract_doc(text));
-        self.add_outgoing(&note);
+        for alias in &old_aliases {
+            remove_from_map(&mut self.by_alias, alias, &note);
+        }
+        for alias in &new_doc.aliases {
+            push_unique(self.by_alias.entry(alias.clone()).or_default(), &note);
+        }
+        self.docs.insert(note, new_doc);
+        self.rebuild_edges();
     }
 
     /// Add a note. Resolutions across the workspace are rebuilt because this
     /// note may satisfy links that were previously missing or ambiguous.
     pub fn insert(&mut self, note: NoteId, text: &str) {
-        self.register(&note);
-        self.docs.insert(note, extract_doc(text));
+        let doc = extract_doc(text);
+        self.register(&note, &doc.aliases);
+        self.docs.insert(note, doc);
         self.rebuild_edges();
     }
 
     /// Remove a note and re-resolve the remaining links.
     pub fn remove(&mut self, note: &NoteId) {
-        if self.docs.remove(note).is_none() {
+        let Some(doc) = self.docs.remove(note) else {
             return;
-        }
-        self.unregister(note);
+        };
+        self.unregister(note, &doc.aliases);
         self.rebuild_edges();
     }
 
@@ -239,10 +257,13 @@ impl LinkIndex {
         if let Some(notes) = self.by_stem.get(stem) {
             return resolution_from(notes);
         }
+        if let Some(notes) = self.by_alias.get(&key) {
+            return resolution_from(notes);
+        }
         LinkResolution::Missing
     }
 
-    fn register(&mut self, note: &NoteId) {
+    fn register(&mut self, note: &NoteId, aliases: &[String]) {
         let path_key = note.key();
         push_unique(self.by_path.entry(path_key).or_default(), note);
 
@@ -259,9 +280,12 @@ impl LinkIndex {
 
         let stem = note.title().to_lowercase();
         push_unique(self.by_stem.entry(stem).or_default(), note);
+        for alias in aliases {
+            push_unique(self.by_alias.entry(alias.clone()).or_default(), note);
+        }
     }
 
-    fn unregister(&mut self, note: &NoteId) {
+    fn unregister(&mut self, note: &NoteId, aliases: &[String]) {
         remove_from_map(&mut self.by_path, &note.key(), note);
         let without_extension = note
             .as_path()
@@ -271,6 +295,9 @@ impl LinkIndex {
             .to_lowercase();
         remove_from_map(&mut self.by_path_no_ext, &without_extension, note);
         remove_from_map(&mut self.by_stem, &note.title().to_lowercase(), note);
+        for alias in aliases {
+            remove_from_map(&mut self.by_alias, alias, note);
+        }
     }
 
     fn remove_outgoing(&mut self, note: &NoteId) {
@@ -388,7 +415,40 @@ fn extract_doc(text: &str) -> SourceDoc {
                 }
             })
             .collect(),
+        aliases: extract_aliases(text),
     }
+}
+
+/// Read simple note aliases from the supported top-level frontmatter subset.
+/// The canonical `aliases` property and legacy `alias` property are both read
+/// case-insensitively. A text value contributes one alias; a list contributes
+/// each plain text item. Unsupported YAML is ignored.
+fn extract_aliases(text: &str) -> Vec<String> {
+    let properties = parse_properties(text);
+    let mut aliases = Vec::new();
+    let mut push = |raw: &str| {
+        let key = normalize_target(raw);
+        if !key.is_empty() && !aliases.contains(&key) {
+            aliases.push(key);
+        }
+    };
+    for (name, value) in &properties {
+        if !name.eq_ignore_ascii_case("aliases") && !name.eq_ignore_ascii_case("alias") {
+            continue;
+        }
+        match value {
+            PropertyValue::Text(alias) => push(alias),
+            PropertyValue::List(items) => {
+                for item in items {
+                    if let PropertyValue::Text(alias) = item {
+                        push(alias);
+                    }
+                }
+            }
+            PropertyValue::Number(_) | PropertyValue::Bool(_) => {}
+        }
+    }
+    aliases
 }
 
 fn paragraph_context(lines: &[&str], line: usize) -> String {
@@ -639,5 +699,146 @@ mod tests {
         index.insert(note("A.md"), "[[B]]");
         assert_eq!(index.note_count(), 1);
         assert!(index.outgoing(&note("A.md"))[0].resolution.note().is_none());
+    }
+
+    #[test]
+    fn resolves_unique_frontmatter_aliases_case_insensitively_and_with_unicode() {
+        let index = index(&[
+            (
+                "Source.md",
+                "[[Legacy Name]] [[CAFÉ]] [[Cat]] [[ÜBERBLICK]]",
+            ),
+            (
+                "Notes/Modern.md",
+                "---\naliases: [Legacy Name, \"Café\", \"Überblick\"]\nalias: Cat\n---\nBody",
+            ),
+        ]);
+        for target in ["legacy name", "café", "CAT", "überblick"] {
+            assert_eq!(
+                index.resolve(target),
+                LinkResolution::Note(note("Notes/Modern.md")),
+                "{target}"
+            );
+        }
+        let target = LinkResolution::Note(note("Notes/Modern.md"));
+        let outgoing = index.outgoing(&note("Source.md"));
+        assert_eq!(outgoing.len(), 4);
+        assert!(outgoing.iter().all(|link| link.resolution == target));
+        let backlinks = index.backlinks(&note("Notes/Modern.md"));
+        assert_eq!(backlinks.len(), 4);
+        assert!(
+            backlinks
+                .iter()
+                .all(|link| link.source == note("Source.md"))
+        );
+        assert_eq!(index.unresolved_count(), 0);
+    }
+
+    #[test]
+    fn alias_collisions_surface_ambiguity_and_edits_keep_backlinks_consistent() {
+        let mut index = index(&[
+            ("Source.md", "[[Shared]]"),
+            ("A.md", "---\naliases: [Shared]\n---\nA"),
+            ("B.md", "---\naliases: [shared]\n---\nB"),
+        ]);
+        assert_eq!(
+            index.resolve("Shared"),
+            LinkResolution::Ambiguous(vec![note("A.md"), note("B.md")])
+        );
+        let unresolved = index.unresolved();
+        assert_eq!(unresolved.len(), 1);
+        assert!(unresolved[0].ambiguous);
+        assert_eq!(unresolved[0].candidates, vec![note("A.md"), note("B.md")]);
+        assert!(index.backlinks(&note("A.md")).is_empty());
+        assert!(index.backlinks(&note("B.md")).is_empty());
+
+        index.update(note("B.md"), "---\nstatus: done\n---\nB no alias\n");
+        assert_eq!(index.resolve("Shared"), LinkResolution::Note(note("A.md")));
+        let backlinks = index.backlinks(&note("A.md"));
+        assert_eq!(backlinks.len(), 1);
+        assert_eq!(backlinks[0].source, note("Source.md"));
+        assert!(index.backlinks(&note("B.md")).is_empty());
+        assert_eq!(index.unresolved_count(), 0);
+
+        index.update(note("A.md"), "---\nstatus: done\n---\nA no alias\n");
+        assert_eq!(index.resolve("Shared"), LinkResolution::Missing);
+        assert!(index.backlinks(&note("A.md")).is_empty());
+        let unresolved = index.unresolved();
+        assert_eq!(unresolved.len(), 1);
+        assert!(!unresolved[0].ambiguous);
+        assert_eq!(
+            index.outgoing(&note("Source.md"))[0].resolution,
+            LinkResolution::Missing
+        );
+
+        index.update(note("A.md"), "---\naliases:\n  - Shared\n---\nA again\n");
+        assert_eq!(index.resolve("Shared"), LinkResolution::Note(note("A.md")));
+        assert_eq!(index.backlinks(&note("A.md")).len(), 1);
+    }
+
+    #[test]
+    fn unsupported_alias_yaml_is_ignored_without_errors() {
+        for fixture in [
+            "---\naliases: &anchor Alias\n---\n",
+            "---\naliases: !!seq [Alias]\n---\n",
+            "---\naliases: |\n  Alias\n---\n",
+            "---\naliases:\n  nested: Alias\n---\n",
+            "---\naliases: [Alias, {key: value}]\n---\n",
+            "---\naliases: \"Alias \\\"Quoted\\\"\"\n---\n",
+            "---\naliases: [12, true]\n---\n",
+            "---\naliases: null\n---\n",
+        ] {
+            let index = index(&[("Note.md", fixture)]);
+            assert_eq!(index.resolve("Alias"), LinkResolution::Missing, "{fixture}");
+        }
+        let index = index(&[(
+            "Note.md",
+            "---\nother: |\n  block\naliases:\n  - Alias\n---\n",
+        )]);
+        assert_eq!(
+            index.resolve("Alias"),
+            LinkResolution::Note(note("Note.md"))
+        );
+    }
+
+    #[test]
+    fn explicit_paths_and_titles_take_precedence_over_aliases() {
+        let index = index(&[
+            ("Plan.md", "title"),
+            ("Other.md", "---\naliases: [Plan]\n---\n"),
+            ("Guides/Setup.md", "path"),
+            (
+                "Alias.md",
+                "---\naliases: [Guides/Setup, Guides/Setup.md, Secret]\n---\n",
+            ),
+        ]);
+        assert_eq!(index.resolve("Plan"), LinkResolution::Note(note("Plan.md")));
+        assert_eq!(
+            index.resolve("Guides/Setup"),
+            LinkResolution::Note(note("Guides/Setup.md"))
+        );
+        assert_eq!(
+            index.resolve("Guides/Setup.md"),
+            LinkResolution::Note(note("Guides/Setup.md"))
+        );
+        assert_eq!(
+            index.resolve("Secret"),
+            LinkResolution::Note(note("Alias.md"))
+        );
+    }
+
+    #[test]
+    fn alias_source_text_is_kept_verbatim_across_index_updates() {
+        let original = "---\r\naliases:\r\n  - \"Café\"\r\n  - Legacy\r\n---\r\nBody\r\n";
+        let mut index = LinkIndex::build([(note("A.md"), original.into())]);
+        assert_eq!(index.resolve("Legacy"), LinkResolution::Note(note("A.md")));
+        assert_eq!(index.source(&note("A.md")), Some(original));
+
+        let updated =
+            "---\r\naliases:\r\n  - \"Café\"\r\n  - Legacy\r\nstatus: done\r\n---\r\nBody\r\n";
+        index.update(note("A.md"), updated);
+        assert_eq!(index.source(&note("A.md")), Some(updated));
+        assert_eq!(index.resolve("Legacy"), LinkResolution::Note(note("A.md")));
+        assert_eq!(index.resolve("Café"), LinkResolution::Note(note("A.md")));
     }
 }

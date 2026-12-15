@@ -211,13 +211,21 @@ Local paths support percent-encoded spaces and Unicode. Heading fragments jump
 to matching top-level headings within the rendered preview. WikiLinks such as
 `[[Project]]`, `[[Project|Label]]`, and `[[Project#Summary]]` open notes through
 the workspace index. Duplicate names show a path chooser; missing notes show
-feedback. This supports WikiLink display labels, not frontmatter aliases.
+feedback. WikiLinks also resolve unique aliases from simple frontmatter `aliases`
+(or legacy `alias`) text and list values; ambiguous aliases use the same path
+chooser.
 
 Click a task checkbox in reading view to update its Markdown marker. Changes
 use the editor's undo history and autosave, preserving the rest of the file.
 After clicking a checkbox, `Ctrl/Cmd+Z` undoes the change and
 `Ctrl/Cmd+Shift+Z` redoes it. Standalone WikiLink image embeds and local Markdown
 images are also supported.
+
+`![[Note]]` and `![[Note#Heading]]` render read-only note embeds in Reading view
+with an **Open note** action. Nested embeds are limited to 8 levels, and cycles,
+missing notes, duplicate titles, and missing headings show fallback messages.
+Links and images inside an embed resolve relative to the embedded note, embedded
+frontmatter is hidden, and embedded task checkboxes are display-only.
 
 Parsed documents are cached until the editor changes or reloads. Preview is
 limited to the first 500 source lines, with a message directing you to Source

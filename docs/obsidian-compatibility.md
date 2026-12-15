@@ -42,9 +42,9 @@ Nodus. GPUI interaction and Markdown compatibility require their own tests.
 | Existing Markdown folders | Workspace scan, source editing, atomic saving, recovery | Test representative fixtures across operating systems |
 | Folder navigation | Click expansion/collapse and note opening verified on Windows | Keyboard tree navigation and contextual menus |
 | Explorer filtering | Full-tree filename search reveals collapsed branches and preserves ancestor paths; match, no-match, and clearing verified on Windows | Larger workspace profiling and other platforms |
-| Links and discovery | Clickable WikiLinks with display labels, duplicate-name chooser, top-level heading jumps, backlinks, tags, graph | Frontmatter alias resolution, nested-heading/block navigation, note transclusion |
+| Links and discovery | Clickable WikiLinks with display labels, frontmatter alias resolution, duplicate-name chooser, top-level heading jumps, backlinks, tags, graph | Nested-heading/block navigation and block references |
 | Workspace search | Terms, phrases, exclusions, title and path filters | Obsidian's `file:`, `content:`, boolean expressions, and other operators differ |
-| Reading view | Parsed Markdown, editable tasks, WikiLinks, local images, foldable callouts, and native math | Table alignment and richer embeds |
+| Reading view | Parsed Markdown, editable tasks, WikiLinks, read-only note embeds, local images, foldable callouts, and native math | Table alignment, Live Preview embeds, and richer embeds |
 | Editing | Source buffer, inline Live Preview, undo, autosave, find/replace, and split panes with independent pane focus | Block WYSIWYG |
 | Configuration | Local session state with cursor/scroll restore, full Settings UI, persisted theme/typography, and light/system themes | Per-platform visual validation and richer per-workspace settings |
 | Extensions | Data-only templates | No Obsidian JavaScript plugin compatibility |
@@ -161,3 +161,37 @@ Windows fixture checks verified syntax hiding, inline/display formulas, invalid
 math feedback, folding, callout-task autosave without collapse, WikiLink
 navigation, and Live Preview restoration after restart. Full IME composition,
 other platforms, and the Windows installer build were not exercised.
+
+## Frontmatter aliases and Reading note embeds
+
+WikiLinks resolve through the workspace link index in a fixed order: exact
+workspace-relative path, path without extension, case-insensitive note title,
+then a simple frontmatter alias. Aliases come from the supported top-level
+`aliases` property and the legacy `alias` property, accepting plain text
+values and simple lists with Unicode and case-insensitive matching. Unsupported
+YAML such as anchors, tags, block scalars, nested mappings, and malformed
+escapes is ignored. Ambiguous aliases use the existing duplicate-name chooser
+and stay in unresolved-link health reports; unrelated property edits preserve
+the original alias text byte-for-byte. Renaming a note rewrites links that
+resolved through its aliases while leaving its frontmatter aliases intact.
+
+Reading mode renders read-only `![[Note]]` and `![[Note#Heading]]` note embeds,
+including alias targets. Heading embeds show the matching top-level heading and
+its subsection. Every rendered embed has an **Open note** action; duplicate
+titles offer the candidate paths, and missing notes, missing headings, cycles,
+depth overflow, and unavailable sources show fallback text. Recursion is capped
+at 8 nested levels below the host, with cycles detected against the ancestor
+stack first. Embedded task checkboxes are display-only, links and images resolve
+relative to the embedded note, and viewing an embed does not modify either file.
+Frontmatter is hidden in embedded previews. Existing WikiLink image embeds and
+escaped `\![[...]]` literals keep their previous behavior.
+
+Verification: `cargo test --locked --all-targets` passed 315 library tests and
+28 tests across the updater and integration suites; four existing ignored tests
+remain. `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`,
+`cargo build --locked --bin nodus`, and `git diff --check` passed. New core and
+integration tests cover alias resolution, collisions, updates, removal, Unicode,
+unsupported YAML, rename behavior, and verbatim frontmatter preservation, plus
+embed parsing, nested embeds, cycles, duplicate titles, missing headings and
+sources, the depth limit, image-embed preservation, and embedded-relative paths.
+Native GPUI interaction for embeds was not re-checked in this environment.
