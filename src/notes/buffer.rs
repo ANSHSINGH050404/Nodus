@@ -443,7 +443,8 @@ impl NoteBuffer {
             self.insert_text(newline);
             return;
         };
-        if continuation.is_empty {
+        let suffix_has_content = !self.text[cursor..self.line_end(cursor)].trim().is_empty();
+        if continuation.is_empty && !suffix_has_content {
             // Pressing Enter on an empty list item exits the list.
             self.replace_range(line_start..cursor, "", EditKind::Replace);
             self.insert_text(newline);
@@ -892,6 +893,31 @@ mod tests {
         buffer.set_cursor(2);
         buffer.insert_newline();
         assert_eq!(buffer.text(), "\n");
+    }
+
+    #[test]
+    fn newline_before_first_item_character_keeps_the_item_in_the_list() {
+        let mut bullet = NoteBuffer::new("- item");
+        bullet.set_cursor(2);
+        bullet.insert_newline();
+        assert_eq!(bullet.text(), "- \n- item");
+        assert!(bullet.undo());
+        assert_eq!(bullet.text(), "- item");
+
+        let mut numbered = NoteBuffer::new("1. item");
+        numbered.set_cursor(3);
+        numbered.insert_newline();
+        assert_eq!(numbered.text(), "1. \n2. item");
+
+        let mut task = NoteBuffer::new("- [ ] task");
+        task.set_cursor(6);
+        task.insert_newline();
+        assert_eq!(task.text(), "- [ ] \n- [ ] task");
+
+        let mut empty = NoteBuffer::new("- ");
+        empty.set_cursor(2);
+        empty.insert_newline();
+        assert_eq!(empty.text(), "\n");
     }
 
     #[test]
