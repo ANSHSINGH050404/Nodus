@@ -4,6 +4,16 @@ Use a new version. Published assets are immutable. Release workflows refuse to
 replace files on a published GitHub release. The `docs/` directory is local and
 ignored by Git; this file keeps the publication instructions in the repository.
 
+## Approved signing exception for 0.4.3
+
+The maintainer approved v0.4.3 on the normal release channel under the
+established unsigned policy: unsigned Windows packages, an ad-hoc signed
+universal macOS app without Apple notarization, and the Linux x86-64 package.
+No SignPath, PFX, or Developer ID credentials are configured. Include signing
+warnings and SHA-256 checksums. Verify CI, packaged startup, Windows install
+and upgrade paths, and checksums before publishing. Update public download
+links only after publication.
+
 ## Approved signing exception for 0.4.2
 
 The maintainer approved v0.4.2 on the normal release channel under the
