@@ -309,20 +309,26 @@ a toast with how many notes were imported and refreshes the workspace index.
 
 ## Updates
 
-Nodus checks GitHub Releases at startup and hourly while open. On Windows, click
-**Download update** to download the installer inside Nodus. Progress is shown in
-the header; the package must pass SHA-256 verification before **Restart to update**
-becomes available. Nodus saves edited notes and workspace state before handing
-off to a separate helper. Save failures leave the app open. The helper waits for
-Nodus to exit, runs the installer silently in the existing installation folder,
-and relaunches Nodus. If installation fails, it attempts to reopen the existing
-app. The helper records failures in `Nodus/update-error.log` under the OS local
-application-data directory; installer details are retained in the staging folder.
+Nodus checks GitHub Releases at startup and hourly while open. Click
+**Download update** to download the package inside Nodus on Windows, macOS, and
+Linux. Progress is shown in the header; the package must pass SHA-256 verification
+before **Restart to update** becomes available. Nodus saves edited notes and
+workspace state before handing off. Save failures leave the app open. On Windows
+a separate helper waits for Nodus to exit, runs the installer silently in the
+existing installation folder, and relaunches Nodus. On macOS and Linux a staged
+script waits for Nodus to exit, swaps in the new app (the Linux binary and package
+files, or the whole `Nodus.app` bundle), and relaunches it; if the swap fails, the
+previous app is restored. Failures are recorded in `Nodus/update-error.log` under
+the OS local application-data directory.
 
-macOS and Linux currently open the release downloads for manual installation.
+In-app installation replaces the app where it currently runs, so the install
+folder must be writable; otherwise Nodus explains that the update must be
+downloaded manually from the release page. Platforms or architectures without a
+release package (for example Linux aarch64) also use the release page.
 A failed check shows an error instead of reporting that the installed version
 is current. Download failures can be retried with the update button. Restart
-installation requires the bundled `nodus-updater` helper from an installed build.
+installation on Windows requires the bundled `nodus-updater` helper from an
+installed build.
 
 Versions 0.2.0 and 0.2.1 shipped without a working update HTTP client. Users of
 those versions must download the next installer from the website manually to

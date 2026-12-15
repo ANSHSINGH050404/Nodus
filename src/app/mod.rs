@@ -778,7 +778,9 @@ impl NodusRoot {
             self.check_for_updates(cx, true);
             return;
         };
-        if !cfg!(target_os = "windows") {
+        if info.installer_url.is_none() || info.checksum_url.is_none() {
+            // No in-app package exists for this platform/architecture
+            // (for example Linux aarch64); use the release page instead.
             if let Err(error) = open::that(&info.release_url) {
                 self.push_toast(
                     ToastKind::Error,
