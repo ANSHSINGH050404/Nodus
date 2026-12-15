@@ -58,14 +58,12 @@ impl Document {
                 0..0,
             );
         };
-        let source = if self.text_lower.len() == self.text.len() {
-            &self.text
-        } else {
-            // Lowercasing changed byte lengths (rare Unicode); use the folded
-            // text so offsets remain valid.
-            &self.text_lower
-        };
-        snippet_around(source, position, length)
+        let source_range = map_folded_range(&self.text, position, length);
+        snippet_around(
+            &self.text,
+            source_range.start,
+            source_range.end - source_range.start,
+        )
     }
 }
 
@@ -293,6 +291,44 @@ fn first_match(text: &str, terms: &[String]) -> Option<(usize, usize)> {
         .min_by_key(|(position, _)| *position)
 }
 
+/// Map a byte range in the lowercased text back to the corresponding range
+/// in the original text.
+///
+/// Lowercasing can change a character's byte length (e.g. `İ` expands), so
+/// the folded and original boundaries may differ even when total lengths
+/// coincide. Walking per-char folded lengths aligns the two; whole-string
+/// vs per-char lowercasing differs only for final sigma, which has the
+/// same byte length either way, so folded lengths stay aligned.
+fn map_folded_range(text: &str, folded_start: usize, folded_len: usize) -> Range<usize> {
+    let folded_end = folded_start.saturating_add(folded_len);
+    let mut folded_pos = 0usize;
+    let mut start: Option<usize> = None;
+    let mut end: Option<usize> = None;
+    for (index, ch) in text.char_indices() {
+        let folded_char_len: usize = ch.to_lowercase().map(|c| c.len_utf8()).sum();
+        let char_folded_start = folded_pos;
+        let char_folded_end = folded_pos + folded_char_len;
+        folded_pos = char_folded_end;
+        if char_folded_end > folded_start && char_folded_start < folded_end {
+            if start.is_none() {
+                start = Some(index);
+            }
+            end = Some(index + ch.len_utf8());
+        }
+    }
+    match (start, end) {
+        (Some(start), Some(end)) => start..end,
+        _ => {
+            let clamped = folded_start.min(text.len());
+            let mut pos = clamped;
+            while pos > 0 && !text.is_char_boundary(pos) {
+                pos -= 1;
+            }
+            pos..pos
+        }
+    }
+}
+
 /// Take the line containing the match and keep a readable window around it.
 fn snippet_around(text: &str, position: usize, length: usize) -> (String, Range<usize>) {
     let line_start = text[..position]
@@ -518,6 +554,20 @@ mod tests {
         let hits = index.search("über", 10);
         assert_eq!(hits.len(), 1);
         assert_eq!(&hits[0].snippet[hits[0].match_range.clone()], "Über");
+    }
+
+    #[test]
+    fn snippet_maps_unicode_case_expansions_back_to_source() {
+        let index = index(&[("n.md", "İİXK"), ("m.md", "ABC İdef")]);
+        let hits = index.search("x", 10);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].note, note("n.md"));
+        assert_eq!(&hits[0].snippet[hits[0].match_range.clone()], "X");
+        assert_eq!(hits[0].match_range, 4..5);
+        let hits = index.search("abc", 10);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].note, note("m.md"));
+        assert_eq!(&hits[0].snippet[hits[0].match_range.clone()], "ABC");
     }
 
     #[test]
