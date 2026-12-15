@@ -1,20 +1,14 @@
-# Nodus 0.4.3
+# Nodus 0.4.4
 
-This release adds read-only note embeds in Reading view and resolves WikiLinks through simple frontmatter aliases.
+This release brings in-app updates to Linux and macOS, joining Windows.
 
-## Reading view
+## In-app updates on every platform
 
-- `![[Note]]` and `![[Note#Heading]]` render read-only note embeds with an **Open note** action, alongside inline embeds and alias targets (#40).
-- Nested embeds are capped at eight levels. Cycles, missing notes, duplicate titles, missing headings, and unavailable sources show fallback text, and duplicate titles offer candidate paths.
-- Embedded task checkboxes are display-only, while links and images inside an embed resolve relative to the embedded note.
-- Embedded frontmatter is hidden. Existing WikiLink image embeds and escaped `\![[...]]` literals keep their previous behavior.
-
-## WikiLinks and aliases
-
-- WikiLinks resolve in a fixed order: exact workspace-relative path, path without extension, case-insensitive title, then case-insensitive simple frontmatter alias (#37).
-- Simple `aliases` and legacy `alias` text or list values from the supported frontmatter subset are indexed, including Unicode values. Unsupported YAML is ignored.
-- Ambiguous aliases use the existing duplicate-name chooser and stay in unresolved-link reports. Editing, removing, or renaming a note keeps backlinks consistent while preserving original frontmatter alias text verbatim.
-- Workspace health no longer reports index-resolved note embeds as missing attachments.
+- Click **Download update** to download the new package inside Nodus on Windows, macOS, and Linux. The download must pass SHA-256 verification before **Restart to update** becomes available, and progress is shown in the header.
+- Nodus saves edited notes and workspace state before restarting. On Windows the bundled helper runs the installer in the existing install folder. On macOS and Linux a staged script waits for Nodus to exit, swaps in the new app, and relaunches it; if the swap fails, the previous app is restored and the failure is logged to `update-error.log`.
+- On Linux the update replaces the `nodus` binary plus its licenses and package notes, leaving any other files in the install folder untouched. On macOS it replaces the whole `Nodus.app` bundle.
+- In-app installation replaces the app where it currently runs, so the install folder must be writable. If it is not — or no package exists for your platform or architecture, such as Linux aarch64 — Nodus says so and opens the release page for a manual download instead.
+- A failed update check still shows an error rather than reporting the installed version is current, and failed downloads can be retried with the update button.
 
 ## Install
 
@@ -23,7 +17,5 @@ This release adds read-only note embeds in Reading view and resolves WikiLinks t
 - The **Linux** x86-64 archive requires glibc 2.35 or newer.
 
 Verify your download against the SHA-256 checksum published beside it. See the [installation guide](https://nodus-pi-sand.vercel.app/guide) for platform instructions.
-
-Windows 0.2.2 and newer support in-app updates. Windows 0.2.0 and 0.2.1 require a manual installation once. macOS and Linux use manual installation.
 
 This release keeps notes and attachments as ordinary files. No workspace migration is required.
