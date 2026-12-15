@@ -11,6 +11,17 @@ export default function ChangelogPage() {
       <article>
         <h2>Version {RELEASE_VERSION}</h2>
         <section className="download-row">
+          <h3>Reading note embeds and frontmatter aliases</h3>
+          <ul>
+            <li>Reading view renders read-only <code>![[Note]]</code> and <code>![[Note#Heading]]</code> embeds with an Open note action. Nested embeds are capped at eight levels, and cycles, missing notes, duplicate titles, and missing headings show fallback text.</li>
+            <li>Embedded task checkboxes are display-only, while links and images inside an embed resolve relative to the embedded note. Embedded frontmatter stays hidden, and viewing an embed does not modify any file.</li>
+            <li>WikiLinks resolve through exact paths, paths without extensions, case-insensitive titles, then simple frontmatter <code>aliases</code> (including the legacy <code>alias</code>). Ambiguous aliases use the existing duplicate-name chooser.</li>
+            <li>Editing, removing, or renaming a note keeps backlinks consistent while preserving original frontmatter alias text verbatim. Workspace health no longer reports resolved note embeds as missing attachments.</li>
+          </ul>
+          <p>Windows is unsigned. The universal macOS app is ad-hoc signed without Apple notarization. Linux requires glibc 2.35 or newer. See the <Link href="/guide">installation guide</Link> and verify the SHA-256 checksum for your download.</p>
+        </section>
+        <h2>Version 0.4.2</h2>
+        <section className="download-row">
           <h3>Nodus appearance, Focus mode, and core fixes</h3>
           <ul>
             <li>The Nodus theme is now the default, with Champagne Gold in dark mode and Bronze in light mode, alongside the Classic palettes and OpenCode Rune themes.</li>
