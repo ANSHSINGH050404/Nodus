@@ -3091,11 +3091,24 @@ impl NodusRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.toggle_reading_mode(false, window, cx);
+    }
+
+    /// Toggle the active note between reading and writing. When
+    /// `preserve_live_preview` is set (the Esc toggle), returning from
+    /// reading restores Live Preview instead of forcing Source mode, so
+    /// Esc round-trips Writing <-> Reading.
+    fn toggle_reading_mode(
+        &mut self,
+        preserve_live_preview: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(tab) = self.active_tab_item_mut()
             && let Some(note_tab) = tab.note_mut()
         {
             note_tab.reading = !note_tab.reading;
-            if !note_tab.reading {
+            if !note_tab.reading && !preserve_live_preview {
                 self.apply_live_preview(false, cx);
             }
             self.focus_active_editor(window, cx);
@@ -3630,6 +3643,13 @@ impl NodusRoot {
             self.toggle_sidebar(&ToggleSidebar, window, cx);
         } else if self.modal.is_none() && self.plugins.visible() {
             self.plugin_back(window, cx);
+        } else if self.modal.is_none()
+            && !self.graph_open
+            && self.active_tab_item().and_then(|tab| tab.note()).is_some()
+        {
+            // Nothing left for Esc to dismiss: toggle Reading <-> writing
+            // like Vim's Esc leaving insert mode (and back again).
+            self.toggle_reading_mode(true, window, cx);
         } else if self.modal.is_none() {
             self.focus_active_editor(window, cx);
         }
@@ -5159,7 +5179,7 @@ impl NodusRoot {
                 "Missing on disk - text retained in Recovery and Trash".into()
             }
             Some(TabItem::Note(nt)) if nt.reading => {
-                "Reading mode · read-only · Ctrl/Cmd+E to edit".into()
+                "Reading mode · read-only · Esc or Ctrl/Cmd+E to edit".into()
             }
             Some(TabItem::Note(nt)) => {
                 let editor = nt.editor.as_ref().map(|e| e.read(cx));
@@ -6316,7 +6336,7 @@ impl NodusRoot {
                     ("F1", "This shortcuts list"),
                     ("F6 / Shift+F6", "Next / previous control"),
                     ("Tab / Shift+Tab", "Move between controls"),
-                    ("Esc", "Close dialog or menu"),
+                    ("Esc", "Close dialog/menu · toggle Reading / writing"),
                 ],
             ),
         ];

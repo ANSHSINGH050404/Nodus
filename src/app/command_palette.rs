@@ -227,7 +227,7 @@ impl Command {
                 }
             }
             Command::Save => "Ctrl/Cmd+S",
-            Command::ToggleReading => "Ctrl/Cmd+E",
+            Command::ToggleReading => "Ctrl/Cmd+E / Esc",
             Command::ToggleLivePreview => "Ctrl/Cmd+Shift+E",
             Command::ToggleSidebar => "Ctrl/Cmd+Shift+B",
             Command::ToggleFocusMode => "Ctrl/Cmd+Shift+D",
