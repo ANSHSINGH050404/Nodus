@@ -22,6 +22,9 @@ struct Edit {
     kind: EditKind,
     /// Consecutive edits with the same group id undo and redo together.
     group: Option<u64>,
+    /// Cursor-movement counter when the edit was made, so moving away and
+    /// back still breaks undo coalescing.
+    cursor_moves: u64,
 }
 
 /// The editable state of one note.
@@ -36,6 +39,7 @@ pub struct NoteBuffer {
     saved_revision: u64,
     next_group: u64,
     active_group: Option<u64>,
+    cursor_moves: u64,
 }
 
 impl NoteBuffer {
@@ -52,6 +56,7 @@ impl NoteBuffer {
             saved_revision: 1,
             next_group: 0,
             active_group: None,
+            cursor_moves: 0,
         }
     }
 
@@ -107,6 +112,7 @@ impl NoteBuffer {
         let offset = self.clamp_boundary(offset);
         self.selection = offset..offset;
         self.reversed = false;
+        self.cursor_moves = self.cursor_moves.wrapping_add(1);
     }
 
     pub fn select(&mut self, anchor: usize, head: usize) {
@@ -119,11 +125,13 @@ impl NoteBuffer {
             self.selection = head..anchor;
             self.reversed = true;
         }
+        self.cursor_moves = self.cursor_moves.wrapping_add(1);
     }
 
     pub fn select_all(&mut self) {
         self.selection = 0..self.text.len();
         self.reversed = false;
+        self.cursor_moves = self.cursor_moves.wrapping_add(1);
     }
 
     pub fn select_word_at(&mut self, offset: usize) {
@@ -316,6 +324,7 @@ impl NoteBuffer {
             self.selection = first.before..first.before;
         }
         self.reversed = false;
+        self.cursor_moves = self.cursor_moves.wrapping_add(1);
         self.revision += 1;
         self.redo.extend(edits);
         true
@@ -340,6 +349,7 @@ impl NoteBuffer {
             self.selection = first.after..first.after;
         }
         self.reversed = false;
+        self.cursor_moves = self.cursor_moves.wrapping_add(1);
         self.revision += 1;
         self.undo.extend(edits);
         true
@@ -385,7 +395,9 @@ impl NoteBuffer {
             .find('\n')
             .map(|index| {
                 let end = offset + index;
-                if end > 0 && self.text.as_bytes()[end - 1] == b'\r' {
+                // The CR of a CRLF terminator belongs to the line break, not
+                // the line: End must land before it, never between CR and LF.
+                if end > offset && self.text.as_bytes()[end - 1] == b'\r' {
                     end - 1
                 } else {
                     end
@@ -610,6 +622,7 @@ impl NoteBuffer {
             after,
             kind,
             group: self.active_group,
+            cursor_moves: self.cursor_moves,
         };
         self.push_edit(edit);
     }
@@ -619,6 +632,7 @@ impl NoteBuffer {
             if last.group.is_none()
                 && edit.group.is_none()
                 && edit.before == last.after
+                && edit.cursor_moves == last.cursor_moves
                 && last.kind == EditKind::Insert
                 && edit.kind == EditKind::Insert
                 && last.range.start + last.inserted.len() == edit.range.start
@@ -635,6 +649,7 @@ impl NoteBuffer {
             if last.group.is_none()
                 && edit.group.is_none()
                 && edit.before == last.after
+                && edit.cursor_moves == last.cursor_moves
                 && last.kind == EditKind::Delete
                 && edit.kind == EditKind::Delete
                 && last.removed.len() < 64
@@ -644,6 +659,15 @@ impl NoteBuffer {
                     last.range.start = edit.range.start;
                     last.range.end = edit.range.end.max(last.range.end);
                     last.removed = format!("{}{}", edit.removed, last.removed);
+                    last.after = edit.after;
+                    return;
+                }
+                if edit.range.start == last.range.start && edit.before == last.before {
+                    // Forward delete: the caret stays put while the text
+                    // shifts left, so each delete removes from the same offset.
+                    last.range.end = edit.range.end;
+                    last.removed.push_str(&edit.removed);
+                    last.after = edit.after;
                     return;
                 }
                 if edit.range.start == last.range.end {
@@ -823,9 +847,38 @@ mod tests {
         let mut buffer = buffer("abcd");
         buffer.backspace();
         buffer.backspace();
-        assert_eq!(buffer.text(), "ab");
-        buffer.undo();
+        buffer.backspace();
+        assert_eq!(buffer.text(), "a");
+        assert!(buffer.undo());
         assert_eq!(buffer.text(), "abcd");
+        assert!(!buffer.can_undo());
+        assert!(buffer.redo());
+        assert_eq!(buffer.text(), "a");
+    }
+
+    #[test]
+    fn repeated_forward_deletes_coalesce() {
+        let mut buffer = buffer("abcd");
+        buffer.set_cursor(0);
+        buffer.delete_forward();
+        buffer.delete_forward();
+        buffer.delete_forward();
+        assert_eq!(buffer.text(), "d");
+        assert!(buffer.undo());
+        assert_eq!(buffer.text(), "abcd");
+        assert!(buffer.redo());
+        assert_eq!(buffer.text(), "d");
+
+        let mut multibyte = NoteBuffer::new("aé🌏b");
+        multibyte.set_cursor(0);
+        multibyte.delete_forward();
+        multibyte.delete_forward();
+        multibyte.delete_forward();
+        assert_eq!(multibyte.text(), "b");
+        assert!(multibyte.undo());
+        assert_eq!(multibyte.text(), "aé🌏b");
+        assert!(multibyte.redo());
+        assert_eq!(multibyte.text(), "b");
     }
 
     #[test]
@@ -914,10 +967,27 @@ mod tests {
         task.insert_newline();
         assert_eq!(task.text(), "- [ ] \n- [ ] task");
 
+        let mut crlf = NoteBuffer::new("- item\r\nnext");
+        crlf.set_cursor(2);
+        crlf.insert_newline();
+        assert_eq!(crlf.text(), "- \r\n- item\r\nnext");
+
         let mut empty = NoteBuffer::new("- ");
         empty.set_cursor(2);
         empty.insert_newline();
         assert_eq!(empty.text(), "\n");
+    }
+
+    #[test]
+    fn greek_sigma_find_and_replace_round_trips() {
+        let text = "α ΟΣ β";
+        let ranges = crate::search::find::find_all(text, "ΟΣ");
+        assert_eq!(ranges, vec![3..7]);
+        let mut buffer = NoteBuffer::new(text);
+        assert_eq!(buffer.replace_ranges(&ranges, "οσ", EditKind::Replace), 1);
+        assert_eq!(buffer.text(), "α οσ β");
+        assert!(buffer.undo());
+        assert_eq!(buffer.text(), text);
     }
 
     #[test]
@@ -950,6 +1020,13 @@ mod tests {
         assert_eq!(crlf_line.text(), "\r\nb");
         assert!(crlf_line.undo());
         assert_eq!(crlf_line.text(), "a\r\nb");
+
+        // Line boundaries stay valid inside the CRLF pair.
+        let crlf_lines = NoteBuffer::new("a\r\nb");
+        assert_eq!(crlf_lines.line_end(0), 1);
+        assert_eq!(crlf_lines.line_end(1), 1);
+        assert_eq!(crlf_lines.line_end(2), 2);
+        assert_eq!(crlf_lines.line_end(3), 4);
 
         // Enter at EOF preserves CRLF instead of mixing endings.
         let mut crlf_eof = NoteBuffer::new("a\r\nb");
@@ -1057,6 +1134,20 @@ mod tests {
         assert_eq!(buf.text(), "abcd");
         while buf.redo() {}
         assert_eq!(buf.text(), "bc");
+
+        // Returning to the same offset is still a cursor move.
+        let mut buf = NoteBuffer::new("abcd");
+        buf.backspace();
+        buf.move_left();
+        buf.move_right();
+        buf.backspace();
+        assert_eq!(buf.text(), "ab");
+        assert!(buf.undo());
+        assert_eq!(buf.text(), "abc");
+        assert!(buf.can_undo());
+        assert!(buf.undo());
+        assert_eq!(buf.text(), "abcd");
+        assert!(!buf.can_undo());
 
         // Multibyte characters separated by a cursor move.
         let mut buf = NoteBuffer::new("aé🌏b");

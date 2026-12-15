@@ -417,9 +417,27 @@ mod tests {
 
     #[test]
     fn tag_filters_ignore_frontmatter_tag_comments() {
-        let index = index(&[("A.md", "---\ntags: [red, blue] # comment\n---\nbody")]);
+        let index = index(&[
+            ("A.md", "---\ntags: [red, blue] # comment\n---\nbody"),
+            ("B.md", "---\ntags:\n  - green # note\n---\nbody"),
+        ]);
         assert_eq!(index.search("tag:blue", 10).len(), 1);
-        assert_eq!(index.search("tag:comment", 10).len(), 0);
+        assert_eq!(index.search("tag:green", 10).len(), 1);
+        assert!(index.search("tag:comment", 10).is_empty());
+        assert!(index.search("tag:note", 10).is_empty());
+    }
+
+    #[test]
+    fn tag_filters_handle_unicode_nested_and_combining_tags() {
+        let index = index(&[
+            ("A.md", "#café #東京 #naïve/東京 #cafe\u{301}"),
+            ("B.md", "`#café` \\#東京"),
+        ]);
+        assert_eq!(index.search("tag:café", 10).len(), 1);
+        assert_eq!(index.search("tag:東京", 10).len(), 1);
+        assert_eq!(index.search("tag:naïve/東京", 10).len(), 1);
+        assert_eq!(index.search("tag:cafe\u{301}", 10).len(), 1);
+        assert!(index.search("tag:caf", 10).is_empty());
     }
 
     #[test]
@@ -503,6 +521,8 @@ mod tests {
         let hits = index.search("path:\"project notes\\design\"", 10);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].note, note("Project Notes/Design/Plan.md"));
+        let hits = index.search("path:\"Project Notes\"", 10);
+        assert_eq!(hits.len(), 2);
         let hits = index.search("title:draft", 10);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].note, note("Project Notes/Draft.md"));

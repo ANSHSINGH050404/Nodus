@@ -210,6 +210,21 @@ mod tests {
     }
 
     #[test]
+    fn multiple_code_spans_do_not_hide_later_links() {
+        let text = "`[[one` [[First]] `[[two` [[Second|Label]] `[[three` end";
+        let links = extract_wikilinks(text);
+        assert_eq!(
+            links
+                .iter()
+                .map(|link| link.target.as_str())
+                .collect::<Vec<_>>(),
+            vec!["First", "Second"]
+        );
+        assert_eq!(&text[links[0].range.clone()], "[[First]]");
+        assert_eq!(&text[links[1].range.clone()], "[[Second|Label]]");
+    }
+
+    #[test]
     fn ignores_fenced_code() {
         let text = "before [[One]]\n```rust\n[[Not]]\n```\nafter [[Two]]";
         let links = extract_wikilinks(text);

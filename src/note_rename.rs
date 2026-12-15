@@ -484,6 +484,28 @@ mod tests {
         );
     }
     #[test]
+    fn multiple_code_spans_do_not_block_rewriting_real_links() {
+        let (root, index) = fixture(&[
+            ("Old.md", "original"),
+            (
+                "Source.md",
+                "`[[dangling` [[Old]] then `[[Old]]` and [[Old|Alias]]",
+            ),
+        ]);
+        let plan = build_plan(root.path(), &index, &note("Old.md"), "New").unwrap();
+        assert_eq!(plan.link_count(), 2);
+        let updated = &plan
+            .edits
+            .iter()
+            .find(|edit| edit.note == note("Source.md"))
+            .unwrap()
+            .updated;
+        assert_eq!(
+            updated,
+            "`[[dangling` [[New]] then `[[Old]]` and [[New|Alias]]"
+        );
+    }
+    #[test]
     fn rejects_stale_source_and_collision_without_modifying_notes() {
         let (root, index) = fixture(&[("Old.md", "original"), ("Source.md", "[[Old]]")]);
         let plan = build_plan(root.path(), &index, &note("Old.md"), "New").unwrap();

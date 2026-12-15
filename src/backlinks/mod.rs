@@ -605,6 +605,25 @@ mod tests {
     }
 
     #[test]
+    fn dangling_openers_in_multiple_code_spans_keep_real_backlinks() {
+        let index = index(&[
+            (
+                "Source.md",
+                "`[[dangling` [[Target]] `[[also` [[Target|label]]",
+            ),
+            ("Target.md", "# Target"),
+        ]);
+        let outgoing = index.outgoing(&note("Source.md"));
+        assert_eq!(outgoing.len(), 2);
+        assert_eq!(outgoing[0].target, "Target");
+        assert_eq!(outgoing[1].label.as_deref(), Some("label"));
+        assert_eq!(index.unresolved_count(), 0);
+        let backlinks = index.backlinks(&note("Target.md"));
+        assert_eq!(backlinks.len(), 1);
+        assert_eq!(backlinks[0].source, note("Source.md"));
+    }
+
+    #[test]
     fn shorten_collapses_whitespace() {
         assert_eq!(shorten("  a   b  ", 10), "a b");
         assert_eq!(shorten("abcdef", 4), "abc…");
