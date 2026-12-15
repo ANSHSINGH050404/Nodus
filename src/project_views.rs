@@ -389,10 +389,7 @@ pub fn edit_property(
         "\n"
     };
     let lines: Vec<_> = source.split_inclusive('\n').collect();
-    if lines
-        .first()
-        .is_none_or(|line| line.trim_end_matches(['\r', '\n']) != "---")
-    {
+    if lines.first().is_none_or(|line| line.trim() != "---") {
         let Some(value) = value else {
             return Ok(markdown.into());
         };
@@ -404,7 +401,7 @@ pub fn edit_property(
     let close = lines
         .iter()
         .skip(1)
-        .position(|line| line.trim_end_matches(['\r', '\n']) == "---")
+        .position(|line| line.trim() == "---")
         .map(|i| i + 1)
         .ok_or_else(|| anyhow::anyhow!("Frontmatter is not closed; fix it in Source mode"))?;
     let mut offset = lines[0].len() + bom;
@@ -553,5 +550,25 @@ mod edit_tests {
         let source = "---\nstatus:\n  - one\n\nother: keep\n---\nBody\n";
         let edited = edit_property(source, &revision(source), "status", Some("done")).unwrap();
         assert_eq!(edited, "---\nstatus: done\n\nother: keep\n---\nBody\n");
+    }
+
+    #[test]
+    fn trailing_whitespace_delimiters_edit_the_existing_block() {
+        let source = "---  \nstatus: open\n---\nBody";
+        let edited = edit_property(source, &revision(source), "status", Some("done")).unwrap();
+        assert_eq!(edited, "---  \nstatus: done\n---\nBody");
+
+        let source = "---\nstatus: open\n---  \nBody";
+        let edited = edit_property(source, &revision(source), "status", Some("done")).unwrap();
+        assert_eq!(edited, "---\nstatus: done\n---  \nBody");
+
+        let source = "\u{feff}---\t\r\nstatus: open\r\n--- \r\nBody";
+        let edited = edit_property(source, &revision(source), "status", Some("done")).unwrap();
+        assert_eq!(edited, "\u{feff}---\t\r\nstatus: done\r\n--- \r\nBody");
+        assert_eq!(
+            parse_properties(&edited)["status"],
+            PropertyValue::Text("done".into())
+        );
+        assert_eq!(edited.matches("status:").count(), 1);
     }
 }
