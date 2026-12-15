@@ -1,35 +1,20 @@
-# Nodus 0.4.2
+# Nodus 0.4.3
 
-This release brings the Nodus brand appearance to the app, adds a keyboard-first Focus mode, and fixes editing, frontmatter, tags, search, Find, and WikiLink bugs reported in issues #19-#30.
+This release adds read-only note embeds in Reading view and resolves WikiLinks through simple frontmatter aliases.
 
-## Appearance and focus
+## Reading view
 
-- The **Nodus** theme is now the default, with Champagne Gold in dark mode and Bronze in light mode, alongside the **Classic** palettes and OpenCode Rune themes.
-- **Focus mode** (`Ctrl/Cmd+Shift+D`) hides the surrounding chrome and restores your previous layout when you exit. The sidebar opens as a temporary overlay, and the mode is operable from the keyboard.
-- Notes sit in a borderless panel flush with the window shell in Source, Live Preview, and Reading modes. Split panes keep their spacing.
-- Removed the browser-style back and forward buttons; navigation history stays available from the command palette and keyboard shortcuts. The status bar fades after an edit without shifting the layout.
-- Resolved keyboard shortcut conflicts for Graph (`Ctrl/Cmd+G`), Theme (`Ctrl/Cmd+T`), Replace (`Ctrl/Cmd+H`), and history navigation.
-- Added startup timing diagnostics and documented interface performance budgets.
+- `![[Note]]` and `![[Note#Heading]]` render read-only note embeds with an **Open note** action, alongside inline embeds and alias targets (#40).
+- Nested embeds are capped at eight levels. Cycles, missing notes, duplicate titles, missing headings, and unavailable sources show fallback text, and duplicate titles offer candidate paths.
+- Embedded task checkboxes are display-only, while links and images inside an embed resolve relative to the embedded note.
+- Embedded frontmatter is hidden. Existing WikiLink image embeds and escaped `\![[...]]` literals keep their previous behavior.
 
-## Editing
+## WikiLinks and aliases
 
-- Undo no longer merges deletions across cursor moves, and repeated forward deletes coalesce into one undo step (#19).
-- End and Enter preserve CRLF boundaries in Windows notes (#21), and Enter before the first character of a list item keeps its marker (#29).
-- Find folds Greek sigma consistently, so uppercase and final sigma match and replace correctly (#28).
-
-## Search, tags, and links
-
-- Workspace search maps folded Unicode matches back to the original source without panicking (#20).
-- Fully quoted search phrases are treated as literal text, including partially quoted path and title filters (#30).
-- Inline tags keep non-ASCII letters and combining marks, and nested tags are searchable (#27).
-- Frontmatter tag lists ignore YAML comments and read indented list items without creating phantom tags (#26).
-- An unmatched `[[` inside inline code no longer hides the next real WikiLink, and backlinks and renames preserve the code span (#25).
-- An unclosed `---` is treated as a horizontal rule instead of hiding WikiLinks and tags from the index (#24).
-
-## Frontmatter properties
-
-- Property edits recognize frontmatter delimiters with trailing spaces (#23).
-- List edits refuse to continue past blank or comment lines that could orphan existing items (#22).
+- WikiLinks resolve in a fixed order: exact workspace-relative path, path without extension, case-insensitive title, then case-insensitive simple frontmatter alias (#37).
+- Simple `aliases` and legacy `alias` text or list values from the supported frontmatter subset are indexed, including Unicode values. Unsupported YAML is ignored.
+- Ambiguous aliases use the existing duplicate-name chooser and stay in unresolved-link reports. Editing, removing, or renaming a note keeps backlinks consistent while preserving original frontmatter alias text verbatim.
+- Workspace health no longer reports index-resolved note embeds as missing attachments.
 
 ## Install
 
