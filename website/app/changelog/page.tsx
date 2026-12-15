@@ -11,6 +11,18 @@ export default function ChangelogPage() {
       <article>
         <h2>Version {RELEASE_VERSION}</h2>
         <section className="download-row">
+          <h3>Nodus appearance, Focus mode, and core fixes</h3>
+          <ul>
+            <li>The Nodus theme is now the default, with Champagne Gold in dark mode and Bronze in light mode, alongside the Classic palettes and OpenCode Rune themes.</li>
+            <li>Focus mode (Ctrl/Cmd+Shift+D) hides the surrounding chrome, restores your previous layout on exit, and opens the sidebar as a temporary overlay. Notes sit in a borderless panel flush with the window shell in every writing mode.</li>
+            <li>Removed the browser-style back and forward buttons; navigation history stays in the command palette and shortcuts. Resolved shortcut conflicts for Graph, Theme, Replace, and history navigation.</li>
+            <li>Fixed undo across cursor moves and coalesced forward deletes, CRLF boundaries for End and Enter, Enter before list content, Greek sigma matching in Find, and Unicode search snippet mapping.</li>
+            <li>Fixed quoted search phrases, Unicode and nested inline tags, frontmatter tag comments, dangling WikiLink openers in inline code, unclosed horizontal rules, and frontmatter property edits.</li>
+          </ul>
+          <p>Windows is unsigned. The universal macOS app is ad-hoc signed without Apple notarization. Linux requires glibc 2.35 or newer. See the <Link href="/guide">installation guide</Link> and verify the SHA-256 checksum for your download.</p>
+        </section>
+        <h2>Version 0.4.1</h2>
+        <section className="download-row">
           <h3>OpenCode Rune themes and bundled fonts</h3>
           <ul>
             <li>Nodus ships the 47 built-in OpenCode Rune themes next to the seven Classic palettes. Hover or move through the list with the arrow keys to preview a theme, press Enter to keep it, or Escape to cancel.</li>

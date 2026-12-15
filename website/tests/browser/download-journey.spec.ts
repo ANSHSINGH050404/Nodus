@@ -4,17 +4,17 @@ const visitors = [
   {
     platform: 'Windows',
     userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-    url: 'https://github.com/ANSHSINGH050404/Nodus/releases/download/v0.4.1/Nodus-Setup-0.4.1.exe',
+    url: 'https://github.com/ANSHSINGH050404/Nodus/releases/download/v0.4.2/Nodus-Setup-0.4.2.exe',
   },
   {
     platform: 'macOS',
     userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-    url: 'https://github.com/ANSHSINGH050404/Nodus/releases/download/v0.4.1/Nodus-0.4.1-macOS-universal.dmg',
+    url: 'https://github.com/ANSHSINGH050404/Nodus/releases/download/v0.4.2/Nodus-0.4.2-macOS-universal.dmg',
   },
   {
     platform: 'Linux',
     userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-    url: 'https://github.com/ANSHSINGH050404/Nodus/releases/download/v0.4.1/Nodus-0.4.1-Linux-x86_64.tar.gz',
+    url: 'https://github.com/ANSHSINGH050404/Nodus/releases/download/v0.4.2/Nodus-0.4.2-Linux-x86_64.tar.gz',
   },
   {
     platform: 'mobile',
