@@ -12,11 +12,13 @@ pub fn extract_tags(markdown: &str) -> Vec<String> {
     let mut frontmatter = false;
     let mut tag_list = false;
     let mut offset = 0;
+    let closed_frontmatter = has_closed_frontmatter(markdown);
     for (line_index, line) in markdown.split_inclusive('\n').enumerate() {
         let line_start = offset;
         offset += line.len();
         let trimmed = line.trim();
-        if line_index == 0 && trimmed.trim_start_matches('\u{feff}') == "---" {
+        if line_index == 0 && closed_frontmatter && trimmed.trim_start_matches('\u{feff}') == "---"
+        {
             frontmatter = true;
             continue;
         }
@@ -98,6 +100,17 @@ pub fn extract_tags(markdown: &str) -> Vec<String> {
     tags
 }
 
+fn has_closed_frontmatter(markdown: &str) -> bool {
+    let mut lines = markdown.split_inclusive('\n');
+    let Some(first) = lines.next() else {
+        return false;
+    };
+    if first.trim_start_matches('\u{feff}').trim() != "---" {
+        return false;
+    }
+    lines.any(|line| matches!(line.trim(), "---" | "..."))
+}
+
 fn push_tag(tags: &mut Vec<String>, value: &str) {
     let tag = value
         .trim()
@@ -145,6 +158,11 @@ mod tests {
             ),
             vec!["projects/active", "research"]
         );
+    }
+
+    #[test]
+    fn unclosed_frontmatter_opener_keeps_inline_tags() {
+        assert_eq!(extract_tags("---\n[[Note]] #idea"), vec!["idea"]);
     }
 
     #[test]

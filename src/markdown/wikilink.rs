@@ -231,6 +231,16 @@ mod tests {
     }
 
     #[test]
+    fn unclosed_frontmatter_opener_is_a_horizontal_rule() {
+        let links = extract_wikilinks("---\n[[Note]] #idea");
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].target, "Note");
+        let links = extract_wikilinks("---\n[[Not]]\n---\n[[Yes]]");
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].target, "Yes");
+    }
+
+    #[test]
     fn marks_embeds() {
         let links = extract_wikilinks("![[Image]]");
         assert_eq!(links.len(), 1);
