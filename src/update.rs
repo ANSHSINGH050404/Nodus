@@ -896,7 +896,7 @@ pub fn launch_install(staged: &StagedUpdate) -> Result<()> {
             .context("Update was already handed to the installer")?
     };
     std::mem::forget(directory);
-    let mut child = std::process::Command::new("/bin/sh")
+    let child = std::process::Command::new("/bin/sh")
         .arg(&script_path)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
