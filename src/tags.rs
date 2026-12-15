@@ -55,42 +55,50 @@ pub fn extract_tags(markdown: &str) -> Vec<String> {
             }
             continue;
         }
-        let bytes = line.as_bytes();
+        let chars: Vec<(usize, char)> = line.char_indices().collect();
         let mut i = 0;
-        while i < bytes.len() {
-            let absolute = line_start + i;
+        while i < chars.len() {
+            let (byte_index, ch) = chars[i];
+            let absolute = line_start + byte_index;
             if let Some(range) = excluded.iter().find(|range| range.contains(&absolute)) {
-                i = (range.end - line_start).min(bytes.len());
+                let jump_byte = (range.end - line_start).min(line.len());
+                i = chars
+                    .iter()
+                    .position(|(byte, _)| *byte >= jump_byte)
+                    .unwrap_or(chars.len());
                 continue;
             }
-            if bytes[i] != b'#' {
+            if ch != '#' {
                 i += 1;
                 continue;
             }
-            let slashes = bytes[..i]
+            let slashes = chars[..i]
                 .iter()
                 .rev()
-                .take_while(|byte| **byte == b'\\')
+                .take_while(|(_, c)| *c == '\\')
                 .count();
             let boundary = i == 0
-                || !(bytes[i - 1].is_ascii_alphanumeric() || matches!(bytes[i - 1], b'_' | b'/'));
+                || !(chars[i - 1].1.is_alphanumeric()
+                    || is_combining_mark(chars[i - 1].1)
+                    || matches!(chars[i - 1].1, '_' | '/'));
             if slashes % 2 == 1
                 || !boundary
-                || bytes
+                || chars
                     .get(i + 1)
-                    .is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'_')
+                    .is_none_or(|(_, c)| !c.is_alphanumeric() && *c != '_')
             {
                 i += 1;
                 continue;
             }
-            let start = i + 1;
-            let mut end = start;
-            while end < bytes.len()
-                && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'_' | b'-' | b'/'))
-            {
+            let start = chars[i + 1].0;
+            let mut end = i + 1;
+            while chars.get(end).is_some_and(|(_, c)| {
+                c.is_alphanumeric() || is_combining_mark(*c) || matches!(c, '_' | '-' | '/')
+            }) {
                 end += 1;
             }
-            if let Some(tag) = line.get(start..end) {
+            let end_byte = chars.get(end).map_or(line.len(), |(byte, _)| *byte);
+            if let Some(tag) = line.get(start..end_byte) {
                 tags.push(tag.to_lowercase());
             }
             i = end.max(i + 1);
@@ -101,6 +109,9 @@ pub fn extract_tags(markdown: &str) -> Vec<String> {
     tags
 }
 
+/// True when the file opens with `---` and a later `---`/`...` line
+/// closes it. An unclosed opener is a horizontal rule, not frontmatter, so
+/// the lines after it are body text (#24).
 fn has_closed_frontmatter(markdown: &str) -> bool {
     let mut lines = markdown.split_inclusive('\n');
     let Some(first) = lines.next() else {
@@ -139,6 +150,20 @@ fn strip_yaml_comment(value: &str) -> &str {
         previous = Some(ch);
     }
     value
+}
+
+/// Combining diacritical marks (e.g. U+0301) are not alphanumeric, but
+/// they extend the preceding letter, so a decomposed `e\u{301}` is one
+/// letter for tag purposes.
+fn is_combining_mark(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0300}'..='\u{036f}'
+            | '\u{1ab0}'..='\u{1aff}'
+            | '\u{1dc0}'..='\u{1dff}'
+            | '\u{20d0}'..='\u{20ff}'
+            | '\u{fe20}'..='\u{fe2f}'
+    )
 }
 
 fn push_tag(tags: &mut Vec<String>, value: &str) {
@@ -212,6 +237,20 @@ mod tests {
         assert_eq!(
             extract_tags("---\ntags:\n  - '#Work' # comment\n---\n"),
             vec!["work"]
+        );
+    }
+
+    #[test]
+    fn inline_tags_keep_unicode_letters() {
+        assert_eq!(extract_tags("#café #東京"), vec!["café", "東京"]);
+        assert_eq!(extract_tags("#cafe\u{301}"), vec!["cafe\u{301}"]);
+        assert_eq!(
+            extract_tags("#naïve/東京 #проекты"),
+            vec!["naïve/東京", "проекты"]
+        );
+        assert_eq!(
+            extract_tags("# Café 東京\n`#hiddené` \\#escapedé https://example/#fragmenté #réel"),
+            vec!["réel"]
         );
     }
 
