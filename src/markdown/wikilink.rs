@@ -86,8 +86,10 @@ fn scan_line(line: &str, line_start: usize, line_number: usize, links: &mut Vec<
                     line: line_number,
                     embed,
                 });
+                index = close + 2;
+            } else {
+                index += 1;
             }
-            index = close + 2;
             continue;
         }
 
@@ -196,6 +198,15 @@ mod tests {
         let links = extract_wikilinks("`[[Not a link]]` but [[Yes]]");
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].target, "Yes");
+    }
+
+    #[test]
+    fn unmatched_opener_in_inline_code_does_not_hide_the_next_link() {
+        let text = "before `[[dangling` [[Real]]";
+        let links = extract_wikilinks(text);
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].target, "Real");
+        assert_eq!(&text[links[0].range.clone()], "[[Real]]");
     }
 
     #[test]
