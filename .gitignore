@@ -7,8 +7,27 @@
 Thumbs.db
 .idea/
 .vscode/
+# Local-only or generated files; never publish these.
+/.env*
+/.vercel/
+/coverage/
+/playwright-report/
+/test-results/
+*.tsbuildinfo
+__pycache__/
+*.py[cod]
+*~
+*.swp
+*.swo
+*.orig
+*.rej
+*.dmp
+desktop.ini
+/logs
 /marketing
 # Internal staging/audit snapshots stay local; the rest of docs/ is published.
 /docs/launch-readiness.md
 /docs/product-audit.md
+/APPEARANCE.md
+/UI-UX-REVIEW.md
 NODUS_ROADMAP.md
