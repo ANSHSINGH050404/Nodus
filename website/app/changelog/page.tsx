@@ -11,6 +11,16 @@ export default function ChangelogPage() {
       <article>
         <h2>Version {RELEASE_VERSION}</h2>
         <section className="download-row">
+          <h3>In-app updates for Linux and macOS</h3>
+          <ul>
+            <li>Download update now works inside Nodus on Windows, macOS, and Linux. The package must pass SHA-256 verification before Restart to update becomes available, and Nodus saves your notes and workspace state first.</li>
+            <li>On macOS and Linux, a staged script waits for Nodus to exit, swaps in the new app — the Linux binary and package files, or the whole Nodus.app bundle — and relaunches it. If the swap fails, the previous app is restored and the failure is logged.</li>
+            <li>In-app installation replaces the app where it runs, so the install folder must be writable. Otherwise, or when no package exists for your architecture, Nodus opens the release page for a manual download.</li>
+          </ul>
+          <p>Windows is unsigned. The universal macOS app is ad-hoc signed without Apple notarization. Linux requires glibc 2.35 or newer. See the <Link href="/guide">installation guide</Link> and verify the SHA-256 checksum for your download.</p>
+        </section>
+        <h2>Version 0.4.3</h2>
+        <section className="download-row">
           <h3>Reading note embeds and frontmatter aliases</h3>
           <ul>
             <li>Reading view renders read-only <code>![[Note]]</code> and <code>![[Note#Heading]]</code> embeds with an Open note action. Nested embeds are capped at eight levels, and cycles, missing notes, duplicate titles, and missing headings show fallback text.</li>
