@@ -74,9 +74,7 @@ impl NodusRoot {
     ) {
         self.dismiss_modal(window, cx);
         self.graph_open = false;
-        self.split_active = false;
-        self.split_primary = None;
-        self.split_secondary = None;
+        self.pane_tabs.unsplit();
         self.open_note(note.clone(), true, window, cx);
         if self.active_note() != Some(&note) {
             return;
@@ -126,9 +124,7 @@ impl NodusRoot {
             .child(primary_button("resume-restore", "Restore working context", theme).on_click(cx.listener(move |this, _, window, cx| {
                 this.dismiss_modal(window, cx);
                 this.graph_open = false;
-                this.split_active = false;
-                this.split_primary = None;
-                this.split_secondary = None;
+                this.pane_tabs.unsplit();
                 let existing = this.runtime.as_ref().map(|runtime| runtime.workspace.notes().to_vec()).unwrap_or_default();
                 for note in &restore_notes {
                     if existing.contains(note) { this.open_note_internal(note.clone(), false, false, cx); }

@@ -44,8 +44,8 @@ Nodus. GPUI interaction and Markdown compatibility require their own tests.
 | Explorer filtering | Full-tree filename search reveals collapsed branches and preserves ancestor paths; match, no-match, and clearing verified on Windows | Larger workspace profiling and other platforms |
 | Links and discovery | Clickable WikiLinks with display labels, frontmatter alias resolution, duplicate-name chooser, top-level heading jumps, backlinks, tags, graph | Nested-heading/block navigation and block references |
 | Workspace search | Terms, phrases, exclusions, title and path filters | Obsidian's `file:`, `content:`, boolean expressions, and other operators differ |
-| Reading view | Parsed Markdown, editable tasks, WikiLinks, read-only note embeds, local images, foldable callouts, and native math | Table alignment, Live Preview embeds, and richer embeds |
-| Editing | Source buffer, inline Live Preview, undo, autosave, find/replace, and split panes with independent pane focus | Block WYSIWYG |
+| Reading view | Parsed Markdown, editable tasks, WikiLinks, read-only note embeds, local images, foldable callouts, native math, table alignment, find highlighting, and chunked load more past the initial 500 lines | Live Preview embeds and richer embeds |
+| Editing | Source buffer, inline Live Preview, undo, autosave, find/replace, per-pane split tabs with a resizable divider, and independent pane focus | Block WYSIWYG |
 | Configuration | Local session state with cursor/scroll restore, full Settings UI, persisted theme/typography, and light/system themes | Per-platform visual validation and richer per-workspace settings |
 | Extensions | Data-only templates | No Obsidian JavaScript plugin compatibility |
 | Canvas and Bases | Ordinary attachments can remain on disk | No editing support for `.canvas` or `.base` files |

@@ -112,6 +112,9 @@ pub struct NoteTab {
     pub editor_mode: EditorMode,
     pub reading: bool,
     pub reading_scroll: gpui::ScrollHandle,
+    pub reading_document: Option<std::rc::Rc<crate::markdown::reading::ReadingDocument>>,
+    pub reading_revision: u64,
+    pub reading_scroll_y: f32,
     pub cursor: usize,
     pub scroll_y: f32,
     pub conflict: Option<ConflictState>,
@@ -174,6 +177,404 @@ impl TabItem {
             TabItem::Image(_) => None,
         }
     }
+}
+
+/// Which split pane owns focus or receives an open tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SplitPane {
+    #[default]
+    Primary,
+    Secondary,
+}
+
+impl SplitPane {
+    pub fn other(self) -> Self {
+        match self {
+            Self::Primary => Self::Secondary,
+            Self::Secondary => Self::Primary,
+        }
+    }
+}
+
+/// Tab membership and active selection for the primary pane and, while split,
+/// the secondary pane. `open_tabs` owns the shared editor buffers; these lists
+/// only hold keys, so moving a tab between panes keeps its selection and
+/// unsaved edits.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PaneTabs {
+    pub primary: Vec<TabKey>,
+    pub secondary: Vec<TabKey>,
+    pub primary_active: Option<TabKey>,
+    pub secondary_active: Option<TabKey>,
+    focused: SplitPane,
+}
+
+impl PaneTabs {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_split(&self) -> bool {
+        !self.secondary.is_empty()
+    }
+
+    pub fn focused(&self) -> SplitPane {
+        self.focused
+    }
+
+    pub fn tabs(&self, pane: SplitPane) -> &[TabKey] {
+        match pane {
+            SplitPane::Primary => &self.primary,
+            SplitPane::Secondary => &self.secondary,
+        }
+    }
+
+    pub fn active(&self, pane: SplitPane) -> Option<&TabKey> {
+        match pane {
+            SplitPane::Primary => self.primary_active.as_ref(),
+            SplitPane::Secondary => self.secondary_active.as_ref(),
+        }
+    }
+
+    pub fn active_tab(&self) -> Option<&TabKey> {
+        self.active(self.focused)
+    }
+
+    pub fn contains(&self, key: &TabKey) -> Option<SplitPane> {
+        if self.primary.contains(key) {
+            Some(SplitPane::Primary)
+        } else if self.is_split() && self.secondary.contains(key) {
+            Some(SplitPane::Secondary)
+        } else {
+            None
+        }
+    }
+
+    fn set_active(&mut self, pane: SplitPane, key: Option<TabKey>) {
+        match pane {
+            SplitPane::Primary => self.primary_active = key,
+            SplitPane::Secondary => self.secondary_active = key,
+        }
+    }
+
+    fn fix_active(&mut self, pane: SplitPane) {
+        let active_is_listed = self
+            .active(pane)
+            .is_some_and(|active| self.tabs(pane).contains(active));
+        if !active_is_listed {
+            let next = self.tabs(pane).first().cloned();
+            self.set_active(pane, next);
+        }
+    }
+
+    /// Collapse an empty split pane and keep focus/active selections valid.
+    fn normalize(&mut self) {
+        self.primary.dedup();
+        self.secondary.dedup();
+        if self.primary.is_empty() && !self.secondary.is_empty() {
+            self.primary = std::mem::take(&mut self.secondary);
+            self.primary_active = self.secondary_active.take();
+            self.focused = SplitPane::Primary;
+        }
+        if self.secondary.is_empty() {
+            self.secondary_active = None;
+            self.focused = SplitPane::Primary;
+        }
+        if !self.is_split() && self.focused == SplitPane::Secondary {
+            self.focused = SplitPane::Primary;
+        }
+        self.fix_active(SplitPane::Primary);
+        if self.is_split() {
+            self.fix_active(SplitPane::Secondary);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Add a newly opened tab to the focused pane and activate it. If the
+    /// focused pane already lists the key, just activate it there.
+    pub fn open(&mut self, key: TabKey) {
+        let pane = if self.is_split() {
+            self.focused
+        } else {
+            SplitPane::Primary
+        };
+        if self.tabs(pane).contains(&key) {
+            self.focus_key(&key);
+            return;
+        }
+        match pane {
+            SplitPane::Primary => self.primary.push(key.clone()),
+            SplitPane::Secondary => self.secondary.push(key.clone()),
+        }
+        self.set_active(pane, Some(key));
+        self.focused = pane;
+    }
+
+    /// Focus the pane listing `key` and make it that pane's active tab. The
+    /// focused pane wins when both panes list the same key.
+    pub fn focus_key(&mut self, key: &TabKey) -> bool {
+        let pane = if self.tabs(self.focused).contains(key) {
+            self.focused
+        } else {
+            let Some(pane) = self.contains(key) else {
+                return false;
+            };
+            pane
+        };
+        self.focused = pane;
+        self.set_active(pane, Some(key.clone()));
+        true
+    }
+
+    /// Activate an already-loaded tab, opening it in the focused pane if it is
+    /// not listed there yet (for example after recovery removal).
+    pub fn focus_or_open(&mut self, key: TabKey) {
+        self.open(key);
+    }
+
+    /// Select a tab inside a specific pane and focus that pane.
+    pub fn select_in_pane(&mut self, pane: SplitPane, key: &TabKey) -> bool {
+        if pane == SplitPane::Secondary && !self.is_split() {
+            return false;
+        }
+        if !self.tabs(pane).contains(key) {
+            return false;
+        }
+        self.focused = pane;
+        self.set_active(pane, Some(key.clone()));
+        true
+    }
+
+    /// Focus a pane without changing its active tab.
+    pub fn focus_pane(&mut self, pane: SplitPane) -> bool {
+        if pane == SplitPane::Secondary && !self.is_split() {
+            return false;
+        }
+        self.focused = pane;
+        true
+    }
+
+    /// Start a split with `active` in the primary pane and `secondary` in the
+    /// new secondary pane. Both keys must already be listed in the primary pane.
+    pub fn begin_split(&mut self, active: TabKey, secondary: TabKey) -> bool {
+        if active == secondary {
+            return false;
+        }
+        if !self.primary.contains(&active) || !self.primary.contains(&secondary) {
+            return false;
+        }
+        self.primary.retain(|key| key != &secondary);
+        self.secondary.clear();
+        self.secondary.push(secondary.clone());
+        self.primary_active = Some(active);
+        self.secondary_active = Some(secondary);
+        self.focused = SplitPane::Primary;
+        true
+    }
+
+    /// Merge both panes back into a single primary pane, keeping the focused
+    /// pane's active tab active.
+    pub fn unsplit(&mut self) {
+        let prior_active = self.active_tab().cloned();
+        let mut merged = std::mem::take(&mut self.primary);
+        for key in self.secondary.drain(..) {
+            if !merged.contains(&key) {
+                merged.push(key);
+            }
+        }
+        self.secondary_active = None;
+        self.focused = SplitPane::Primary;
+        self.primary = merged;
+        if prior_active
+            .as_ref()
+            .is_some_and(|key| self.primary.contains(key))
+        {
+            self.primary_active = prior_active;
+        } else {
+            self.fix_active(SplitPane::Primary);
+        }
+    }
+
+    /// Remove a closed tab from one pane only. Returns true when the tab was
+    /// listed in that pane.
+    pub fn close_in(&mut self, pane: SplitPane, key: &TabKey) -> bool {
+        if pane == SplitPane::Secondary && !self.is_split() {
+            return false;
+        }
+        let was_active = self.active(pane) == Some(key);
+        let replacement = match pane {
+            SplitPane::Primary => {
+                let Some(index) = self.primary.iter().position(|listed| listed == key) else {
+                    return false;
+                };
+                self.primary.remove(index);
+                self.primary
+                    .get(index)
+                    .or_else(|| self.primary.last())
+                    .cloned()
+            }
+            SplitPane::Secondary => {
+                let Some(index) = self.secondary.iter().position(|listed| listed == key) else {
+                    return false;
+                };
+                self.secondary.remove(index);
+                self.secondary
+                    .get(index)
+                    .or_else(|| self.secondary.last())
+                    .cloned()
+            }
+        };
+        if was_active {
+            self.set_active(pane, replacement);
+        }
+        self.normalize();
+        true
+    }
+
+    /// Remove a closed tab from the focused pane, falling back to whichever
+    /// pane lists it. Returns true when the tab was listed in a pane.
+    pub fn close(&mut self, key: &TabKey) -> bool {
+        let pane = if self.tabs(self.focused).contains(key) {
+            self.focused
+        } else {
+            let Some(pane) = self.contains(key) else {
+                return false;
+            };
+            pane
+        };
+        self.close_in(pane, key)
+    }
+
+    /// Cycle the focused pane's active tab. Switching stays inside that pane.
+    pub fn cycle_focused(&mut self, forward: bool) -> Option<TabKey> {
+        let pane = self.focused;
+        let list = self.tabs(pane);
+        if list.len() <= 1 {
+            return None;
+        }
+        let active = self.active(pane)?;
+        let index = list.iter().position(|key| key == active)?;
+        let next = if forward {
+            (index + 1) % list.len()
+        } else if index == 0 {
+            list.len() - 1
+        } else {
+            index - 1
+        };
+        let key = list[next].clone();
+        self.set_active(pane, Some(key.clone()));
+        Some(key)
+    }
+
+    /// Move the focused pane's active tab to the other pane. The destination
+    /// pane takes focus and activates the moved tab. Returns the moved key.
+    pub fn move_active_between_panes(&mut self) -> Option<TabKey> {
+        let source = self.focused;
+        self.move_active_from(source)
+    }
+
+    /// Move a pane's active tab to the other pane. The destination pane takes
+    /// focus and activates the moved tab. Returns the moved key.
+    pub fn move_active_from(&mut self, source: SplitPane) -> Option<TabKey> {
+        if !self.is_split() {
+            return None;
+        }
+        let destination = source.other();
+        let key = self.active(source)?.clone();
+        let source_list = match source {
+            SplitPane::Primary => &mut self.primary,
+            SplitPane::Secondary => &mut self.secondary,
+        };
+        let index = source_list.iter().position(|listed| listed == &key)?;
+        source_list.remove(index);
+        let replacement = source_list
+            .get(index)
+            .or_else(|| source_list.last())
+            .cloned();
+        self.set_active(source, replacement);
+        let destination_list = match destination {
+            SplitPane::Primary => &mut self.primary,
+            SplitPane::Secondary => &mut self.secondary,
+        };
+        if !destination_list.contains(&key) {
+            destination_list.push(key.clone());
+        }
+        self.set_active(destination, Some(key.clone()));
+        self.focused = destination;
+        self.normalize();
+        Some(key)
+    }
+
+    /// Drop keys that are no longer loaded (removed notes, retired tabs).
+    pub fn retain_keys(&mut self, keys: &[TabKey]) {
+        self.primary.retain(|key| keys.contains(key));
+        self.secondary.retain(|key| keys.contains(key));
+        self.normalize();
+    }
+
+    /// Remap every listed tab and active selection, for renames and folder moves.
+    pub fn remap_with(&mut self, mut map: impl FnMut(&TabKey) -> TabKey) {
+        fn remap_list(list: &mut Vec<TabKey>, map: &mut impl FnMut(&TabKey) -> TabKey) {
+            let capacity = list.len();
+            let mapped: Vec<TabKey> = list.drain(..).map(|key| map(&key)).fold(
+                Vec::with_capacity(capacity),
+                |mut unique, key| {
+                    if !unique.contains(&key) {
+                        unique.push(key);
+                    }
+                    unique
+                },
+            );
+            *list = mapped;
+        }
+        remap_list(&mut self.primary, &mut map);
+        remap_list(&mut self.secondary, &mut map);
+        self.primary_active = self.primary_active.as_ref().map(&mut map);
+        self.secondary_active = self.secondary_active.as_ref().map(&mut map);
+        self.normalize();
+    }
+
+    pub fn remap(&mut self, source: &Path, destination: &Path) {
+        self.remap_with(|key| key.remap(source, destination));
+    }
+}
+
+/// Lower and upper ratio bounds that keep both panes at least `min_pane`
+/// pixels along the split axis. When the area cannot fit two minimum panes the
+/// ratio is pinned to the center.
+pub fn split_ratio_bounds(total: f32, gap: f32, min_pane: f32) -> (f32, f32) {
+    let usable = total - gap;
+    if !usable.is_finite() || usable <= 0.0 || usable < min_pane * 2.0 {
+        return (0.5, 0.5);
+    }
+    let minimum = (min_pane / usable).clamp(0.0, 0.5);
+    (minimum, 1.0 - minimum)
+}
+
+pub fn clamp_split_ratio(ratio: f32, total: f32, gap: f32, min_pane: f32) -> f32 {
+    let ratio = if ratio.is_finite() { ratio } else { 0.5 };
+    let (minimum, maximum) = split_ratio_bounds(total, gap, min_pane);
+    ratio.clamp(minimum, maximum)
+}
+
+/// Ratio for a pointer position along the split axis. `coordinate` and
+/// `origin` share the same coordinate space; `total` includes the divider gap.
+pub fn split_ratio_for_pointer(
+    coordinate: f32,
+    origin: f32,
+    total: f32,
+    gap: f32,
+    min_pane: f32,
+) -> f32 {
+    let usable = total - gap;
+    if !usable.is_finite() || usable <= 0.0 {
+        return 0.5;
+    }
+    let ratio = (coordinate - origin - gap * 0.5) / usable;
+    clamp_split_ratio(ratio, total, gap, min_pane)
 }
 
 /// Linear browser-style navigation history over visited notes.
@@ -820,5 +1221,198 @@ mod tests {
             ]
         );
         assert_eq!(expanded, HashSet::from([PathBuf::from("Docs")]));
+    }
+
+    fn note_key(path: &str) -> TabKey {
+        TabKey::Note(NoteId::parse(path).unwrap())
+    }
+
+    #[test]
+    fn split_panes_keep_focus_predictable_across_switching_moving_and_closing() {
+        let mut panes = PaneTabs::new();
+        let (a, b, c) = (note_key("A.md"), note_key("B.md"), note_key("C.md"));
+        panes.open(a.clone());
+        panes.open(b.clone());
+        panes.open(c.clone());
+        assert_eq!(panes.primary, vec![a.clone(), b.clone(), c.clone()]);
+        assert_eq!(panes.active_tab(), Some(&c));
+
+        assert!(panes.begin_split(c.clone(), a.clone()));
+        assert_eq!(panes.primary, vec![b.clone(), c.clone()]);
+        assert_eq!(panes.secondary, vec![a.clone()]);
+        assert_eq!(panes.active_tab(), Some(&c));
+        assert_eq!(panes.focused(), SplitPane::Primary);
+
+        assert!(panes.select_in_pane(SplitPane::Secondary, &a));
+        assert_eq!(panes.focused(), SplitPane::Secondary);
+        assert_eq!(panes.active_tab(), Some(&a));
+
+        panes.open(c.clone());
+        assert_eq!(panes.secondary, vec![a.clone(), c.clone()]);
+        assert_eq!(panes.active_tab(), Some(&c));
+        assert_eq!(panes.cycle_focused(true), Some(a.clone()));
+        assert_eq!(panes.cycle_focused(false), Some(c.clone()));
+
+        assert_eq!(panes.move_active_between_panes(), Some(c.clone()));
+        assert_eq!(panes.primary, vec![b.clone(), c.clone()]);
+        assert_eq!(panes.secondary, vec![a.clone()]);
+        assert_eq!(panes.focused(), SplitPane::Primary);
+        assert_eq!(panes.active_tab(), Some(&c));
+
+        assert_eq!(panes.move_active_between_panes(), Some(c.clone()));
+        assert_eq!(panes.focused(), SplitPane::Secondary);
+        assert_eq!(panes.active_tab(), Some(&c));
+        assert_eq!(panes.primary_active, Some(b.clone()));
+
+        assert!(panes.close(&c));
+        assert_eq!(panes.secondary, vec![a.clone()]);
+        assert_eq!(panes.active_tab(), Some(&a));
+        assert_eq!(panes.focused(), SplitPane::Secondary);
+
+        assert!(panes.close(&a));
+        assert!(!panes.is_split());
+        assert_eq!(panes.focused(), SplitPane::Primary);
+        assert_eq!(panes.primary, vec![b.clone()]);
+        assert_eq!(panes.active_tab(), Some(&b));
+
+        assert!(panes.close(&b));
+        assert!(panes.primary.is_empty());
+        assert_eq!(panes.active_tab(), None);
+    }
+
+    #[test]
+    fn closing_last_primary_tab_promotes_the_secondary_pane() {
+        let mut panes = PaneTabs::new();
+        let (a, b, c) = (note_key("A.md"), note_key("B.md"), note_key("C.md"));
+        panes.open(a.clone());
+        panes.open(b.clone());
+        panes.begin_split(b.clone(), a.clone());
+        panes.select_in_pane(SplitPane::Secondary, &a);
+        assert!(panes.close(&b));
+        assert!(!panes.is_split());
+        assert_eq!(panes.primary, vec![a.clone()]);
+        assert_eq!(panes.focused(), SplitPane::Primary);
+        assert_eq!(panes.active_tab(), Some(&a));
+
+        let mut panes = PaneTabs::new();
+        panes.open(a.clone());
+        panes.open(b.clone());
+        panes.open(c.clone());
+        assert!(panes.close(&c));
+        assert_eq!(panes.active_tab(), Some(&b));
+        assert!(panes.close(&b));
+        assert_eq!(panes.active_tab(), Some(&a));
+        assert!(panes.close(&a));
+        assert_eq!(panes.active_tab(), None);
+    }
+
+    #[test]
+    fn unsplit_merges_lists_and_keeps_the_focused_pane_active() {
+        let mut panes = PaneTabs::new();
+        let (a, b, c) = (note_key("A.md"), note_key("B.md"), note_key("C.md"));
+        for key in [&a, &b, &c] {
+            panes.open(key.clone());
+        }
+        panes.begin_split(c.clone(), a.clone());
+        panes.select_in_pane(SplitPane::Secondary, &a);
+        panes.unsplit();
+        assert!(!panes.is_split());
+        assert_eq!(panes.focused(), SplitPane::Primary);
+        assert_eq!(panes.primary, vec![b.clone(), c.clone(), a.clone()]);
+        assert_eq!(panes.active_tab(), Some(&a));
+    }
+
+    #[test]
+    fn moving_the_last_tab_collapses_the_split_with_the_moved_tab_active() {
+        let mut panes = PaneTabs::new();
+        let (a, b) = (note_key("A.md"), note_key("B.md"));
+        panes.open(a.clone());
+        panes.open(b.clone());
+        panes.begin_split(b.clone(), a.clone());
+        assert_eq!(panes.move_active_between_panes(), Some(b.clone()));
+        assert!(!panes.is_split());
+        assert_eq!(panes.primary, vec![a.clone(), b.clone()]);
+        assert_eq!(panes.active_tab(), Some(&b));
+        assert_eq!(panes.focused(), SplitPane::Primary);
+    }
+
+    #[test]
+    fn opening_in_focused_pane_lists_in_both_panes_and_close_is_pane_local() {
+        let mut panes = PaneTabs::new();
+        let (a, b, c) = (note_key("A.md"), note_key("B.md"), note_key("C.md"));
+        panes.open(a.clone());
+        panes.open(b.clone());
+        panes.open(c.clone());
+        panes.begin_split(c.clone(), a.clone());
+        panes.select_in_pane(SplitPane::Secondary, &a);
+
+        panes.focus_or_open(c.clone());
+        assert_eq!(panes.primary, vec![b.clone(), c.clone()]);
+        assert_eq!(panes.secondary, vec![a.clone(), c.clone()]);
+        assert_eq!(panes.active_tab(), Some(&c));
+        assert_eq!(panes.focused(), SplitPane::Secondary);
+
+        panes.select_in_pane(SplitPane::Secondary, &a);
+        panes.open(c.clone());
+        assert_eq!(panes.secondary, vec![a.clone(), c.clone()]);
+        assert_eq!(panes.active_tab(), Some(&c));
+
+        panes.select_in_pane(SplitPane::Secondary, &a);
+        assert!(panes.focus_key(&c));
+        assert_eq!(panes.focused(), SplitPane::Secondary);
+        assert_eq!(panes.active_tab(), Some(&c));
+
+        assert!(panes.close_in(SplitPane::Secondary, &c));
+        assert_eq!(panes.secondary, vec![a.clone()]);
+        assert_eq!(panes.primary, vec![b.clone(), c.clone()]);
+        assert_eq!(panes.contains(&c), Some(SplitPane::Primary));
+        assert_eq!(panes.active_tab(), Some(&a));
+        assert_eq!(panes.focused(), SplitPane::Secondary);
+
+        assert!(panes.close_in(SplitPane::Primary, &c));
+        assert_eq!(panes.primary, vec![b.clone()]);
+        assert_eq!(panes.contains(&c), None);
+    }
+
+    #[test]
+    fn remap_renames_tabs_and_actives_in_both_panes() {
+        let mut panes = PaneTabs::new();
+        let old_a = note_key("Projects/A.md");
+        let old_b = note_key("Projects/B.md");
+        panes.open(old_a.clone());
+        panes.open(old_b.clone());
+        panes.begin_split(old_b.clone(), old_a.clone());
+        panes.remap(Path::new("Projects"), Path::new("Archive"));
+        assert_eq!(panes.primary, vec![note_key("Archive/B.md")]);
+        assert_eq!(panes.secondary, vec![note_key("Archive/A.md")]);
+        assert_eq!(panes.active_tab(), Some(&note_key("Archive/B.md")));
+        assert_eq!(
+            panes.active(SplitPane::Secondary),
+            Some(&note_key("Archive/A.md"))
+        );
+    }
+
+    #[test]
+    fn split_ratio_stays_inside_both_minimum_panes() {
+        assert_eq!(split_ratio_bounds(1000.0, 8.0, 380.0).0, 380.0 / 992.0);
+        assert_eq!(clamp_split_ratio(0.01, 1000.0, 8.0, 380.0), 380.0 / 992.0);
+        assert_eq!(
+            clamp_split_ratio(0.99, 1000.0, 8.0, 380.0),
+            1.0 - 380.0 / 992.0
+        );
+        assert_eq!(clamp_split_ratio(0.5, 1000.0, 8.0, 380.0), 0.5);
+        assert_eq!(clamp_split_ratio(f32::NAN, 1000.0, 8.0, 380.0), 0.5);
+        assert_eq!(split_ratio_bounds(700.0, 8.0, 380.0), (0.5, 0.5));
+        assert_eq!(clamp_split_ratio(0.2, 700.0, 8.0, 380.0), 0.5);
+        assert_eq!(clamp_split_ratio(0.2, 300.0, 8.0, 160.0), 0.5);
+        assert_eq!(split_ratio_for_pointer(504.0, 0.0, 1008.0, 8.0, 380.0), 0.5);
+        assert_eq!(
+            split_ratio_for_pointer(0.0, 0.0, 1008.0, 8.0, 380.0),
+            380.0 / 1000.0
+        );
+        assert_eq!(
+            split_ratio_for_pointer(940.0, 100.0, 1008.0, 8.0, 380.0),
+            1.0 - 380.0 / 1000.0
+        );
     }
 }

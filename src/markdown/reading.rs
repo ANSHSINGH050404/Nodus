@@ -10,10 +10,34 @@ use crate::notes::NoteId;
 /// Maximum number of nested note embeds rendered below the host note.
 pub const MAX_EMBED_DEPTH: usize = 8;
 
+/// Source lines parsed into one rendered chunk. The first chunk keeps initial
+/// reading-mode rendering bounded; later chunks continue from `next_line`.
+pub const PREVIEW_LINE_LIMIT: usize = 500;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadingDocument {
     pub blocks: Vec<Block>,
     pub truncated: bool,
+    /// Zero-based source line where the next chunk starts when truncated, or
+    /// the total line count when the document is complete.
+    pub next_line: usize,
+}
+
+/// Per-column alignment carried from the Markdown table delimiter row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableAlignment {
+    None,
+    Left,
+    Center,
+    Right,
+}
+
+/// One case-insensitive match in a top-level block's visible text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadingMatch {
+    pub block: usize,
+    /// Byte range within the block's flattened visible text.
+    pub range: Range<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,6 +65,7 @@ pub enum Block {
     },
     Rule,
     Table {
+        alignments: Vec<TableAlignment>,
         head: Vec<Vec<Inline>>,
         rows: Vec<Vec<Vec<Inline>>>,
     },
@@ -103,14 +128,44 @@ pub struct InlineStyle {
 }
 
 pub fn parse(markdown: &str) -> ReadingDocument {
-    let cutoff = markdown
+    parse_from(markdown, 0)
+}
+
+/// Parse the chunk starting at zero-based source line `first_line`.
+///
+/// Byte offsets stay absolute in `markdown`, so task markers and inline links
+/// in later chunks still point at the original source. When a chunk starts
+/// inside a fenced code block, the opener is prepended for parsing and its
+/// length is subtracted from the offset so positions remain aligned.
+pub fn parse_from(markdown: &str, first_line: usize) -> ReadingDocument {
+    let start = byte_offset_for_line(markdown, first_line);
+    let tail = &markdown[start..];
+    let cutoff = tail
         .match_indices('\n')
-        .nth(499)
-        .map(|(byte, _)| byte + 1);
-    let truncated = cutoff.is_some_and(|byte| byte < markdown.len());
-    let limited = &markdown[..cutoff.unwrap_or(markdown.len())];
-    let source = without_frontmatter(limited.strip_prefix('\u{feff}').unwrap_or(limited));
-    let source_offset = limited.len() - source.len();
+        .nth(PREVIEW_LINE_LIMIT - 1)
+        .map(|(byte, _)| start + byte + 1);
+    let end = cutoff.unwrap_or(markdown.len());
+    let truncated = end < markdown.len();
+    let limited = &markdown[start..end];
+    let source = if start == 0 {
+        without_frontmatter(limited.strip_prefix('\u{feff}').unwrap_or(limited))
+    } else {
+        limited
+    };
+    let mut source_offset = (start + limited.len() - source.len()) as isize;
+    let fence = if start > 0 {
+        open_fence_before(markdown, start)
+    } else {
+        None
+    };
+    let prefixed;
+    let source = if let Some(fence) = fence {
+        prefixed = format!("{fence}{source}");
+        source_offset -= fence.len() as isize;
+        prefixed.as_str()
+    } else {
+        source
+    };
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_STRIKETHROUGH
@@ -122,10 +177,149 @@ pub fn parse(markdown: &str) -> ReadingDocument {
         source_offset,
         0,
     );
+    let next_line = if truncated {
+        first_line + PREVIEW_LINE_LIMIT
+    } else {
+        line_count(markdown)
+    };
     ReadingDocument {
         blocks: blocks(&nodes),
         truncated,
+        next_line,
     }
+}
+
+fn byte_offset_for_line(text: &str, line: usize) -> usize {
+    if line == 0 {
+        return 0;
+    }
+    match text.match_indices('\n').nth(line - 1) {
+        Some((byte, _)) => byte + 1,
+        None => text.len(),
+    }
+}
+
+fn line_count(text: &str) -> usize {
+    if text.is_empty() {
+        0
+    } else {
+        text.bytes().filter(|byte| *byte == b'\n').count() + usize::from(!text.ends_with('\n'))
+    }
+}
+
+/// Return a synthetic opener when `offset` falls inside a fenced code block.
+fn open_fence_before(markdown: &str, offset: usize) -> Option<String> {
+    let mut open: Option<(char, usize, String)> = None;
+    let mut cursor = 0;
+    for line in markdown.split_inclusive('\n') {
+        if cursor >= offset {
+            break;
+        }
+        cursor += line.len();
+        let bare = line.trim_end_matches(['\r', '\n']);
+        let trimmed = bare.trim_start_matches(' ');
+        if bare.len() - trimmed.len() > 3 {
+            continue;
+        }
+        if let Some((ch, len, _)) = &open {
+            let fence = trimmed.chars().take_while(|c| c == ch).count();
+            let rest = trimmed.get(fence..).unwrap_or_default().trim();
+            if fence >= *len && rest.is_empty() {
+                open = None;
+            }
+        } else if let Some(first) = trimmed.chars().next()
+            && matches!(first, '`' | '~')
+        {
+            let len = trimmed.chars().take_while(|c| *c == first).count();
+            if len >= 3 {
+                open = Some((first, len, line.to_string()));
+            }
+        }
+    }
+    open.map(|(_, _, line)| {
+        if line.ends_with('\n') {
+            line
+        } else {
+            format!("{line}\n")
+        }
+    })
+}
+
+/// Visible text of one top-level block, in the same order the reading
+/// renderer emits inline text. Images, embeds, formulas, and rules are omitted
+/// because they render as non-text elements; raw HTML blocks are shown as
+/// literal text and included.
+pub fn block_text(block: &Block) -> String {
+    let mut text = String::new();
+    append_block_text(block, &mut text);
+    text
+}
+
+fn append_inline_spans(spans: &[Inline], out: &mut String) {
+    for span in spans {
+        if span.style.math.is_none()
+            && span.style.image.is_none()
+            && span.style.note_embed.is_none()
+        {
+            out.push_str(&span.text);
+        }
+    }
+}
+
+fn append_block_text(block: &Block, out: &mut String) {
+    match block {
+        Block::Paragraph(spans) => append_inline_spans(spans, out),
+        Block::Heading { content, .. } => append_inline_spans(content, out),
+        Block::Code { text, .. } => out.push_str(text),
+        Block::Quote(blocks) => {
+            for block in blocks {
+                append_block_text(block, out);
+            }
+        }
+        Block::Callout { title, blocks, .. } => {
+            append_inline_spans(title, out);
+            for block in blocks {
+                append_block_text(block, out);
+            }
+        }
+        Block::List { items, .. } => {
+            for item in items {
+                for block in &item.blocks {
+                    append_block_text(block, out);
+                }
+            }
+        }
+        Block::Table { head, rows, .. } => {
+            for cell in head {
+                append_inline_spans(cell, out);
+            }
+            for row in rows {
+                for cell in row {
+                    append_inline_spans(cell, out);
+                }
+            }
+        }
+        Block::Html(text) => out.push_str(text),
+        Block::Math(_) | Block::Rule => {}
+    }
+}
+
+/// Find case-insensitive, non-overlapping literal matches in loaded blocks.
+pub fn find_matches(document: &ReadingDocument, query: &str) -> Vec<ReadingMatch> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let mut matches = Vec::new();
+    for (block_index, block) in document.blocks.iter().enumerate() {
+        let text = block_text(block);
+        for range in crate::search::find::find_all(&text, query) {
+            matches.push(ReadingMatch {
+                block: block_index,
+                range,
+            });
+        }
+    }
+    matches
 }
 
 fn without_frontmatter(source: &str) -> &str {
@@ -173,7 +367,7 @@ fn exceeds_depth(tag: &Tag<'_>, depth: usize) -> bool {
 fn collect_nodes<'a>(
     events: &mut impl Iterator<Item = (Event<'a>, std::ops::Range<usize>)>,
     source: &'a str,
-    source_offset: usize,
+    source_offset: isize,
     depth: usize,
 ) -> Vec<Node<'a>> {
     let mut nodes = Vec::new();
@@ -254,7 +448,8 @@ fn collect_nodes<'a>(
             Event::TaskListMarker(checked) => {
                 let marker = &source[range.clone()];
                 let leading = marker.len() - marker.trim_start_matches([' ', '\t']).len();
-                let start = range.start + leading + source_offset;
+                let start =
+                    (range.start as isize + leading as isize + source_offset).max(0) as usize;
                 nodes.push(Node::Task(TaskMarker {
                     range: start..start + 3,
                     checked,
@@ -307,6 +502,7 @@ pub fn heading_section(document: &ReadingDocument, heading: &str) -> Option<Read
     Some(ReadingDocument {
         blocks: document.blocks[index..end].to_vec(),
         truncated: document.truncated,
+        next_line: document.next_line,
     })
 }
 
@@ -510,7 +706,16 @@ fn blocks(nodes: &[Node<'_>]) -> Vec<Block> {
                     })
                     .collect(),
             }),
-            Node::Container(Tag::Table(_), children) => {
+            Node::Container(Tag::Table(alignments), children) => {
+                let alignments = alignments
+                    .iter()
+                    .map(|alignment| match alignment {
+                        pulldown_cmark::Alignment::Left => TableAlignment::Left,
+                        pulldown_cmark::Alignment::Center => TableAlignment::Center,
+                        pulldown_cmark::Alignment::Right => TableAlignment::Right,
+                        pulldown_cmark::Alignment::None => TableAlignment::None,
+                    })
+                    .collect();
                 let mut head = Vec::new();
                 let mut rows = Vec::new();
                 for child in children {
@@ -520,7 +725,11 @@ fn blocks(nodes: &[Node<'_>]) -> Vec<Block> {
                         _ => {}
                     }
                 }
-                Some(Block::Table { head, rows })
+                Some(Block::Table {
+                    alignments,
+                    head,
+                    rows,
+                })
             }
             Node::Container(Tag::HtmlBlock, children) => Some(Block::Html(plain_text(children))),
             Node::Leaf(Event::Rule) => Some(Block::Rule),
@@ -898,7 +1107,7 @@ mod tests {
     #[test]
     fn tables_preserve_cells_and_inline_styles() {
         let doc = parse("| Name | Value |\n| --- | --- |\n| **bold** | `code` |\n| plain | last |");
-        let Block::Table { head, rows } = &doc.blocks[0] else {
+        let Block::Table { head, rows, .. } = &doc.blocks[0] else {
             panic!("table")
         };
         assert_eq!(
@@ -982,6 +1191,141 @@ mod tests {
         );
         assert!(!parse(&"line\n".repeat(500)).truncated);
         assert!(!parse("").truncated);
+    }
+
+    #[test]
+    fn parsed_chunks_continue_past_the_limit_and_keep_absolute_task_offsets() {
+        let mut source = String::new();
+        for index in 0..510 {
+            source.push_str(&format!("line {index}\n"));
+        }
+        source.push_str("\n# After\n\n- [ ] later task\n");
+        let first = parse(&source);
+        assert!(first.truncated);
+        assert_eq!(first.next_line, PREVIEW_LINE_LIMIT);
+        assert!(matches!(&first.blocks[0], Block::Paragraph(_)));
+
+        let second = parse_from(&source, first.next_line);
+        assert!(!second.truncated);
+        assert!(matches!(
+            second.blocks.iter().find(|block| matches!(block, Block::Heading { .. })),
+            Some(Block::Heading { level: 1, content }) if text(content) == "After"
+        ));
+        let marker = tasks(&second.blocks)
+            .into_iter()
+            .next()
+            .expect("task after the cutoff");
+        assert_eq!(&source[marker.range.clone()], "[ ]");
+    }
+
+    #[test]
+    fn chunk_boundaries_keep_a_fence_spanning_the_cutoff_as_code() {
+        let mut body = String::new();
+        for index in 0..600 {
+            body.push_str(&format!("value {index}\n"));
+        }
+        let source = format!("Before\n\n```rust\n{body}```\n\nAfter chunk\n");
+        let first = parse(&source);
+        assert!(first.truncated);
+        let mut code = String::new();
+        for block in &first.blocks {
+            if let Block::Code { text, .. } = block {
+                code.push_str(text);
+            }
+        }
+        let mut line = first.next_line;
+        let tail_blocks;
+        loop {
+            let chunk = parse_from(&source, line);
+            assert!(
+                !chunk
+                    .blocks
+                    .iter()
+                    .any(|block| matches!(block, Block::Paragraph(spans) if text(spans).starts_with("value"))),
+                "code continuation was parsed as prose"
+            );
+            for block in &chunk.blocks {
+                if let Block::Code { text, .. } = block {
+                    code.push_str(text);
+                }
+            }
+            if !chunk.truncated {
+                tail_blocks = chunk.blocks;
+                break;
+            }
+            line = chunk.next_line;
+        }
+        assert!(code.starts_with("value 0\n"));
+        assert!(code.contains("value 599\n"));
+        assert!(!code.contains("After chunk"));
+        assert!(matches!(
+            tail_blocks.last(),
+            Some(Block::Paragraph(spans)) if text(spans) == "After chunk"
+        ));
+    }
+
+    #[test]
+    fn unicode_lines_end_exactly_at_the_limit_without_truncation() {
+        let lines = format!("{}\n", "日本語 🦀".repeat(50));
+        let source = lines.repeat(500);
+        let document = parse(&source);
+        assert!(!document.truncated);
+        assert!(!parse_from(&source, document.next_line).truncated);
+        assert_eq!(parse_from(&source, document.next_line).blocks, Vec::new());
+    }
+
+    #[test]
+    fn table_alignment_survives_the_document_model() {
+        let document = parse(
+            "| Plain | Left | Center | Right |\n| --- | :--- | :---: | ---: |\n| a | b | c | d |",
+        );
+        let Block::Table {
+            alignments,
+            head,
+            rows,
+        } = &document.blocks[0]
+        else {
+            panic!("table")
+        };
+        assert_eq!(
+            alignments,
+            &vec![
+                TableAlignment::None,
+                TableAlignment::Left,
+                TableAlignment::Center,
+                TableAlignment::Right,
+            ]
+        );
+        assert_eq!(head.len(), 4);
+        assert_eq!(rows.len(), 1);
+    }
+
+    #[test]
+    fn reading_find_includes_literal_html_blocks() {
+        let document = parse("<div>café</div>\n\nPlain\n");
+        let matches = find_matches(&document, "CAFÉ");
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].block, 0);
+        let text = block_text(&document.blocks[0]);
+        assert_eq!(text[matches[0].range.clone()].to_lowercase(), "café");
+    }
+
+    #[test]
+    fn reading_find_covers_headings_styled_text_code_and_unicode() {
+        let document = parse(
+            "# Café **notes**\n\nPlain `café` text and [café](https://example.test).\n\n```text\ncafé in code\n```\n",
+        );
+        let matches = find_matches(&document, "CAFÉ");
+        assert_eq!(
+            matches.iter().map(|hit| hit.block).collect::<Vec<_>>(),
+            vec![0, 1, 1, 2]
+        );
+        for hit in &matches {
+            let text = block_text(&document.blocks[hit.block]);
+            assert!(text.get(hit.range.clone()).is_some());
+            assert_eq!(text[hit.range.clone()].to_lowercase(), "café");
+        }
+        assert!(find_matches(&document, "").is_empty());
     }
 
     fn tasks(blocks: &[Block]) -> Vec<TaskMarker> {

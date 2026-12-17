@@ -183,8 +183,8 @@ limited to the top 50 matches.
 
 - `Ctrl/Cmd+P`: quick switcher (search or create a note)
 - `Ctrl/Cmd+Shift+P`: command palette
-- `Ctrl/Cmd+F`: find in the active note
-- `Ctrl/Cmd+H`: find and replace in the active note (on macOS, `Cmd+Option+F`)
+- `Ctrl/Cmd+F`: find in the active note or Reading view
+- `Ctrl/Cmd+H`: find and replace in the active note (on macOS, `Cmd+Option+F`); Replace is unavailable in Reading view
 - `Ctrl/Cmd+Shift+F`: workspace search
 - `Ctrl/Cmd+D`: open today's daily note
 - `Ctrl/Cmd+G`: open or close the graph view (on macOS, `Cmd+Option+G`)
@@ -227,9 +227,18 @@ missing notes, duplicate titles, and missing headings show fallback messages.
 Links and images inside an embed resolve relative to the embedded note, embedded
 frontmatter is hidden, and embedded task checkboxes are display-only.
 
-Parsed documents are cached until the editor changes or reloads. Preview is
-limited to the first 500 source lines, with a message directing you to Source
-mode for the rest. Source editing preserves the full Markdown file.
+Parsed documents are cached until the editor changes or reloads. The initial
+preview renders the first 500 source lines; **Load more** appends the next
+500-line chunk without losing your place, and task markers keep pointing at
+their original source bytes. Source editing preserves the full Markdown file.
+Table column alignment (`:---`, `:---:`, `---:`) is carried from the Markdown
+delimiter row to headers and body cells. Each note keeps its own Reading scroll
+position across tab switches and restarts.
+
+Press `Ctrl/Cmd+F` in Reading view to highlight matches in visible text,
+including headings, styled text, code, and Unicode text, and use Enter or the
+Next/Previous buttons to move through them. Escape closes the panel and
+restores focus; Replace stays unavailable and never modifies the note.
 
 ## Live Preview, callouts, and math
 
@@ -284,13 +293,22 @@ open it. Arrow keys move the selection and Escape clears it.
 
 Open two note tabs, then split the editor to see them side by side or stacked.
 When space is tight, side-by-side panes stack automatically and return to their
-original layout when the window widens. Each note keeps its own reading position.
-Click a pane to focus it. Opening another note replaces the focused pane.
+original layout when the window widens. Each pane has its own tab strip and
+active tab; tabs share one buffer per note, so moving or switching a tab keeps
+unsaved edits, selections, and undo history. Each note keeps its own reading
+position. Click a pane to focus it, and opening a note adds or selects it in the
+focused pane. Closing the last tab in a pane collapses the split.
+
+Drag the divider to resize panes, or focus it with Tab and use the arrow keys.
+Press Home or double-click the divider to restore equal sizes. Moving the active
+tab to the other pane is available from each pane's tab strip and the command
+palette.
 
 - `Ctrl/Cmd+\` — split vertically
 - `Ctrl/Cmd+-` — split horizontally
 - `Ctrl/Cmd+Shift+U` — remove split
 - `Ctrl/Cmd+1` / `Ctrl/Cmd+2` — focus primary or secondary pane
+- `Ctrl+Shift+Tab` / `Ctrl+Tab` — previous or next tab in the focused pane
 
 ## Drag and drop
 

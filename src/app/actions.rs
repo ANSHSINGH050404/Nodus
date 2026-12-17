@@ -46,6 +46,7 @@ actions!(
         SplitVertical,
         SplitHorizontal,
         Unsplit,
+        MoveTabToOtherPane,
         FocusNextControl,
         FocusPreviousControl,
         FocusPrimary,

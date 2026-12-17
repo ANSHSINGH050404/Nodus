@@ -100,8 +100,7 @@ impl NodusRoot {
         {
             window.focus(&self.focus_handle);
         } else if let Some(editor) = self
-            .active_tab
-            .as_ref()
+            .active_tab_key()
             .and_then(|key| self.editor_for_tab_key(key))
         {
             window.focus(&editor.read(cx).focus_handle(cx));

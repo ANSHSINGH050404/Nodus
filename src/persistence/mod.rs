@@ -30,6 +30,9 @@ pub enum EditorMode {
 pub struct NotePosition {
     pub cursor: usize,
     pub scroll_y: f32,
+    /// Positive reading-mode scroll distance in pixels, kept separate from the
+    /// editor's source scroll.
+    pub reading_scroll_y: f32,
 }
 
 /// Persisted state for one workspace. A missing field in an older state file
@@ -228,6 +231,9 @@ pub fn reconcile_session(session: &mut SessionState, notes: &[NoteId]) {
         if !position.scroll_y.is_finite() || position.scroll_y < 0.0 {
             position.scroll_y = 0.0;
         }
+        if !position.reading_scroll_y.is_finite() || position.reading_scroll_y < 0.0 {
+            position.reading_scroll_y = 0.0;
+        }
     }
     if session
         .active
@@ -268,6 +274,7 @@ mod tests {
             NotePosition {
                 cursor: 42,
                 scroll_y: 180.0,
+                reading_scroll_y: 96.0,
             },
         );
         state.save_to(&path).unwrap();
@@ -283,6 +290,7 @@ mod tests {
             Some(&NotePosition {
                 cursor: 42,
                 scroll_y: 180.0,
+                reading_scroll_y: 96.0,
             })
         );
     }
@@ -456,6 +464,7 @@ mod tests {
             NotePosition {
                 cursor: 1,
                 scroll_y: 2.0,
+                reading_scroll_y: 0.0,
             },
         );
         session.positions.insert(
@@ -463,6 +472,7 @@ mod tests {
             NotePosition {
                 cursor: 3,
                 scroll_y: f32::NAN,
+                reading_scroll_y: f32::INFINITY,
             },
         );
         reconcile_session(&mut session, &[note("A.md")]);
@@ -470,6 +480,7 @@ mod tests {
         assert_eq!(session.active, Some(note("A.md")));
         assert!(!session.positions.contains_key(&note("Gone.md")));
         assert_eq!(session.positions[&note("A.md")].scroll_y, 0.0);
+        assert_eq!(session.positions[&note("A.md")].reading_scroll_y, 0.0);
         assert_eq!(session.positions[&note("A.md")].cursor, 3);
     }
 
@@ -492,6 +503,70 @@ mod tests {
         session.sidebar_width = 9999.0;
         reconcile_session(&mut session, &[]);
         assert_eq!(session.sidebar_width, 480.0);
+    }
+
+    #[test]
+    fn legacy_positions_default_reading_scroll_and_notes_keep_independent_offsets() {
+        let legacy: SessionState =
+            serde_json::from_str(r#"{"positions":{"A.md":{"cursor":7,"scroll_y":12.0}}}"#).unwrap();
+        assert_eq!(
+            legacy.positions[&note("A.md")],
+            NotePosition {
+                cursor: 7,
+                scroll_y: 12.0,
+                reading_scroll_y: 0.0,
+            }
+        );
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.json");
+        let mut state = AppState::default();
+        state.remember_workspace(directory.path());
+        let session = state.session_mut(directory.path());
+        session.tabs = vec![note("A.md"), note("B.md")];
+        session.positions.insert(
+            note("A.md"),
+            NotePosition {
+                cursor: 1,
+                scroll_y: 10.0,
+                reading_scroll_y: 120.0,
+            },
+        );
+        session.positions.insert(
+            note("B.md"),
+            NotePosition {
+                cursor: 2,
+                scroll_y: 20.0,
+                reading_scroll_y: 640.0,
+            },
+        );
+        state.save_to(&path).unwrap();
+
+        let loaded = AppState::load_from(&path);
+        let session = loaded.session(directory.path()).unwrap();
+        assert_eq!(session.positions[&note("A.md")].reading_scroll_y, 120.0);
+        assert_eq!(session.positions[&note("B.md")].reading_scroll_y, 640.0);
+        assert_eq!(session.positions[&note("A.md")].scroll_y, 10.0);
+        assert_eq!(session.positions[&note("B.md")].scroll_y, 20.0);
+    }
+
+    #[test]
+    fn reconcile_clamps_negative_reading_scroll() {
+        let mut session = SessionState {
+            tabs: vec![note("A.md")],
+            active: Some(note("A.md")),
+            ..SessionState::default()
+        };
+        session.positions.insert(
+            note("A.md"),
+            NotePosition {
+                cursor: 0,
+                scroll_y: 0.0,
+                reading_scroll_y: -24.0,
+            },
+        );
+        reconcile_session(&mut session, &[note("A.md")]);
+        assert_eq!(session.positions[&note("A.md")].reading_scroll_y, 0.0);
     }
 
     #[test]

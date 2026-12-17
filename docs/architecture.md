@@ -65,16 +65,23 @@ src/
   root view owns tabs, navigation, and panels.
 - Find and Replace share the literal matcher in `search/find.rs`. The editor
   keeps sorted UTF-8-safe match ranges for highlighting and selection, so the
-  matcher stays UI-free and unit-tested.
-- Session state stores per-note cursor and scroll offsets. Closing the window
-  captures live editor positions before writing `state.json`; launch restores
-  them after reopening tabs. Split panes reference two open note tabs and keep
-  independent buffers and focus.
+  matcher stays UI-free and unit-tested. Reading-view find runs the same matcher
+  over flattened visible block text from `markdown/reading.rs`; the renderer
+  splits `TextRun`s for match highlights, and Replace is disabled in reading.
+- Session state stores per-note cursor, source scroll, and reading scroll
+  offsets. Closing the window captures live positions before writing
+  `state.json`; launch restores them after reopening tabs. Split panes keep
+  per-pane tab lists over the shared open-note buffer pool, so moving a tab
+  between panes preserves edits, selection, and undo history.
 - Reading mode uses the framework-independent `markdown/reading.rs` model,
   parsed with the installed pulldown-cmark version. `app/reading.rs` renders
-  styled text, lists, tables, code, quotes, local images, and Markdown links.
-  The editor caches the parsed document and invalidates it after mutations or
-  reloads. The 500-source-line preview limit leaves the full source untouched.
+  styled text, lists, aligned tables, code, quotes, local images, and Markdown
+  links. Parsing is chunked at 500-source-line boundaries; `parse_from` keeps
+  byte offsets absolute and prepends a synthetic fence when a chunk starts
+  inside fenced code, while Load more appends chunks in place. Table alignment
+  from the delimiter row is carried on each table block. The editor caches the
+  parsed document and invalidates it after mutations or reloads; the full source
+  is never rewritten by reading or chunking.
 - The source editor registers its GPUI input handler during painting, like the
   reusable text field. Pointer hit testing subtracts the editor's viewport
   origin before mapping a click to a line and byte offset.

@@ -635,6 +635,8 @@ pub const SIDEBAR_MIN_WIDTH: f32 = 180.0;
 pub const SIDEBAR_MAX_WIDTH: f32 = 480.0;
 pub const MODAL_RADIUS: f32 = 10.0;
 pub const PANEL_GAP: f32 = 8.0;
+pub const SPLIT_MIN_PANE_WIDTH: f32 = 380.0;
+pub const SPLIT_MIN_PANE_HEIGHT: f32 = 180.0;
 
 std::thread_local! {
     static ACTIVE_THEME: std::cell::Cell<Theme> = std::cell::Cell::new(

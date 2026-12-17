@@ -33,7 +33,7 @@ pub mod theme;
 mod theme_picker;
 mod typography;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -58,9 +58,9 @@ use crate::app::quick_switcher::render_quick_switcher;
 use crate::app::search_panel::render_search_panel;
 use crate::app::sidebar::render_sidebar;
 use crate::app::state::{
-    ConflictState, ImageTab, ModalKind, NavigationHistory, NoteTab, SidebarMode, TabItem, TabKey,
-    Toast, ToastKind, TreeRow, WorkspaceIntent, WorkspaceRuntime, WorkspaceSetup, ancestor_folders,
-    flatten_tree,
+    ConflictState, ImageTab, ModalKind, NavigationHistory, NoteTab, PaneTabs, SidebarMode,
+    SplitPane, TabItem, TabKey, Toast, ToastKind, TreeRow, WorkspaceIntent, WorkspaceRuntime,
+    WorkspaceSetup, ancestor_folders, clamp_split_ratio, flatten_tree, split_ratio_for_pointer,
 };
 use crate::app::text_field::{TextField, TextFieldEvent};
 use crate::app::theme::Theme;
@@ -161,9 +161,10 @@ pub struct NodusRoot {
     pub previous_session: SessionState,
     pub resume_request: u64,
     pub open_tabs: Vec<TabItem>,
-    pub active_tab: Option<TabKey>,
+    pub pane_tabs: PaneTabs,
     pub history: NavigationHistory,
     pub reading_callouts: HashMap<(NoteId, u64, usize), bool>,
+    pub reading_find_active: Option<usize>,
     pub live_preview: bool,
     pub wiki_link_selected: usize,
     pub wiki_link_scroll: gpui::ScrollHandle,
@@ -230,10 +231,11 @@ pub struct NodusRoot {
     pub theme: Theme,
     pub system_is_light: bool,
     appearance_subscription: Option<Subscription>,
-    pub split_active: bool,
     pub split_vertical: bool,
-    pub split_primary: Option<TabKey>,
-    pub split_secondary: Option<TabKey>,
+    pub split_ratio: f32,
+    pub resizing_split: bool,
+    split_focus: FocusHandle,
+    split_bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
     pub modal: Option<ModalKind>,
     pub modal_field: Option<Entity<TextField>>,
     pub modal_subscription: Option<Subscription>,
@@ -275,6 +277,13 @@ pub struct NodusRoot {
 impl Focusable for NodusRoot {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+fn pane_index(pane: SplitPane) -> usize {
+    match pane {
+        SplitPane::Primary => 0,
+        SplitPane::Secondary => 1,
     }
 }
 
@@ -432,9 +441,10 @@ impl NodusRoot {
             previous_session: SessionState::default(),
             resume_request: 0,
             open_tabs: Vec::new(),
-            active_tab: None,
+            pane_tabs: PaneTabs::new(),
             history: NavigationHistory::new(),
             reading_callouts: HashMap::new(),
+            reading_find_active: None,
             live_preview: false,
             wiki_link_selected: 0,
             wiki_link_scroll: gpui::ScrollHandle::new(),
@@ -496,10 +506,11 @@ impl NodusRoot {
             theme: initial_theme,
             system_is_light,
             appearance_subscription: None,
-            split_active: false,
             split_vertical: true,
-            split_primary: None,
-            split_secondary: None,
+            split_ratio: 0.5,
+            resizing_split: false,
+            split_focus: cx.focus_handle(),
+            split_bounds: Default::default(),
             modal: None,
             modal_field: None,
             modal_subscription: None,
@@ -603,18 +614,26 @@ impl NodusRoot {
         root
     }
 
+    pub fn active_tab_key(&self) -> Option<&TabKey> {
+        self.pane_tabs.active_tab()
+    }
+
     pub fn active_note(&self) -> Option<&NoteId> {
-        self.active_tab.as_ref().and_then(TabKey::note)
+        self.active_tab_key().and_then(TabKey::note)
     }
 
     pub fn active_tab_item(&self) -> Option<&TabItem> {
-        let key = self.active_tab.as_ref()?;
-        self.open_tabs.iter().find(|tab| &tab.key() == key)
+        let key = self.active_tab_key()?;
+        self.tab_item_by_key(key)
     }
 
     pub fn active_tab_item_mut(&mut self) -> Option<&mut TabItem> {
-        let key = self.active_tab.as_ref()?.clone();
+        let key = self.active_tab_key()?.clone();
         self.open_tabs.iter_mut().find(|tab| tab.key() == key)
+    }
+
+    fn tab_item_by_key(&self, key: &TabKey) -> Option<&TabItem> {
+        self.open_tabs.iter().find(|tab| &tab.key() == key)
     }
 
     pub fn push_toast(
@@ -1235,7 +1254,7 @@ impl NodusRoot {
         self.open_tabs.clear();
         self.reading_callouts.clear();
         self.live_preview = session.live_preview;
-        self.active_tab = None;
+        self.pane_tabs.clear();
         self.history.clear();
         self.expanded_folders.clear();
         self.selected_entry = None;
@@ -1320,6 +1339,12 @@ impl NodusRoot {
             let TabItem::Note(tab) = tab else {
                 continue;
             };
+            let reading_y = -f32::from(tab.reading_scroll.offset().y);
+            tab.reading_scroll_y = if reading_y.is_finite() {
+                reading_y.max(0.0)
+            } else {
+                0.0
+            };
             let Some(editor) = tab.editor.as_ref() else {
                 continue;
             };
@@ -1342,6 +1367,9 @@ impl NodusRoot {
             let Some(position) = positions.get(&tab.note) else {
                 continue;
             };
+            tab.reading_scroll_y = position.reading_scroll_y;
+            tab.reading_scroll
+                .set_offset(gpui::point(px(0.0), px(-position.reading_scroll_y)));
             let Some(editor) = tab.editor.as_ref() else {
                 continue;
             };
@@ -1389,6 +1417,7 @@ impl NodusRoot {
                         crate::persistence::NotePosition {
                             cursor: note.cursor,
                             scroll_y: note.scroll_y,
+                            reading_scroll_y: note.reading_scroll_y,
                         },
                     )
                 })
@@ -1473,7 +1502,6 @@ impl NodusRoot {
     ) {
         self.plugins.leave_market();
         let key = TabKey::Note(note.clone());
-        let split_slot = self.active_split_slot();
         for folder in ancestor_folders(note.as_path()) {
             self.expanded_folders.insert(folder);
         }
@@ -1481,8 +1509,7 @@ impl NodusRoot {
         self.selected_entry = Some(note.as_path().to_path_buf());
 
         if self.open_tabs.iter().any(|t| t.key() == key) {
-            self.active_tab = Some(key.clone());
-            self.assign_split_note(split_slot, key);
+            self.pane_tabs.focus_or_open(key);
             if record_history {
                 self.history.visit(note);
             }
@@ -1528,6 +1555,9 @@ impl NodusRoot {
                     },
                     reading: default_reading,
                     reading_scroll: gpui::ScrollHandle::new(),
+                    reading_document: None,
+                    reading_revision: 0,
+                    reading_scroll_y: 0.0,
                     cursor: 0,
                     scroll_y: 0.0,
                     conflict: None,
@@ -1535,8 +1565,7 @@ impl NodusRoot {
                     last_edit_at: None,
                 };
                 self.open_tabs.push(TabItem::Note(note_tab));
-                self.active_tab = Some(key.clone());
-                self.assign_split_note(split_slot, key);
+                self.pane_tabs.open(key);
                 if record_history {
                     self.history.visit(note);
                 }
@@ -1565,7 +1594,7 @@ impl NodusRoot {
                 name,
             }));
         }
-        self.active_tab = Some(key);
+        self.pane_tabs.focus_or_open(key);
         self.focus_active_editor(window, cx);
         cx.notify();
     }
@@ -1610,28 +1639,28 @@ impl NodusRoot {
         cx.notify();
     }
 
-    pub fn close_tab_by_key(&mut self, key: &TabKey, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(idx) = self.open_tabs.iter().position(|t| &t.key() == key) else {
+    pub fn close_tab_in_pane(
+        &mut self,
+        pane: SplitPane,
+        key: &TabKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.pane_tabs.tabs(pane).contains(key) {
             return;
-        };
+        }
         if let Some(note) = key.note()
             && !self.save_note(note, cx)
         {
             return;
         }
-        self.open_tabs.remove(idx);
-        if self.split_primary.as_ref() == Some(key) || self.split_secondary.as_ref() == Some(key) {
-            self.split_active = false;
-            self.split_primary = None;
-            self.split_secondary = None;
-        }
-        if self.active_tab.as_ref() == Some(key) {
-            if self.open_tabs.is_empty() {
-                self.active_tab = None;
-            } else {
-                let next_idx = idx.min(self.open_tabs.len() - 1);
-                self.active_tab = Some(self.open_tabs[next_idx].key());
-            }
+        self.pane_tabs.close_in(pane, key);
+        // The open-tab buffer is shared by both panes; drop it only once
+        // neither pane lists the tab anymore.
+        if self.pane_tabs.contains(key).is_none()
+            && let Some(idx) = self.open_tabs.iter().position(|t| &t.key() == key)
+        {
+            self.open_tabs.remove(idx);
         }
         self.focus_active_editor(window, cx);
         self.save_session_state(cx);
@@ -2597,8 +2626,8 @@ impl NodusRoot {
             self.toggle_graph(&ToggleGraph, window, cx);
             return;
         }
-        if let Some(key) = self.active_tab.clone() {
-            self.close_tab_by_key(&key, window, cx);
+        if let Some(key) = self.active_tab_key().cloned() {
+            self.close_tab_in_pane(self.pane_tabs.focused(), &key, window, cx);
         }
     }
 
@@ -2610,14 +2639,7 @@ impl NodusRoot {
             self.toggle_graph(&ToggleGraph, window, cx);
             return;
         }
-        if self.open_tabs.len() <= 1 {
-            return;
-        }
-        if let Some(active) = &self.active_tab
-            && let Some(idx) = self.open_tabs.iter().position(|t| &t.key() == active)
-        {
-            let next = (idx + 1) % self.open_tabs.len();
-            self.select_tab(self.open_tabs[next].key());
+        if self.pane_tabs.cycle_focused(true).is_some() {
             self.focus_active_editor(window, cx);
             self.save_session_state(cx);
             cx.notify();
@@ -2632,18 +2654,7 @@ impl NodusRoot {
             self.toggle_graph(&ToggleGraph, window, cx);
             return;
         }
-        if self.open_tabs.len() <= 1 {
-            return;
-        }
-        if let Some(active) = &self.active_tab
-            && let Some(idx) = self.open_tabs.iter().position(|t| &t.key() == active)
-        {
-            let prev = if idx == 0 {
-                self.open_tabs.len() - 1
-            } else {
-                idx - 1
-            };
-            self.select_tab(self.open_tabs[prev].key());
+        if self.pane_tabs.cycle_focused(false).is_some() {
             self.focus_active_editor(window, cx);
             self.save_session_state(cx);
             cx.notify();
@@ -2962,16 +2973,7 @@ impl NodusRoot {
                 }
             }
         }
-        for key in [
-            &mut self.active_tab,
-            &mut self.split_primary,
-            &mut self.split_secondary,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            *key = key.remap(source, destination);
-        }
+        self.pane_tabs.remap(source, destination);
     }
 
     /// Execute a pre-planned drag move (called after user confirms).
@@ -3679,9 +3681,17 @@ impl NodusRoot {
 
     /// Put the active note in the primary pane and the next open note tab in
     /// the secondary pane. Splitting needs two note tabs so both panes have
-    /// independent buffers.
+    /// independent buffers. Asking for another split while split changes the
+    /// orientation without disturbing the pane contents or sizes.
     fn begin_split(&mut self, vertical: bool, cx: &mut Context<Self>) {
-        let Some(active) = self.active_tab.clone() else {
+        if self.pane_tabs.is_split() {
+            if self.split_vertical != vertical {
+                self.split_vertical = vertical;
+                cx.notify();
+            }
+            return;
+        }
+        let Some(active) = self.active_tab_key().cloned() else {
             return;
         };
         if self.editor_for_tab_key(&active).is_none() {
@@ -3703,70 +3713,25 @@ impl NodusRoot {
             );
             return;
         };
-        self.split_active = true;
-        self.split_vertical = vertical;
-        self.split_primary = Some(active);
-        self.split_secondary = Some(secondary);
-        cx.notify();
-    }
-
-    fn active_split_slot(&self) -> Option<bool> {
-        let key = self.active_tab.as_ref()?;
-        if !self.split_active {
-            return None;
-        }
-        if self.split_primary.as_ref() == Some(key) {
-            Some(true)
-        } else if self.split_secondary.as_ref() == Some(key) {
-            Some(false)
-        } else {
-            None
+        if self.pane_tabs.begin_split(active, secondary) {
+            self.split_vertical = vertical;
+            self.split_ratio = 0.5;
+            cx.notify();
         }
     }
 
-    /// Selecting an already visible tab focuses it in place. Other notes
-    /// replace the document in the focused pane.
-    fn select_tab(&mut self, key: TabKey) {
-        if self.split_active
-            && key.note().is_some()
-            && self.split_primary.as_ref() != Some(&key)
-            && self.split_secondary.as_ref() != Some(&key)
-        {
-            self.assign_split_note(self.active_split_slot().or(Some(true)), key.clone());
-        }
-        self.active_tab = Some(key);
-    }
-
-    /// Keep the split panes consistent when a note is opened from a focused
-    /// pane. Opening the note already in the other pane swaps the panes.
-    fn assign_split_note(&mut self, slot: Option<bool>, key: TabKey) {
-        match slot {
-            Some(true) => {
-                if self.split_secondary.as_ref() == Some(&key) {
-                    self.split_secondary = self.split_primary.clone();
-                }
-                self.split_primary = Some(key);
-            }
-            Some(false) => {
-                if self.split_primary.as_ref() == Some(&key) {
-                    self.split_primary = self.split_secondary.clone();
-                }
-                self.split_secondary = Some(key);
-            }
-            None => {}
-        }
-    }
-
-    /// Remove the split.
+    /// Remove the split and merge both tab lists back together.
     pub fn unsplit_action(
         &mut self,
         _: &crate::app::actions::Unsplit,
         _window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        self.split_active = false;
-        self.split_secondary = None;
-        cx.notify();
+        if self.pane_tabs.is_split() {
+            self.resizing_split = false;
+            self.pane_tabs.unsplit();
+            cx.notify();
+        }
     }
 
     /// Focus the primary pane.
@@ -3776,8 +3741,7 @@ impl NodusRoot {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(key) = &self.split_primary {
-            self.active_tab = Some(key.clone());
+        if self.pane_tabs.focus_pane(SplitPane::Primary) {
             self.focus_active_editor(window, cx);
             cx.notify();
         }
@@ -3790,9 +3754,22 @@ impl NodusRoot {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(key) = &self.split_secondary {
-            self.active_tab = Some(key.clone());
+        if self.pane_tabs.focus_pane(SplitPane::Secondary) {
             self.focus_active_editor(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Move the focused pane's active tab into the other pane.
+    pub fn move_tab_to_other_pane_action(
+        &mut self,
+        _: &crate::app::actions::MoveTabToOtherPane,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pane_tabs.move_active_between_panes().is_some() {
+            self.focus_active_editor(window, cx);
+            self.save_session_state(cx);
             cx.notify();
         }
     }
@@ -3885,6 +3862,7 @@ impl Render for NodusRoot {
             .on_action(cx.listener(Self::split_vertical_action))
             .on_action(cx.listener(Self::split_horizontal_action))
             .on_action(cx.listener(Self::unsplit_action))
+            .on_action(cx.listener(Self::move_tab_to_other_pane_action))
             .on_action(cx.listener(Self::focus_primary_action))
             .on_action(cx.listener(Self::focus_secondary_action))
             .on_action(cx.listener(Self::open_new_folder_modal))
@@ -3924,6 +3902,8 @@ impl Render for NodusRoot {
                     this.sidebar_width = (f32::from(ev.position.x) - theme::PANEL_GAP / 2.0)
                         .clamp(theme::SIDEBAR_MIN_WIDTH, max_width);
                     cx.notify();
+                } else if this.resizing_split {
+                    this.drag_split(ev.position, cx);
                 }
             }))
             .on_mouse_up(
@@ -3932,6 +3912,10 @@ impl Render for NodusRoot {
                     if this.resizing_sidebar {
                         this.resizing_sidebar = false;
                         this.save_session_state(cx);
+                    }
+                    if this.resizing_split {
+                        this.resizing_split = false;
+                        cx.notify();
                     }
                 }),
             )
@@ -4086,7 +4070,10 @@ impl NodusRoot {
                     )
                     .child(icon("chevron-down", 12.0, self.theme.dim)),
             )
-            .child(self.render_tab_bar(cx))
+            .when(
+                !self.pane_tabs.is_split() || self.graph_open || self.plugins.market,
+                |el| el.child(self.render_tab_bar(cx)),
+            )
             .when(self.runtime.is_some(), |el| {
                 el.child(
                     icon_button_with_tooltip("tab-new-note", "plus", "New note", false, self.theme)
@@ -4097,26 +4084,42 @@ impl NodusRoot {
             })
     }
 
-    fn active_document_path(&self) -> String {
+    fn tab_document_path(&self, tab: Option<&TabItem>) -> String {
         if self.plugins.market {
             "Plugins".to_owned()
         } else if self.graph_open {
             "Graph".to_owned()
         } else {
-            self.active_tab_item()
-                .map(|tab| match tab {
-                    TabItem::Note(tab) => tab.note.to_string(),
-                    TabItem::Image(tab) => tab.relative.display().to_string(),
-                })
-                .unwrap_or_default()
+            tab.map(|tab| match tab {
+                TabItem::Note(tab) => tab.note.to_string(),
+                TabItem::Image(tab) => tab.relative.display().to_string(),
+            })
+            .unwrap_or_default()
         }
     }
 
-    fn render_note_header(&self, width: gpui::Pixels, cx: &mut Context<Self>) -> impl IntoElement {
+    fn active_document_path(&self) -> String {
+        self.tab_document_path(self.active_tab_item())
+    }
+
+    fn render_note_header(
+        &self,
+        pane: Option<SplitPane>,
+        width: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let pane_id = pane.map(pane_index).unwrap_or(0);
+        let pane_is_active =
+            pane.is_none_or(|pane| !self.pane_tabs.is_split() || self.pane_tabs.focused() == pane);
         let compact = width < px(560.0);
-        let active_title = self.active_document_path();
-        let current_view = if self
-            .active_tab_item()
+        let key = match pane {
+            Some(pane) => self.pane_tabs.active(pane),
+            None => self.active_tab_key(),
+        };
+        let current_tab = key.and_then(|key| self.tab_item_by_key(key));
+        let active_title = self.tab_document_path(current_tab);
+        let active_note_open = current_tab.and_then(|tab| tab.note()).is_some();
+        let current_view = if current_tab
             .and_then(|tab| tab.note())
             .is_some_and(|tab| tab.reading)
         {
@@ -4143,9 +4146,12 @@ impl NodusRoot {
                     .unwrap_or(("", &active_title));
                 let path_tip = active_title.clone();
                 div()
-                    .id("hdr-active-path")
+                    .id(("hdr-active-path", pane_id))
                     .when(
-                        !active_title.is_empty() && !self.graph_open && !self.plugins.market,
+                        pane_is_active
+                            && !active_title.is_empty()
+                            && !self.graph_open
+                            && !self.plugins.market,
                         |el| {
                             el.track_focus(&self.path_focus)
                                 .tab_index(0)
@@ -4199,7 +4205,7 @@ impl NodusRoot {
                     .items_center()
                     .gap(px(3.0))
                     .when(
-                        self.active_note().is_some() && !self.graph_open && !self.plugins.market,
+                        active_note_open && !self.graph_open && !self.plugins.market,
                         |el| {
                             // Document-mode segmented control. Only the active
                             // segment carries its text label; inactive segments
@@ -4249,7 +4255,7 @@ impl NodusRoot {
                                                     format!("Switch to {label} ({shortcut})")
                                                 };
                                                 div()
-                                                    .id(id)
+                                                    .id((id, pane_id))
                                                     .tab_index(0)
                                                     .key_context("NodusControl")
                                                     .border_1()
@@ -4308,6 +4314,9 @@ impl NodusRoot {
                                                     .when(active && !compact, |el| el.child(label))
                                                     .on_click(cx.listener(
                                                         move |this, _, window, cx| {
+                                                            if let Some(pane) = pane {
+                                                                this.pane_tabs.focus_pane(pane);
+                                                            }
                                                             this.select_document_view(
                                                                 view, window, cx,
                                                             )
@@ -4320,11 +4329,11 @@ impl NodusRoot {
                         },
                     )
                     .when(
-                        !self.graph_open && !self.plugins.market && self.active_note().is_some(),
+                        !self.graph_open && !self.plugins.market && active_note_open,
                         |el| {
                             el.child(
                                 icon_button_with_tooltip(
-                                    "hdr-backlinks",
+                                    ("hdr-backlinks", pane_id),
                                     "link",
                                     "Toggle backlinks",
                                     self.backlinks_open,
@@ -4341,7 +4350,7 @@ impl NodusRoot {
                     .when(update_active, |el| {
                         el.child(
                             icon_button_with_tooltip(
-                                "hdr-update",
+                                ("hdr-update", pane_id),
                                 "update",
                                 self.update_label(),
                                 true,
@@ -4352,7 +4361,7 @@ impl NodusRoot {
                     })
                     .child(
                         icon_button_with_tooltip(
-                            "hdr-commands",
+                            ("hdr-commands", pane_id),
                             "terminal",
                             "Command palette (Ctrl/Cmd+Shift+P)",
                             false,
@@ -4364,7 +4373,7 @@ impl NodusRoot {
                     )
                     .child(
                         icon_button_with_optional_tooltip(
-                            "hdr-more",
+                            ("hdr-more", pane_id),
                             "more",
                             "More actions",
                             self.popup_menu.is_none(),
@@ -4397,36 +4406,361 @@ impl NodusRoot {
             .relative()
     }
 
+    fn split_side_by_side(&self, area_width: f32) -> bool {
+        self.split_vertical && area_width - theme::PANEL_GAP >= theme::SPLIT_MIN_PANE_WIDTH * 2.0
+    }
+
     fn render_main_area(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let width = self.plugin_area_width(window);
         self.sync_plugins(cx);
-        // Stack narrow panes before the document controls crowd out the title.
-        let gap = px(theme::PANEL_GAP);
-        let half = (width - gap) / 2.0;
-        let side_by_side = self.split_vertical && half >= px(380.0);
-        let pane_width = if side_by_side { half } else { width };
-        if !self.graph_open
-            && !self.plugins.market
-            && let Some((primary_active, other)) = self.render_other_pane(pane_width, cx)
-        {
-            let active = self.render_active_panel(pane_width, window, cx);
-            let (first, second) = if primary_active {
-                (active, other)
-            } else {
-                (other, active)
-            };
-            return div()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .flex()
-                .when(!side_by_side, |el| el.flex_col())
-                .gap(gap)
-                .child(first)
-                .child(second)
-                .into_any_element();
+        if !self.graph_open && !self.plugins.market && self.pane_tabs.is_split() {
+            return self.render_split_area(width, window, cx);
         }
         self.render_active_panel(width, window, cx)
+    }
+
+    fn render_split_area(
+        &mut self,
+        width: gpui::Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let area_width = f32::from(width);
+        let viewport_height = f32::from(window.viewport_size().height);
+        let available_height = (viewport_height
+            - if self.focus_mode {
+                0.0
+            } else {
+                theme::HEADER_HEIGHT
+            })
+        .max(1.0);
+        let gap = theme::PANEL_GAP;
+        let side_by_side = self.split_side_by_side(area_width);
+        let (total, min_pane) = if side_by_side {
+            (area_width, theme::SPLIT_MIN_PANE_WIDTH)
+        } else {
+            (available_height, theme::SPLIT_MIN_PANE_HEIGHT)
+        };
+        let ratio = clamp_split_ratio(self.split_ratio, total, gap, min_pane);
+        let usable = (total - gap).max(0.0);
+        let primary_size = usable * ratio;
+        let secondary_size = (usable - primary_size).max(0.0);
+        let primary_width = px(if side_by_side {
+            primary_size
+        } else {
+            area_width
+        });
+        let secondary_width = px(if side_by_side {
+            secondary_size
+        } else {
+            area_width
+        });
+
+        let bounds_slot = self.split_bounds.clone();
+        let measure = canvas(
+            move |frame, _, _| {
+                bounds_slot.set(frame);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
+
+        let primary = self.render_pane(SplitPane::Primary, primary_width, window, cx);
+        let secondary = self.render_pane(SplitPane::Secondary, secondary_width, window, cx);
+
+        let mut primary_wrapper = div()
+            .id("split-primary-pane")
+            .flex_none()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden();
+        let mut secondary_wrapper = div()
+            .id("split-secondary-pane")
+            .flex_none()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden();
+        if side_by_side {
+            primary_wrapper = primary_wrapper.w(px(primary_size)).h_full();
+            secondary_wrapper = secondary_wrapper.w(px(secondary_size)).h_full();
+        } else {
+            primary_wrapper = primary_wrapper.h(px(primary_size)).w_full();
+            secondary_wrapper = secondary_wrapper.h(px(secondary_size)).w_full();
+        }
+        let primary_wrapper = primary_wrapper.child(primary).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, window, cx| {
+                if this.pane_tabs.focused() != SplitPane::Primary
+                    && this.pane_tabs.focus_pane(SplitPane::Primary)
+                {
+                    this.focus_active_editor(window, cx);
+                    this.save_session_state(cx);
+                    cx.notify();
+                }
+            }),
+        );
+        let secondary_wrapper = secondary_wrapper.child(secondary).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, window, cx| {
+                if this.pane_tabs.focused() != SplitPane::Secondary
+                    && this.pane_tabs.focus_pane(SplitPane::Secondary)
+                {
+                    this.focus_active_editor(window, cx);
+                    this.save_session_state(cx);
+                    cx.notify();
+                }
+            }),
+        );
+        let divider = self.render_split_divider(side_by_side, cx);
+
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .when(!side_by_side, |el| el.flex_col())
+            .child(measure)
+            .child(primary_wrapper)
+            .child(divider)
+            .child(secondary_wrapper)
+            .into_any_element()
+    }
+
+    fn render_split_divider(&self, side_by_side: bool, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.theme;
+        let tip_theme = self.theme;
+        let drag_bg = if self.resizing_split {
+            palette.accent_dim
+        } else {
+            theme::hsla(0.0, 0.0, 0.0, 0.0)
+        };
+        div()
+            .id("split-divider")
+            .track_focus(&self.split_focus)
+            .tab_index(0)
+            .key_context("NodusControl")
+            .flex_none()
+            .when(side_by_side, |el| {
+                el.w(px(theme::PANEL_GAP)).h_full().cursor_col_resize()
+            })
+            .when(!side_by_side, |el| {
+                el.h(px(theme::PANEL_GAP)).w_full().cursor_row_resize()
+            })
+            .bg(drag_bg)
+            .hover(|s| s.bg(palette.accent_dim))
+            .focus(|s| s.bg(palette.accent_dim))
+            .tooltip(move |_, cx| {
+                cx.new(|_| crate::app::components::LabelTooltip {
+                    label: "Drag or use arrow keys to resize · Home or double-click resets"
+                        .to_owned(),
+                    theme: tip_theme,
+                })
+                .into()
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.resizing_split = true;
+                    window.focus(&this.split_focus);
+                    cx.notify();
+                }),
+            )
+            .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                if event.click_count() >= 2 {
+                    this.split_ratio = 0.5;
+                    this.resizing_split = false;
+                    cx.notify();
+                }
+            }))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if this.handle_split_key(&event.keystroke.key, window, cx) {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }))
+            .into_any_element()
+    }
+
+    fn handle_split_key(
+        &mut self,
+        key: &str,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.pane_tabs.is_split() {
+            return false;
+        }
+        let bounds = self.split_bounds.get();
+        let bounds_width = f32::from(bounds.size.width);
+        let bounds_height = f32::from(bounds.size.height);
+        let area_width = if bounds_width > 1.0 {
+            bounds_width
+        } else {
+            f32::from(self.plugin_area_width(window))
+        };
+        let side_by_side = self.split_side_by_side(area_width);
+        let (total, min_pane) = if side_by_side {
+            (area_width, theme::SPLIT_MIN_PANE_WIDTH)
+        } else {
+            let height = if bounds_height > 1.0 {
+                bounds_height
+            } else {
+                (f32::from(window.viewport_size().height)
+                    - if self.focus_mode {
+                        0.0
+                    } else {
+                        theme::HEADER_HEIGHT
+                    })
+                .max(1.0)
+            };
+            (height, theme::SPLIT_MIN_PANE_HEIGHT)
+        };
+        let usable = (total - theme::PANEL_GAP).max(1.0);
+        let step = (40.0 / usable).clamp(0.01, 0.1);
+        let current = clamp_split_ratio(self.split_ratio, total, theme::PANEL_GAP, min_pane);
+        let next = match key {
+            "left" if side_by_side => current - step,
+            "right" if side_by_side => current + step,
+            "up" if !side_by_side => current - step,
+            "down" if !side_by_side => current + step,
+            "home" => 0.5,
+            _ => return false,
+        };
+        let next = clamp_split_ratio(next, total, theme::PANEL_GAP, min_pane);
+        if (next - self.split_ratio).abs() > f32::EPSILON {
+            self.split_ratio = next;
+            cx.notify();
+        }
+        true
+    }
+
+    fn drag_split(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        if !self.pane_tabs.is_split() {
+            self.resizing_split = false;
+            return;
+        }
+        let bounds = self.split_bounds.get();
+        let bounds_width = f32::from(bounds.size.width);
+        let bounds_height = f32::from(bounds.size.height);
+        let side_by_side = self.split_side_by_side(bounds_width.max(1.0));
+        let (origin, coordinate, total, min_pane) = if side_by_side {
+            (
+                f32::from(bounds.origin.x),
+                f32::from(position.x),
+                bounds_width,
+                theme::SPLIT_MIN_PANE_WIDTH,
+            )
+        } else {
+            (
+                f32::from(bounds.origin.y),
+                f32::from(position.y),
+                bounds_height,
+                theme::SPLIT_MIN_PANE_HEIGHT,
+            )
+        };
+        if total <= 1.0 {
+            return;
+        }
+        self.split_ratio =
+            split_ratio_for_pointer(coordinate, origin, total, theme::PANEL_GAP, min_pane);
+        cx.notify();
+    }
+
+    fn render_pane(
+        &mut self,
+        pane: SplitPane,
+        width: gpui::Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let focused = self.pane_tabs.focused() == pane;
+        let key = self.pane_tabs.active(pane).cloned();
+        let tab_strip = if self.focus_mode {
+            None
+        } else {
+            Some(self.render_pane_tab_strip(pane, cx))
+        };
+        let header = if self.focus_mode {
+            None
+        } else {
+            Some(
+                self.render_note_header(Some(pane), width, cx)
+                    .into_any_element(),
+            )
+        };
+        let plugin_tools = if focused && !self.focus_mode && !self.plugins.market {
+            self.render_plugin_tools(cx)
+        } else {
+            None
+        };
+        let body = if focused {
+            self.render_content_with_panel(width, window, cx)
+        } else {
+            self.render_pane_content(key.as_ref(), pane_index(pane), width, cx)
+        };
+        let status = if self.focus_mode {
+            None
+        } else {
+            let tab = self
+                .pane_tabs
+                .active(pane)
+                .and_then(|key| self.tab_item_by_key(key));
+            Some(self.render_status_bar(tab, cx).into_any_element())
+        };
+        let path_overlay = if focused
+            && !self.focus_mode
+            && self.path_focus.is_focused(window)
+            && !self.graph_open
+            && !self.plugins.market
+        {
+            let tab = self
+                .pane_tabs
+                .active(pane)
+                .and_then(|key| self.tab_item_by_key(key));
+            Some(self.tab_document_path(tab))
+        } else {
+            None
+        };
+
+        let mut panel = self.document_panel(width);
+        if let Some(strip) = tab_strip {
+            panel = panel.child(strip);
+        }
+        if let Some(header) = header {
+            panel = panel.child(header);
+        }
+        if let Some(tools) = plugin_tools {
+            panel = panel.child(tools);
+        }
+        panel = panel.child(body);
+        if let Some(status) = status {
+            panel = panel.child(status);
+        }
+        if let Some(path) = path_overlay {
+            panel = panel.child(
+                div()
+                    .absolute()
+                    .top(px(theme::TAB_BAR_HEIGHT + theme::HEADER_HEIGHT - 4.0))
+                    .left(px(78.0))
+                    .max_w((width - px(96.0)).max(px(1.0)))
+                    .px(px(9.0))
+                    .py(px(5.0))
+                    .rounded(px(theme::CONTROL_RADIUS))
+                    .bg(self.theme.overlay)
+                    .border_1()
+                    .border_color(self.theme.border_strong)
+                    .shadow_lg()
+                    .text_sm()
+                    .child(path),
+            );
+        }
+        panel.into_any_element()
     }
 
     fn render_active_panel(
@@ -4445,7 +4779,7 @@ impl NodusRoot {
             .flatten();
         let mut panel = self.document_panel(width);
         if !self.focus_mode {
-            panel = panel.child(self.render_note_header(width, cx));
+            panel = panel.child(self.render_note_header(None, width, cx));
             if let Some(tools) = plugin_tools {
                 panel = panel.child(tools);
             }
@@ -4483,7 +4817,17 @@ impl NodusRoot {
     }
 
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let active_key = self.active_tab.clone();
+        let active_key = self.pane_tabs.active(SplitPane::Primary).cloned();
+        let keys: Vec<TabKey> = self.pane_tabs.tabs(SplitPane::Primary).to_vec();
+        let mut items = Vec::new();
+        for (idx, key) in keys.iter().enumerate() {
+            let Some(tab) = self.tab_item_by_key(key) else {
+                continue;
+            };
+            let is_active =
+                !self.graph_open && !self.plugins.market && active_key.as_ref() == Some(key);
+            items.push(self.render_tab_chip(SplitPane::Primary, idx, key, tab, is_active, cx));
+        }
         div()
             .id("note-tabs")
             .h(px(theme::TAB_BAR_HEIGHT))
@@ -4525,153 +4869,285 @@ impl NodusRoot {
                         ),
                 )
             })
-            .children(self.open_tabs.iter().enumerate().map(|(idx, tab)| {
-                let key = tab.key();
-                let is_active =
-                    !self.graph_open && !self.plugins.market && active_key.as_ref() == Some(&key);
-                let is_dirty = tab.is_dirty(cx);
-                let title: SharedString = tab.title().into();
-                let close_key = key.clone();
-                let select_key = key.clone();
-                let middle_close_key = key.clone();
-                let group: SharedString = format!("note-tab-{idx}").into();
-                let full_path: SharedString = match &key {
-                    TabKey::Note(note) => note.as_path().to_string_lossy().into_owned().into(),
-                    TabKey::Image(path) => path.display().to_string().into(),
-                };
-                let tab_theme = theme::active();
+            .children(items)
+    }
+
+    fn render_pane_tab_strip(&self, pane: SplitPane, cx: &mut Context<Self>) -> AnyElement {
+        let pane_id = pane_index(pane);
+        let active_key = self.pane_tabs.active(pane).cloned();
+        let keys: Vec<TabKey> = self.pane_tabs.tabs(pane).to_vec();
+        let mut items = Vec::new();
+        for (idx, key) in keys.iter().enumerate() {
+            let Some(tab) = self.tab_item_by_key(key) else {
+                continue;
+            };
+            let is_active = active_key.as_ref() == Some(key);
+            items.push(self.render_tab_chip(pane, idx, key, tab, is_active, cx));
+        }
+        div()
+            .id(("pane-tab-strip", pane_id))
+            .h(px(theme::TAB_BAR_HEIGHT))
+            .flex_shrink_0()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .px(px(6.0))
+            .bg(self.theme.bg)
+            .border_b_1()
+            .border_color(self.theme.border)
+            .child(
                 div()
-                    .id(("tab-item", idx))
-                    .tab_index(0)
-                    .key_context("NodusControl")
-                    .focus(|style| style.border_color(self.theme.focus))
-                    .group(group.clone())
-                    .tooltip(move |_, cx| {
-                        cx.new(|_| crate::app::components::LabelTooltip {
-                            label: full_path.to_string(),
-                            theme: tab_theme,
-                        })
-                        .into()
-                    })
-                    .on_mouse_down(
-                        MouseButton::Middle,
-                        cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.close_tab_by_key(&middle_close_key, window, cx);
-                        }),
-                    )
-                    .h(px(theme::ROW_HEIGHT))
-                    .flex_shrink_0()
-                    .max_w(px(240.0))
-                    .pl(px(10.0))
-                    .pr(px(4.0))
-                    .rounded(px(theme::CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(theme::hsla(0., 0., 0., 0.))
-                    .bg(if is_active {
-                        tab_theme.surface_2
-                    } else {
-                        tab_theme.shell
-                    })
+                    .id(("pane-tab-scroll", pane_id))
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
-                    .cursor_pointer()
-                    .hover(|s| {
-                        if is_active {
-                            s
-                        } else {
-                            s.bg(theme::active().surface_2)
-                        }
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.graph_open = false;
-                        this.plugins.leave_market();
-                        this.hide_sidebar_overlay();
-                        this.select_tab(select_key.clone());
-                        if let Some(note) = select_key.note() {
-                            this.selected_entry = Some(note.as_path().to_path_buf());
-                            this.history.visit(note.clone());
-                        }
-                        this.focus_active_editor(window, cx);
-                        this.save_session_state(cx);
-                        cx.notify();
-                    }))
-                    .child(icon(
-                        if key.note().is_some() {
-                            "file-text"
-                        } else {
-                            "image"
-                        },
-                        14.0,
-                        if is_active {
-                            tab_theme.fg
-                        } else {
-                            tab_theme.dim
-                        },
-                    ))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .line_clamp(1)
-                            .text_ellipsis()
-                            .text_sm()
-                            .font_weight(if is_active {
-                                gpui::FontWeight::MEDIUM
-                            } else {
-                                gpui::FontWeight::NORMAL
-                            })
-                            .text_color(if is_active {
-                                theme::active().fg
-                            } else {
-                                theme::active().muted
-                            })
-                            .child(title),
+                    .gap(px(4.0))
+                    .overflow_x_scroll()
+                    .children(items),
+            )
+            .when(self.pane_tabs.is_split(), |el| {
+                let move_icon = match pane {
+                    SplitPane::Primary => "arrow-right",
+                    SplitPane::Secondary => "arrow-left",
+                };
+                el.child(
+                    icon_button_with_tooltip(
+                        ("pane-move-tab", pane_id),
+                        move_icon,
+                        "Move tab to other pane",
+                        false,
+                        self.theme,
                     )
+                    .size(px(24.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.pane_tabs.move_active_from(pane).is_some() {
+                            this.focus_active_editor(window, cx);
+                            this.save_session_state(cx);
+                            cx.notify();
+                        }
+                    })),
+                )
+            })
+            .when(pane == SplitPane::Secondary, |el| {
+                el.child(
+                    icon_button_with_tooltip(
+                        ("pane-close-split", pane_id),
+                        "x",
+                        "Close split",
+                        false,
+                        self.theme,
+                    )
+                    .size(px(24.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.unsplit_action(&Unsplit, window, cx);
+                    })),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_tab_chip(
+        &self,
+        pane: SplitPane,
+        idx: usize,
+        key: &TabKey,
+        tab: &TabItem,
+        is_active: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let is_dirty = tab.is_dirty(cx);
+        let title: SharedString = tab.title().into();
+        let close_key = key.clone();
+        let select_key = key.clone();
+        let middle_close_key = key.clone();
+        let unique = if pane == SplitPane::Secondary {
+            1000 + idx
+        } else {
+            idx
+        };
+        let group: SharedString = format!("note-tab-{unique}").into();
+        let full_path: SharedString = match key {
+            TabKey::Note(note) => note.as_path().to_string_lossy().into_owned().into(),
+            TabKey::Image(path) => path.display().to_string().into(),
+        };
+        let tab_theme = theme::active();
+        div()
+            .id(("tab-item", unique))
+            .tab_index(0)
+            .key_context("NodusControl")
+            .focus(|style| style.border_color(self.theme.focus))
+            .group(group.clone())
+            .tooltip(move |_, cx| {
+                cx.new(|_| crate::app::components::LabelTooltip {
+                    label: full_path.to_string(),
+                    theme: tab_theme,
+                })
+                .into()
+            })
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.close_tab_in_pane(pane, &middle_close_key, window, cx);
+                }),
+            )
+            .h(px(theme::ROW_HEIGHT))
+            .flex_shrink_0()
+            .max_w(px(240.0))
+            .pl(px(10.0))
+            .pr(px(4.0))
+            .rounded(px(theme::CONTROL_RADIUS))
+            .border_1()
+            .border_color(theme::hsla(0., 0., 0., 0.))
+            .bg(if is_active {
+                tab_theme.surface_2
+            } else {
+                tab_theme.shell
+            })
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .cursor_pointer()
+            .hover(|s| {
+                if is_active {
+                    s
+                } else {
+                    s.bg(theme::active().surface_2)
+                }
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.graph_open = false;
+                this.plugins.leave_market();
+                this.hide_sidebar_overlay();
+                this.pane_tabs.select_in_pane(pane, &select_key);
+                if let Some(note) = select_key.note() {
+                    this.selected_entry = Some(note.as_path().to_path_buf());
+                    this.history.visit(note.clone());
+                }
+                this.focus_active_editor(window, cx);
+                this.save_session_state(cx);
+                cx.notify();
+            }))
+            .child(icon(
+                if key.note().is_some() {
+                    "file-text"
+                } else {
+                    "image"
+                },
+                14.0,
+                if is_active {
+                    tab_theme.fg
+                } else {
+                    tab_theme.dim
+                },
+            ))
+            .child(
+                div()
+                    .min_w_0()
+                    .line_clamp(1)
+                    .text_ellipsis()
+                    .text_sm()
+                    .font_weight(if is_active {
+                        gpui::FontWeight::MEDIUM
+                    } else {
+                        gpui::FontWeight::NORMAL
+                    })
+                    .text_color(if is_active {
+                        theme::active().fg
+                    } else {
+                        theme::active().muted
+                    })
+                    .child(title),
+            )
+            .child(
+                // Fixed 24px trailing slot: the dirty dot yields to
+                // the close button on hover (active tabs always
+                // show close), so titles never shift.
+                div()
+                    .relative()
+                    .size(px(24.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(is_dirty && !is_active, |el| {
+                        el.child(
+                            div()
+                                .w(px(6.0))
+                                .h(px(6.0))
+                                .rounded(px(3.0))
+                                .bg(theme::active().accent)
+                                .group_hover(group.clone(), |s| s.opacity(0.0)),
+                        )
+                    })
                     .child(
-                        // Fixed 24px trailing slot: the dirty dot yields to
-                        // the close button on hover (active tabs always
-                        // show close), so titles never shift.
                         div()
-                            .relative()
-                            .size(px(24.0))
-                            .flex_shrink_0()
+                            .id(("tab-close", unique))
+                            .tab_index(0)
+                            .key_context("NodusControl")
+                            .focus(|style| style.bg(self.theme.surface_hover).opacity(1.0))
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(3.0))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .when(is_dirty && !is_active, |el| {
-                                el.child(
-                                    div()
-                                        .w(px(6.0))
-                                        .h(px(6.0))
-                                        .rounded(px(3.0))
-                                        .bg(theme::active().accent)
-                                        .group_hover(group.clone(), |s| s.opacity(0.0)),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .id(("tab-close", idx))
-                                    .tab_index(0)
-                                    .key_context("NodusControl")
-                                    .focus(|style| style.bg(self.theme.surface_hover).opacity(1.0))
-                                    .absolute()
-                                    .inset_0()
-                                    .rounded(px(3.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .opacity(if is_active { 1.0 } else { 0.0 })
-                                    .group_hover(group.clone(), |s| s.opacity(1.0))
-                                    .hover(|s| s.bg(theme::active().surface_hover))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.close_tab_by_key(&close_key, window, cx);
-                                    }))
-                                    .child(icon("x", 11.0, theme::active().dim)),
-                            ),
-                    )
-            }))
+                            .opacity(if is_active { 1.0 } else { 0.0 })
+                            .group_hover(group.clone(), |s| s.opacity(1.0))
+                            .hover(|s| s.bg(theme::active().surface_hover))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_tab_in_pane(pane, &close_key, window, cx);
+                            }))
+                            .child(icon("x", 11.0, theme::active().dim)),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_pane_content(
+        &self,
+        key: Option<&TabKey>,
+        instance: usize,
+        width: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match key.and_then(|key| self.tab_item_by_key(key)) {
+            Some(TabItem::Image(image_tab)) => div()
+                .flex_1()
+                .min_h_0()
+                .p(px(24.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::active().muted)
+                        .child(image_tab.name.clone()),
+                )
+                .child(
+                    img(image_tab.absolute.clone())
+                        .max_w_full()
+                        .max_h(px(620.0))
+                        .rounded(px(6.0)),
+                )
+                .into_any_element(),
+            Some(TabItem::Note(note_tab)) => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(self.render_document(note_tab, width, instance, cx))
+                .into_any_element(),
+            None => div().into_any_element(),
+        }
     }
 
     fn render_active_content(
@@ -4710,7 +5186,14 @@ impl NodusRoot {
                 )
                 .into_any_element(),
             Some(TabItem::Note(note_tab)) => {
-                let content = self.render_document(note_tab, width, cx);
+                let instance = if self.pane_tabs.is_split()
+                    && self.pane_tabs.focused() == SplitPane::Secondary
+                {
+                    1
+                } else {
+                    0
+                };
+                let content = self.render_document(note_tab, width, instance, cx);
                 let backlinks = self
                     .runtime
                     .as_ref()
@@ -4808,18 +5291,93 @@ impl NodusRoot {
         }
     }
 
+    fn note_reading_document(
+        &self,
+        note_tab: &NoteTab,
+        cx: &gpui::App,
+    ) -> std::rc::Rc<crate::markdown::reading::ReadingDocument> {
+        let Some(editor) = note_tab.editor.as_ref() else {
+            return std::rc::Rc::new(crate::markdown::reading::ReadingDocument {
+                blocks: Vec::new(),
+                truncated: false,
+                next_line: 0,
+            });
+        };
+        let editor = editor.read(cx);
+        if note_tab.reading_revision == editor.revision()
+            && let Some(document) = &note_tab.reading_document
+        {
+            return document.clone();
+        }
+        editor.reading_document()
+    }
+
+    /// Append the next bounded source chunk to a note's reading document.
+    pub(super) fn load_more_reading(&mut self, note: NoteId, cx: &mut Context<Self>) {
+        let Some(tab) = self.open_tabs.iter_mut().find_map(|item| match item {
+            TabItem::Note(tab) if tab.note == note => Some(tab),
+            _ => None,
+        }) else {
+            return;
+        };
+        let Some(editor) = tab.editor.clone() else {
+            return;
+        };
+        let revision = editor.read(cx).revision();
+        let current = if tab.reading_revision == revision {
+            tab.reading_document.clone()
+        } else {
+            None
+        }
+        .unwrap_or_else(|| editor.read(cx).reading_document());
+        if !current.truncated {
+            return;
+        }
+        let text = editor.read(cx).text().to_string();
+        let next = crate::markdown::reading::parse_from(&text, current.next_line);
+        let mut blocks = current.blocks.clone();
+        blocks.extend(next.blocks);
+        tab.reading_document = Some(std::rc::Rc::new(
+            crate::markdown::reading::ReadingDocument {
+                blocks,
+                truncated: next.truncated,
+                next_line: next.next_line,
+            },
+        ));
+        tab.reading_revision = revision;
+        cx.notify();
+    }
+
     fn render_document(
         &self,
         note_tab: &NoteTab,
         width: gpui::Pixels,
+        instance: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(editor) = note_tab.editor.as_ref() else {
             return div().into_any_element();
         };
         if note_tab.reading {
-            let document = editor.read(cx).reading_document();
+            let document = self.note_reading_document(note_tab, cx);
             let revision = editor.read(cx).revision();
+            let find_open = matches!(self.modal, Some(ModalKind::FindReplace { .. }))
+                && self.active_tab_key() == Some(&TabKey::Note(note_tab.note.clone()));
+            let (find_matches, active_match) = if find_open {
+                let query = self
+                    .find_field
+                    .read(cx)
+                    .text()
+                    .trim_end_matches(['\r', '\n'])
+                    .to_string();
+                let matches = crate::markdown::reading::find_matches(&document, &query);
+                let active = self
+                    .reading_find_active
+                    .filter(|index| *index < matches.len());
+                (matches, active)
+            } else {
+                (Vec::new(), None)
+            };
             let (root, index) = {
                 let runtime = self.runtime.as_ref().unwrap();
                 (
@@ -4841,73 +5399,15 @@ impl NodusRoot {
                     line_height: self.preferences.line_height,
                     max_width: self.preferences.editor_width,
                     pane_width: width,
+                    instance,
+                    find_matches: &find_matches,
+                    active_match,
                 },
                 cx,
             )
         } else {
             editor.clone().into_any_element()
         }
-    }
-
-    fn render_other_pane(
-        &self,
-        width: gpui::Pixels,
-        cx: &mut Context<Self>,
-    ) -> Option<(bool, AnyElement)> {
-        let primary_active = self.active_split_slot()?;
-        let key = if primary_active {
-            &self.split_secondary
-        } else {
-            &self.split_primary
-        };
-        let key = key.as_ref()?.clone();
-        let tab = self.open_tabs.iter().find(|tab| tab.key() == key)?;
-        let content = self.render_document(tab.note()?, width, cx);
-        let header =
-            div()
-                .h(px(theme::HEADER_HEIGHT))
-                .flex_shrink_0()
-                .px(px(12.0))
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .text_sm()
-                .text_color(self.theme.muted)
-                .child(icon("file-text", 14.0, self.theme.dim))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .line_clamp(1)
-                        .text_ellipsis()
-                        .child(tab.title()),
-                )
-                .child(
-                    icon_button_with_tooltip("close-split", "x", "Close split", false, self.theme)
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.unsplit_action(&Unsplit, window, cx)
-                        })),
-                );
-        let pane = self
-            .document_panel(width)
-            .id("other-document-pane")
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
-                    this.active_tab = Some(key.clone());
-                    this.focus_active_editor(window, cx);
-                    this.save_session_state(cx);
-                    cx.notify();
-                }),
-            )
-            .when(!self.focus_mode, |el| el.child(header))
-            .child(div().flex_1().min_h_0().flex().flex_col().child(content))
-            .when(!self.focus_mode, |el| {
-                el.child(self.render_status_bar(Some(tab), cx))
-            })
-            .into_any_element();
-        Some((primary_active, pane))
     }
 
     fn editor_for_tab_key(&self, tab_key: &TabKey) -> Option<Entity<NoteEditor>> {
@@ -5161,7 +5661,7 @@ impl NodusRoot {
 
     fn render_status_bar(&self, tab: Option<&TabItem>, cx: &mut Context<Self>) -> impl IntoElement {
         let left_text: SharedString =
-            if tab.is_some_and(|t| Some(&t.key()) != self.active_tab.as_ref()) {
+            if tab.is_some_and(|t| Some(&t.key()) != self.active_tab_key()) {
                 "".into()
             } else if let Some(rt) = &self.runtime {
                 let notes = rt.index.note_count();
@@ -6291,7 +6791,7 @@ impl NodusRoot {
                     ("Ctrl/Cmd + Shift + F", "Search workspace"),
                     ("Ctrl/Cmd + D", "Today's daily note"),
                     ("Ctrl/Cmd + W", "Close tab (middle-click a tab too)"),
-                    ("Ctrl + Tab / Shift + Tab", "Next / previous tab"),
+                    ("Ctrl + Tab / Ctrl + Shift + Tab", "Next / previous tab"),
                     (history, "Back / forward"),
                     ("Ctrl/Cmd + 1 / 2", "Focus primary / secondary pane"),
                 ],
@@ -6309,8 +6809,8 @@ impl NodusRoot {
             (
                 "Find & edit",
                 &[
-                    ("Ctrl/Cmd + F", "Find in note"),
-                    (replace, "Find and replace in note"),
+                    ("Ctrl/Cmd + F", "Find in note or Reading view"),
+                    (replace, "Find and replace in note (not Reading view)"),
                     ("Ctrl/Cmd + Z / Shift + Z", "Undo / redo"),
                     ("Ctrl/Cmd + Backspace", "Delete previous word"),
                     (
@@ -6333,6 +6833,10 @@ impl NodusRoot {
                     ("Ctrl/Cmd + \\", "Split editor vertically"),
                     ("Ctrl/Cmd + -", "Split editor horizontally"),
                     ("Ctrl/Cmd + Shift + U", "Remove split"),
+                    (
+                        "Split divider",
+                        "Drag or arrow keys to resize; Home/double-click resets",
+                    ),
                     ("Ctrl/Cmd + ,", "Settings"),
                     ("Ctrl/Cmd + Shift + M", "Bookmarks"),
                     ("F1", "This shortcuts list"),

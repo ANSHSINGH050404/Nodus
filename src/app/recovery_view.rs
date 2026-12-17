@@ -510,13 +510,8 @@ impl NodusRoot {
                             };
                             path != relative && !path.starts_with(&relative)
                         });
-                        if this
-                            .active_tab
-                            .as_ref()
-                            .is_some_and(|key| !this.open_tabs.iter().any(|tab| &tab.key() == key))
-                        {
-                            this.active_tab = this.open_tabs.first().map(TabItem::key);
-                        }
+                        let remaining: Vec<_> = this.open_tabs.iter().map(TabItem::key).collect();
+                        this.pane_tabs.retain_keys(&remaining);
                         this.refresh_workspace_sync(cx);
                         this.save_session_state(cx);
                         this.push_toast(

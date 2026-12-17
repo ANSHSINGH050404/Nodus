@@ -34,6 +34,20 @@ impl NodusRoot {
             .and_then(|note| note.editor.clone())
     }
 
+    fn active_reading_tab(&self) -> Option<&NoteTab> {
+        self.active_tab_item()
+            .and_then(|tab| tab.note())
+            .filter(|note| note.reading)
+    }
+
+    fn reading_matches(
+        &self,
+        document: &crate::markdown::reading::ReadingDocument,
+        query: &str,
+    ) -> Vec<crate::markdown::reading::ReadingMatch> {
+        crate::markdown::reading::find_matches(document, query)
+    }
+
     /// Open the Find/Replace modal and seed it from the current selection.
     pub(super) fn open_find_replace(
         &mut self,
@@ -41,6 +55,26 @@ impl NodusRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.active_reading_tab().is_some() {
+            if replace {
+                self.push_toast(
+                    ToastKind::Info,
+                    "Replace is unavailable in reading mode",
+                    cx,
+                );
+            }
+            self.find_field
+                .update(cx, |field, cx| field.set_text(String::new(), true, cx));
+            self.replace_field
+                .update(cx, |field, cx| field.set_text("", false, cx));
+            self.reading_find_active = None;
+            self.modal = Some(ModalKind::FindReplace { replace: false });
+            self.modal_field = Some(self.find_field.clone());
+            self.modal_subscription = None;
+            self.find_field.read(cx).focus(window);
+            cx.notify();
+            return;
+        }
         let Some(editor) = self.find_active_editor() else {
             self.push_toast(
                 ToastKind::Info,
@@ -76,13 +110,57 @@ impl NodusRoot {
 
     pub(super) fn find_field_changed(&mut self, value: String, cx: &mut Context<Self>) {
         let query = value.trim_end_matches(['\r', '\n']).to_string();
-        if let Some(editor) = self.find_active_editor() {
+        if self.active_reading_tab().is_some() {
+            self.reading_find_active = None;
+        } else if let Some(editor) = self.find_active_editor() {
             editor.update(cx, |editor, cx| editor.set_find_query(&query, cx));
         }
         cx.notify();
     }
 
     pub(super) fn find_next_action(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.active_reading_tab().is_some() {
+            let matches = {
+                let Some(tab) = self.active_reading_tab() else {
+                    return;
+                };
+                let document = self.note_reading_document(tab, cx);
+                let query = self
+                    .find_field
+                    .read(cx)
+                    .text()
+                    .trim_end_matches(['\r', '\n'])
+                    .to_string();
+                self.reading_matches(&document, &query)
+            };
+            if matches.is_empty() {
+                self.reading_find_active = None;
+                cx.notify();
+                return;
+            }
+            let current = self
+                .reading_find_active
+                .filter(|index| *index < matches.len());
+            let next = match (current, forward) {
+                (None, true) => 0,
+                (None, false) => matches.len() - 1,
+                (Some(current), true) => (current + 1) % matches.len(),
+                (Some(current), false) => {
+                    if current == 0 {
+                        matches.len() - 1
+                    } else {
+                        current - 1
+                    }
+                }
+            };
+            self.reading_find_active = Some(next);
+            if let Some(tab) = self.active_reading_tab() {
+                tab.reading_scroll
+                    .scroll_to_top_of_item(matches[next].block);
+            }
+            cx.notify();
+            return;
+        }
         let Some(editor) = self.find_active_editor() else {
             return;
         };
@@ -100,12 +178,23 @@ impl NodusRoot {
 
     /// Remove find highlights when the modal closes.
     pub(super) fn clear_find_highlights(&mut self, cx: &mut App) {
+        if self.active_reading_tab().is_some() {
+            self.reading_find_active = None;
+        }
         if let Some(editor) = self.find_active_editor() {
             editor.update(cx, |editor, cx| editor.clear_find(cx));
         }
     }
 
     pub(super) fn replace_current_action(&mut self, cx: &mut Context<Self>) {
+        if self.active_reading_tab().is_some() {
+            self.push_toast(
+                ToastKind::Info,
+                "Replace is unavailable in reading mode",
+                cx,
+            );
+            return;
+        }
         let Some(editor) = self.find_active_editor() else {
             return;
         };
@@ -119,6 +208,14 @@ impl NodusRoot {
     }
 
     pub(super) fn replace_all_action(&mut self, cx: &mut Context<Self>) {
+        if self.active_reading_tab().is_some() {
+            self.push_toast(
+                ToastKind::Info,
+                "Replace is unavailable in reading mode",
+                cx,
+            );
+            return;
+        }
         let Some(editor) = self.find_active_editor() else {
             return;
         };
@@ -145,14 +242,39 @@ impl NodusRoot {
 
     pub(super) fn render_find_replace(&self, replace: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        let (count, active) = self
-            .find_active_editor()
-            .map(|editor| {
-                let editor = editor.read(cx);
-                (editor.find_match_count(), editor.find_active_match())
-            })
-            .unwrap_or((0, None));
-        let query_empty = self.find_field.read(cx).text().is_empty();
+        let reading = self.active_reading_tab().is_some();
+        let replace = replace && !reading;
+        let (count, active) = if reading {
+            let Some(tab) = self.active_reading_tab() else {
+                return div().into_any_element();
+            };
+            let document = self.note_reading_document(tab, cx);
+            let query = self
+                .find_field
+                .read(cx)
+                .text()
+                .trim_end_matches(['\r', '\n'])
+                .to_string();
+            let matches = self.reading_matches(&document, &query);
+            (
+                matches.len(),
+                self.reading_find_active
+                    .filter(|index| *index < matches.len()),
+            )
+        } else {
+            self.find_active_editor()
+                .map(|editor| {
+                    let editor = editor.read(cx);
+                    (editor.find_match_count(), editor.find_active_match())
+                })
+                .unwrap_or((0, None))
+        };
+        let query_empty = self
+            .find_field
+            .read(cx)
+            .text()
+            .trim_end_matches(['\r', '\n'])
+            .is_empty();
         let status = find_status(query_empty, count, active);
 
         let find_row = div()
@@ -204,6 +326,8 @@ impl NodusRoot {
                             .text_color(theme.fg)
                             .child(if replace {
                                 "Find and replace"
+                            } else if reading {
+                                "Find in reading"
                             } else {
                                 "Find in note"
                             }),

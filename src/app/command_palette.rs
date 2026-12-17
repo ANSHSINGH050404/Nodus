@@ -48,6 +48,7 @@ pub(super) enum Command {
     SplitVertical,
     SplitHorizontal,
     Unsplit,
+    MoveTabToOtherPane,
     NextTab,
     PrevTab,
     GoBack,
@@ -58,7 +59,7 @@ pub(super) enum Command {
 }
 
 impl Command {
-    pub(super) const ALL: [Command; 45] = [
+    pub(super) const ALL: [Command; 46] = [
         Command::NewNote,
         Command::SearchWorkspace,
         Command::DailyNote,
@@ -97,6 +98,7 @@ impl Command {
         Command::SplitVertical,
         Command::SplitHorizontal,
         Command::Unsplit,
+        Command::MoveTabToOtherPane,
         Command::NextTab,
         Command::PrevTab,
         Command::GoBack,
@@ -146,6 +148,7 @@ impl Command {
             Command::SplitVertical => "Split editor vertically",
             Command::SplitHorizontal => "Split editor horizontally",
             Command::Unsplit => "Remove split",
+            Command::MoveTabToOtherPane => "Move tab to other pane",
             Command::NextTab => "Next tab",
             Command::PrevTab => "Previous tab",
             Command::GoBack => "Go back",
@@ -196,6 +199,7 @@ impl Command {
             Command::SplitVertical => "split-vertical",
             Command::SplitHorizontal => "split-horizontal",
             Command::Unsplit => "x",
+            Command::MoveTabToOtherPane => "arrow-right",
             Command::NextTab => "chevron-right",
             Command::PrevTab => "arrow-left",
             Command::GoBack => "arrow-left",
@@ -313,6 +317,7 @@ impl Command {
             Command::SplitVertical => "pane side by side columns editor",
             Command::SplitHorizontal => "pane stacked rows editor",
             Command::Unsplit => "pane close split single",
+            Command::MoveTabToOtherPane => "move send tab pane split transfer",
             Command::NextTab => "advance switch open tab",
             Command::PrevTab => "switch open tab previous",
             Command::GoBack => "history previous note back",
@@ -600,6 +605,9 @@ impl NodusRoot {
             Command::SplitVertical => self.split_vertical_action(&SplitVertical, window, cx),
             Command::SplitHorizontal => self.split_horizontal_action(&SplitHorizontal, window, cx),
             Command::Unsplit => self.unsplit_action(&Unsplit, window, cx),
+            Command::MoveTabToOtherPane => {
+                self.move_tab_to_other_pane_action(&MoveTabToOtherPane, window, cx)
+            }
             Command::NextTab => self.next_tab(&NextTab, window, cx),
             Command::PrevTab => self.prev_tab(&PrevTab, window, cx),
             Command::GoBack => self.navigate_back(&NavigateBack, window, cx),

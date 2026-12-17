@@ -1,20 +1,23 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, Context, InteractiveText, StyledText, TextRun, UnderlineStyle, canvas, div, img,
-    prelude::*, px,
+    AnyElement, Context, InteractiveText, StyledText, TextAlign, TextRun, UnderlineStyle, canvas,
+    div, img, prelude::*, px,
 };
 
 use crate::app::{
     NodusRoot,
     assets::icon,
+    components::secondary_button,
     state::{ModalKind, ToastKind},
     theme::Theme,
     typography::{self, Metrics},
 };
 use crate::backlinks::LinkIndex;
 use crate::markdown::code::Code;
-use crate::markdown::reading::{Block, Inline, ReadingDocument, WikiEmbed};
+use crate::markdown::reading::{
+    Block, Inline, ReadingDocument, ReadingMatch, TableAlignment, WikiEmbed,
+};
 use crate::notes::NoteId;
 
 pub struct ReadingView<'a> {
@@ -30,6 +33,10 @@ pub struct ReadingView<'a> {
     pub line_height: f32,
     pub max_width: f32,
     pub pane_width: gpui::Pixels,
+    /// Distinguishes element IDs when two panes render reading views at once.
+    pub instance: usize,
+    pub find_matches: &'a [ReadingMatch],
+    pub active_match: Option<usize>,
 }
 
 pub fn render(view: ReadingView<'_>, cx: &mut Context<NodusRoot>) -> AnyElement {
@@ -46,6 +53,9 @@ pub fn render(view: ReadingView<'_>, cx: &mut Context<NodusRoot>) -> AnyElement 
         line_height,
         max_width,
         pane_width,
+        instance,
+        find_matches,
+        active_match,
     } = view;
     let prose = Metrics::prose(font_size, line_height);
     let root_entity = cx.entity();
@@ -56,13 +66,28 @@ pub fn render(view: ReadingView<'_>, cx: &mut Context<NodusRoot>) -> AnyElement 
         root,
         theme,
         revision,
-        next_id: 0,
+        next_id: instance.saturating_mul(100_000),
         math_count: 0,
         root_entity,
         callouts,
         prose,
+        find_matches,
+        find_active: active_match,
+        find_cursor: 0,
+        find_block_end: 0,
+        find_offset: 0,
+        text_align: None,
         cx,
     };
+    let mut block_match_starts = Vec::with_capacity(document.blocks.len() + 1);
+    let mut match_cursor = 0;
+    for block_index in 0..document.blocks.len() {
+        block_match_starts.push(match_cursor);
+        while match_cursor < find_matches.len() && find_matches[match_cursor].block == block_index {
+            match_cursor += 1;
+        }
+    }
+    block_match_starts.push(match_cursor);
     // Each block is a direct scroll item so links to headings can target its
     // index. Use the actual column width during measurement as well as paint.
     let padding = px(24.0);
@@ -70,7 +95,11 @@ pub fn render(view: ReadingView<'_>, cx: &mut Context<NodusRoot>) -> AnyElement 
     let blocks: Vec<_> = document
         .blocks
         .iter()
-        .map(|block| {
+        .enumerate()
+        .map(|(index, block)| {
+            renderer.find_offset = 0;
+            renderer.find_cursor = block_match_starts[index];
+            renderer.find_block_end = block_match_starts[index + 1];
             div()
                 .w(column)
                 .max_w_full()
@@ -80,8 +109,9 @@ pub fn render(view: ReadingView<'_>, cx: &mut Context<NodusRoot>) -> AnyElement 
                 .into_any_element()
         })
         .collect();
+    let load_more_note = note.clone();
     div()
-        .id("markdown-preview-scroll")
+        .id(("markdown-preview-scroll", instance))
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
@@ -97,8 +127,27 @@ pub fn render(view: ReadingView<'_>, cx: &mut Context<NodusRoot>) -> AnyElement 
         .line_height(px(prose.height))
         .children(blocks)
         .when(document.truncated, |el| {
-            el.child(div().w(column).max_w_full().text_xs().text_color(theme.muted)
-                .child("Preview is limited to the first 500 source lines. Open Source mode to read the rest."))
+            el.child(
+                div()
+                    .w(column)
+                    .max_w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .text_xs()
+                    .text_color(theme.muted)
+                    .child(format!(
+                        "Showing the first {} source lines.",
+                        document.next_line
+                    ))
+                    .child(
+                        secondary_button(("reading-load-more", instance), "Load more", theme)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.load_more_reading(load_more_note.clone(), cx);
+                            })),
+                    ),
+            )
         })
         .into_any_element()
 }
@@ -115,6 +164,12 @@ struct ReadingRenderer<'a, 'b, 'c> {
     root_entity: gpui::Entity<NodusRoot>,
     callouts: &'a std::collections::HashMap<(NoteId, u64, usize), bool>,
     prose: Metrics,
+    find_matches: &'a [ReadingMatch],
+    find_active: Option<usize>,
+    find_cursor: usize,
+    find_block_end: usize,
+    find_offset: usize,
+    text_align: Option<TextAlign>,
     cx: &'b mut Context<'c, NodusRoot>,
 }
 
@@ -131,6 +186,55 @@ impl ReadingRenderer<'_, '_, '_> {
         let id = self.next_id;
         self.next_id += 1;
         id
+    }
+
+    /// Split one rendered text range into plain (0), matched (1), and active
+    /// match (2) pieces. The match cursor advances in block order.
+    fn highlight_pieces(&mut self, start: usize, len: usize) -> Vec<(usize, usize, u8)> {
+        let end = start + len;
+        let mut pieces = Vec::new();
+        let mut pos = 0usize;
+        while self.find_cursor < self.find_block_end {
+            let hit = &self.find_matches[self.find_cursor];
+            if hit.range.end <= start {
+                self.find_cursor += 1;
+                continue;
+            }
+            if hit.range.start >= end {
+                break;
+            }
+            let local_start = hit.range.start.max(start) - start;
+            let local_end = hit.range.end.min(end) - start;
+            if local_start > pos {
+                pieces.push((pos, local_start, 0));
+            }
+            if local_end > local_start {
+                let kind = if self.find_active == Some(self.find_cursor) {
+                    2
+                } else {
+                    1
+                };
+                pieces.push((local_start, local_end, kind));
+            }
+            pos = pos.max(local_end);
+            if hit.range.end <= end {
+                self.find_cursor += 1;
+            } else {
+                break;
+            }
+        }
+        if pos < len {
+            pieces.push((pos, len, 0));
+        }
+        pieces
+    }
+
+    fn match_background(&self, kind: u8) -> Option<gpui::Hsla> {
+        match kind {
+            2 => Some(self.theme.match_active_bg),
+            1 => Some(self.theme.match_bg),
+            _ => None,
+        }
     }
 
     fn block(&mut self, block: &Block) -> AnyElement {
@@ -252,25 +356,52 @@ impl ReadingRenderer<'_, '_, '_> {
                             .font_family(typography::MONO_FONT)
                             .text_size(px(metrics.size))
                             .line_height(px(metrics.height))
-                            .children(text.lines().map(|line| {
-                                let runs = code
-                                    .line(line)
-                                    .map(|(range, token)| TextRun {
-                                        len: range.len(),
-                                        font: typography::face(true, metrics.weight),
-                                        color: t.token_color(token),
-                                        background_color: None,
-                                        underline: None,
-                                        strikethrough: None,
+                            .children({
+                                let mut line_offset = 0usize;
+                                text.split_inclusive('\n')
+                                    .map(|raw| {
+                                        let line = raw.trim_end_matches(['\r', '\n']);
+                                        let pieces = self.highlight_pieces(line_offset, line.len());
+                                        line_offset += raw.len();
+                                        let font = typography::face(true, metrics.weight);
+                                        let mut runs = Vec::new();
+                                        for (range, token) in code.line(line) {
+                                            let mut start = range.start;
+                                            while start < range.end {
+                                                let (piece_end, kind) = pieces
+                                                    .iter()
+                                                    .find(|(piece_start, piece_end, _)| {
+                                                        start >= *piece_start && start < *piece_end
+                                                    })
+                                                    .map(|(_, end, kind)| (*end, *kind))
+                                                    .unwrap_or((range.end, 0));
+                                                let end = piece_end.min(range.end);
+                                                if end <= start {
+                                                    break;
+                                                }
+                                                runs.push(TextRun {
+                                                    len: end - start,
+                                                    font: font.clone(),
+                                                    color: t.token_color(token),
+                                                    background_color: self.match_background(kind),
+                                                    underline: None,
+                                                    strikethrough: None,
+                                                });
+                                                start = end;
+                                            }
+                                        }
+                                        div().min_h(px(metrics.height)).whitespace_nowrap().when(
+                                            !line.is_empty(),
+                                            |el| {
+                                                el.child(
+                                                    StyledText::new(line.to_owned())
+                                                        .with_runs(runs),
+                                                )
+                                            },
+                                        )
                                     })
-                                    .collect();
-                                div()
-                                    .min_h(px(metrics.height))
-                                    .whitespace_nowrap()
-                                    .when(!line.is_empty(), |el| {
-                                        el.child(StyledText::new(line.to_owned()).with_runs(runs))
-                                    })
-                            })),
+                                    .collect::<Vec<_>>()
+                            }),
                     )
                     .into_any_element()
             }
@@ -382,10 +513,17 @@ impl ReadingRenderer<'_, '_, '_> {
                 .border_t_1()
                 .border_color(t.border)
                 .into_any_element(),
-            Block::Table { head, rows } => {
+            Block::Table {
+                alignments,
+                head,
+                rows,
+            } => {
                 let id = self.id();
-                let mut rendered_rows = vec![self.table_row(head, true)];
-                rendered_rows.extend(rows.iter().map(|row| self.table_row(row, false)));
+                let mut rendered_rows = vec![self.table_row(head, true, alignments)];
+                rendered_rows.extend(
+                    rows.iter()
+                        .map(|row| self.table_row(row, false, alignments)),
+                );
                 div()
                     .id(("reading-table", id))
                     .overflow_x_scroll()
@@ -401,18 +539,39 @@ impl ReadingRenderer<'_, '_, '_> {
                     )
                     .into_any_element()
             }
-            Block::Html(text) => div()
-                .text_color(t.muted)
-                .child(text.clone())
-                .into_any_element(),
+            Block::Html(text) => {
+                let pieces = self.highlight_pieces(0, text.len());
+                let font = typography::face(false, self.prose.weight);
+                let runs = pieces
+                    .into_iter()
+                    .map(|(start, end, kind)| TextRun {
+                        len: end - start,
+                        font: font.clone(),
+                        color: t.muted,
+                        background_color: self.match_background(kind),
+                        underline: None,
+                        strikethrough: None,
+                    })
+                    .collect();
+                div()
+                    .text_color(t.muted)
+                    .child(StyledText::new(text.clone()).with_runs(runs))
+                    .into_any_element()
+            }
         }
     }
 
-    fn table_row(&mut self, cells: &[Vec<Inline>], heading: bool) -> AnyElement {
+    fn table_row(
+        &mut self,
+        cells: &[Vec<Inline>],
+        heading: bool,
+        alignments: &[TableAlignment],
+    ) -> AnyElement {
         let t = self.theme;
         let children: Vec<_> = cells
             .iter()
-            .map(|cell| {
+            .enumerate()
+            .map(|(index, cell)| {
                 let metrics = if heading {
                     Metrics {
                         weight: typography::STRONG,
@@ -421,13 +580,23 @@ impl ReadingRenderer<'_, '_, '_> {
                 } else {
                     self.prose
                 };
+                let align = match alignments.get(index) {
+                    Some(TableAlignment::Left) => Some(TextAlign::Left),
+                    Some(TableAlignment::Center) => Some(TextAlign::Center),
+                    Some(TableAlignment::Right) => Some(TextAlign::Right),
+                    Some(TableAlignment::None) | None => None,
+                };
+                let previous = self.text_align;
+                self.text_align = align;
                 let content = self.content(cell, metrics);
+                self.text_align = previous;
                 div()
                     .flex_1()
                     .min_w(px(140.0))
                     .p(px(8.0))
                     .border_r_1()
                     .border_color(t.border)
+                    .when_some(align, |el, align| el.text_align(align))
                     .child(content)
                     .into_any_element()
             })
@@ -547,6 +716,13 @@ impl ReadingRenderer<'_, '_, '_> {
         let truncated = document.truncated;
         let previous_note = self.note.clone();
         let previous_stack_len = self.stack.len();
+        // Embedded blocks are not part of the host note's flattened find text,
+        // so render them without consuming or offsetting host matches.
+        let previous_find_cursor = self.find_cursor;
+        let previous_find_block_end = self.find_block_end;
+        let previous_find_offset = self.find_offset;
+        self.find_cursor = self.find_block_end;
+        self.find_offset = 0;
         self.note = note.clone();
         self.stack.push(note);
         let mut blocks: Vec<AnyElement> = document
@@ -556,6 +732,9 @@ impl ReadingRenderer<'_, '_, '_> {
             .collect();
         self.stack.truncate(previous_stack_len);
         self.note = previous_note;
+        self.find_cursor = previous_find_cursor;
+        self.find_block_end = previous_find_block_end;
+        self.find_offset = previous_find_offset;
         if truncated {
             blocks.push(
                 div()
@@ -639,12 +818,53 @@ impl ReadingRenderer<'_, '_, '_> {
             .into_any_element()
     }
 
+    fn image_span(&mut self, target: &str, alt: &str) -> AnyElement {
+        let image_path = [
+            local_target(&self.note, target),
+            local_path(Path::new(""), target),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|relative| {
+            let path = self.root.join(relative);
+            let canonical = path.canonicalize().ok()?;
+            let root = self.root.canonicalize().ok()?;
+            (canonical.starts_with(root)
+                && canonical.is_file()
+                && crate::workspace::is_image_path(&canonical))
+            .then_some(path)
+        });
+        let t = self.theme;
+        if let Some(path) = image_path {
+            div()
+                .py(px(6.0))
+                .child(img(path).max_w_full().max_h(px(520.0)).rounded(px(5.0)))
+                .when(!alt.is_empty(), |el| {
+                    el.child(div().text_xs().text_color(t.muted).child(alt.to_owned()))
+                })
+                .into_any_element()
+        } else {
+            div()
+                .p(px(8.0))
+                .border_1()
+                .border_color(t.border)
+                .text_sm()
+                .text_color(t.muted)
+                .child(format!("Image unavailable: {target}"))
+                .into_any_element()
+        }
+    }
+
     fn content(&mut self, spans: &[Inline], metrics: Metrics) -> AnyElement {
         if spans.iter().any(|span| span.style.math.is_some()) {
             let mut pieces = Vec::new();
             for span in spans {
                 if let Some(source) = &span.style.math {
                     pieces.push(self.math(source, false));
+                } else if let Some(embed) = &span.style.note_embed {
+                    pieces.push(self.render_embed(embed));
+                } else if let Some(target) = &span.style.image {
+                    pieces.push(self.image_span(target, &span.text));
                 } else {
                     for word in span.text.split_inclusive(char::is_whitespace) {
                         let word = Inline {
@@ -679,40 +899,7 @@ impl ReadingRenderer<'_, '_, '_> {
                     children.push(self.text(&text_spans, metrics));
                     text_spans.clear();
                 }
-                let image_path = [
-                    local_target(&self.note, target),
-                    local_path(Path::new(""), target),
-                ]
-                .into_iter()
-                .flatten()
-                .find_map(|relative| {
-                    let path = self.root.join(relative);
-                    let canonical = path.canonicalize().ok()?;
-                    let root = self.root.canonicalize().ok()?;
-                    (canonical.starts_with(root)
-                        && canonical.is_file()
-                        && crate::workspace::is_image_path(&canonical))
-                    .then_some(path)
-                });
-                let t = self.theme;
-                children.push(if let Some(path) = image_path {
-                    div()
-                        .py(px(6.0))
-                        .child(img(path).max_w_full().max_h(px(520.0)).rounded(px(5.0)))
-                        .when(!span.text.is_empty(), |el| {
-                            el.child(div().text_xs().text_color(t.muted).child(span.text.clone()))
-                        })
-                        .into_any_element()
-                } else {
-                    div()
-                        .p(px(8.0))
-                        .border_1()
-                        .border_color(t.border)
-                        .text_sm()
-                        .text_color(t.muted)
-                        .child(format!("Image unavailable: {target}"))
-                        .into_any_element()
-                });
+                children.push(self.image_span(target, &span.text));
             } else {
                 text_spans.push(span.clone());
             }
@@ -762,7 +949,6 @@ impl ReadingRenderer<'_, '_, '_> {
             if style.code {
                 code_padding(&mut text, &mut runs);
             }
-            text.push_str(&span.text);
             let weight = if style.bold {
                 typography::STRONG
             } else if style.code {
@@ -783,23 +969,31 @@ impl ReadingRenderer<'_, '_, '_> {
             } else {
                 t.fg
             };
-            runs.push(TextRun {
-                len: span.text.len(),
-                font: text_font,
-                color,
-                background_color: None,
-                underline: (style.link.is_some() || style.wiki_link.is_some()).then_some(
-                    UnderlineStyle {
-                        thickness: px(1.0),
-                        color: Some(color),
-                        wavy: false,
-                    },
-                ),
-                strikethrough: style.strike.then_some(gpui::StrikethroughStyle {
+            let underline =
+                (style.link.is_some() || style.wiki_link.is_some()).then_some(UnderlineStyle {
                     thickness: px(1.0),
                     color: Some(color),
-                }),
+                    wavy: false,
+                });
+            let strikethrough = style.strike.then_some(gpui::StrikethroughStyle {
+                thickness: px(1.0),
+                color: Some(color),
             });
+            let span_offset = self.find_offset;
+            self.find_offset += span.text.len();
+            for (piece_start, piece_end, kind) in
+                self.highlight_pieces(span_offset, span.text.len())
+            {
+                text.push_str(&span.text[piece_start..piece_end]);
+                runs.push(TextRun {
+                    len: piece_end - piece_start,
+                    font: text_font.clone(),
+                    color,
+                    background_color: self.match_background(kind),
+                    underline,
+                    strikethrough,
+                });
+            }
             if style.code {
                 code_padding(&mut text, &mut runs);
                 code_ranges.push((line_start, start - line_start..text.len() - line_start));
@@ -824,8 +1018,10 @@ impl ReadingRenderer<'_, '_, '_> {
         let preview_targets = targets.clone();
         let preview_ranges = ranges.clone();
         let preview_note = note.clone();
+        let text_align = self.text_align;
         div()
             .relative()
+            .when_some(text_align, |el, align| el.text_align(align))
             .when(!code_ranges.is_empty(), |el| {
                 el.child(
                     canvas(

@@ -264,7 +264,7 @@ impl NodusRoot {
     }
 
     fn plugin_editor(&self) -> Option<Entity<NoteEditor>> {
-        if self.graph_open || self.split_active || self.scanning || self.syncing {
+        if self.graph_open || self.pane_tabs.is_split() || self.scanning || self.syncing {
             return None;
         }
         let tab = self.active_tab_item()?.note()?;

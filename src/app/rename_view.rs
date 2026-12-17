@@ -246,17 +246,7 @@ impl NodusRoot {
                                     }
                                 }
                             }
-                            let old_key = TabKey::Note(plan.old.clone());
-                            let new_key = TabKey::Note(plan.new.clone());
-                            for key in [
-                                &mut this.active_tab,
-                                &mut this.split_primary,
-                                &mut this.split_secondary,
-                            ] {
-                                if key.as_ref() == Some(&old_key) {
-                                    *key = Some(new_key.clone());
-                                }
-                            }
+                            this.pane_tabs.remap(plan.old.as_path(), plan.new.as_path());
                             this.history.rename_note(&plan.old, &plan.new);
                             this.selected_entry = Some(plan.new.as_path().to_path_buf());
                             if let Ok(mut state) = this.persisted.lock() {
