@@ -1,14 +1,19 @@
-# Nodus 0.4.4
+# Nodus 0.4.5
 
-This release brings in-app updates to Linux and macOS, joining Windows.
+This release expands Reading view and makes split workspaces easier to organize.
 
-## In-app updates on every platform
+## Reading view
 
-- Click **Download update** to download the new package inside Nodus on Windows, macOS, and Linux. The download must pass SHA-256 verification before **Restart to update** becomes available, and progress is shown in the header.
-- Nodus saves edited notes and workspace state before restarting. On Windows the bundled helper runs the installer in the existing install folder. On macOS and Linux a staged script waits for Nodus to exit, swaps in the new app, and relaunches it; if the swap fails, the previous app is restored and the failure is logged to `update-error.log`.
-- On Linux the update replaces the `nodus` binary plus its licenses and package notes, leaving any other files in the install folder untouched. On macOS it replaces the whole `Nodus.app` bundle.
-- In-app installation replaces the app where it currently runs, so the install folder must be writable. If it is not — or no package exists for your platform or architecture, such as Linux aarch64 — Nodus says so and opens the release page for a manual download instead.
-- A failed update check still shows an error rather than reporting the installed version is current, and failed downloads can be retried with the update button.
+- Search visible text directly in Reading view with `Ctrl/Cmd+F` (#32). Matches in headings, styled text, code, and Unicode are highlighted, with a match count and Next/Previous navigation. Escape closes find and restores focus; Replace stays unavailable and never modifies the note.
+- **Load more** appends the next 500-line chunk without losing your place (#35). Task markers continue to map to their original source bytes, including across a fenced code block that spans the cutoff, long Unicode notes, and files ending exactly at the 500-line limit.
+- Markdown table column alignment (`:---`, `:---:`, `---:`) is carried from the delimiter row to headers and body cells, including long cells in horizontally scrollable tables (#36).
+- Each note remembers its own Reading scroll position across tab switches and restarts (#31). Older sessions open with safe defaults, and positions survive renames and are reconciled when notes are removed.
+
+## Split panes
+
+- Each split pane now has its own tab strip and active tab (#42). Opening a note adds or selects it in the focused pane, closing a tab affects only that pane, and `Ctrl+Tab` / `Ctrl+Shift+Tab` switch tabs in the focused pane. Note buffers, unsaved edits, selections, and undo history stay shared for the same note, and closing the last tab in a pane collapses the split.
+- Move the active tab to the other pane from its tab strip or the command palette.
+- Resize split panes with the pointer or keyboard (#41). Drag the divider, or focus it with Tab and use the arrow keys; press Home or double-click the divider to restore equal sizes. Minimum pane sizes are enforced in both orientations, and the existing compact layout fallback still applies.
 
 ## Install
 
