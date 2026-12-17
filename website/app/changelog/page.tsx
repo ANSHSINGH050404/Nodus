@@ -11,6 +11,16 @@ export default function ChangelogPage() {
       <article>
         <h2>Version {RELEASE_VERSION}</h2>
         <section className="download-row">
+          <h3>Reading view and split panes</h3>
+          <ul>
+            <li>Press Ctrl/Cmd+F in Reading view to find text with highlighted matches, a match count, and Next/Previous navigation. Replace stays unavailable and never changes the note.</li>
+            <li>Use Load more to append the next 500-line chunk without losing your place. Reading tables honor Markdown column alignment, and each note remembers its own Reading scroll position across restarts.</li>
+            <li>Split panes now have their own tab strips and active tabs, with pane-local close, keyboard tab switching, and a Move tab to other pane action. Drag the divider or use the keyboard to resize panes, and restore equal sizes with Home or double-click.</li>
+          </ul>
+          <p>Windows is unsigned. The universal macOS app is ad-hoc signed without Apple notarization. Linux requires glibc 2.35 or newer. See the <Link href="/guide">installation guide</Link> and verify the SHA-256 checksum for your download.</p>
+        </section>
+        <h2>Version 0.4.4</h2>
+        <section className="download-row">
           <h3>In-app updates for Linux and macOS</h3>
           <ul>
             <li>Download update now works inside Nodus on Windows, macOS, and Linux. The package must pass SHA-256 verification before Restart to update becomes available, and Nodus saves your notes and workspace state first.</li>
