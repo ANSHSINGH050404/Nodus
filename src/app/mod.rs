@@ -15,6 +15,7 @@ mod journal;
 mod link_discovery;
 pub mod math;
 mod menus;
+mod outline;
 mod plugins;
 mod properties_view;
 pub mod quick_switcher;
@@ -149,6 +150,7 @@ pub struct NodusRoot {
     pub scanning: bool,
     load_request: u64,
     refresh_request: u64,
+    repository_request: u64,
     refresh_in_flight: bool,
     refresh_spin_started: Option<Instant>,
     refresh_spin_until: Option<Instant>,
@@ -183,8 +185,11 @@ pub struct NodusRoot {
     pub selected_tag: Option<String>,
     pub sidebar_search_query: String,
     sidebar_search_request: u64,
+    sidebar_search_revision: Option<crate::index::IndexRevision>,
     pub sidebar_search_field: Entity<TextField>,
     pub sidebar_search_results: Vec<crate::search::SearchHit>,
+    pub sidebar_search_has_more: bool,
+    pub sidebar_search_pending: bool,
     pub sidebar_search_subscription: Option<Subscription>,
     pub sidebar_open: bool,
     /// Focus mode hides chrome without changing the docked layout it will
@@ -248,8 +253,15 @@ pub struct NodusRoot {
     pub search_query: String,
     pub search_results: Vec<SearchHit>,
     pub search_request_id: u64,
+    search_revision: Option<crate::index::IndexRevision>,
     pub search_selected: usize,
     pub search_pending: bool,
+    pub search_has_more: bool,
+    pub outline_query: String,
+    pub outline_selected: usize,
+    outline_current: Option<String>,
+    outline_request: u64,
+    outline_scroll: gpui::ScrollHandle,
     pub search_scroll: gpui::ScrollHandle,
     pub toasts: Vec<Toast>,
     pub next_toast_id: u64,
@@ -312,9 +324,7 @@ impl NodusRoot {
                     cx.notify();
                 }
                 TextFieldEvent::Submit(_) => {
-                    if let Some(hit) = this.sidebar_search_results.first().cloned() {
-                        this.open_note(hit.note, true, window, cx);
-                    }
+                    this.open_sidebar_search_result(0, this.sidebar_search_request, window, cx);
                 }
                 TextFieldEvent::Cancel => {
                     this.focus_active_editor(window, cx);
@@ -431,6 +441,7 @@ impl NodusRoot {
             scanning: false,
             load_request: 0,
             refresh_request: 0,
+            repository_request: 0,
             refresh_in_flight: false,
             refresh_spin_started: None,
             refresh_spin_until: None,
@@ -463,8 +474,11 @@ impl NodusRoot {
             selected_tag: None,
             sidebar_search_query: String::new(),
             sidebar_search_request: 0,
+            sidebar_search_revision: None,
             sidebar_search_field,
             sidebar_search_results: Vec::new(),
+            sidebar_search_has_more: false,
+            sidebar_search_pending: false,
             sidebar_search_subscription: Some(sidebar_search_subscription),
             sidebar_open: true,
             focus_mode: false,
@@ -523,8 +537,15 @@ impl NodusRoot {
             search_query: String::new(),
             search_results: Vec::new(),
             search_request_id: 0,
+            search_revision: None,
             search_selected: 0,
             search_pending: false,
+            search_has_more: false,
+            outline_query: String::new(),
+            outline_selected: 0,
+            outline_current: None,
+            outline_request: 0,
+            outline_scroll: gpui::ScrollHandle::new(),
             search_scroll: gpui::ScrollHandle::new(),
             toasts: Vec::new(),
             next_toast_id: 1,
@@ -923,8 +944,8 @@ impl NodusRoot {
                         _ => std::sync::Arc::new(WorkspaceLease::acquire(workspace.root())?),
                     };
                     let (notes, unreadable) = workspace.read_all_notes();
-                    let developer = DeveloperWorkspace::build(workspace.root(), &notes);
-                    let index = NoteIndex::build(notes);
+                    let (index, references) = NoteIndex::build_with_code_references(notes);
+                    let developer = DeveloperWorkspace::from_references(references);
                     crate::diagnostics::record_timing(
                         "workspace_scan",
                         scan_started.elapsed(),
@@ -1054,12 +1075,13 @@ impl NodusRoot {
                         })?;
                         let workspace = workspace.refresh()?;
                         let (notes, unreadable) = workspace.read_all_notes();
-                        let developer = DeveloperWorkspace::build(workspace.root(), &notes);
+                        let (index, references) = NoteIndex::build_with_code_references(notes);
+                        let developer = DeveloperWorkspace::from_references(references);
                         let history = crate::history::HistoryStore::for_workspace(workspace.root())?;
                         Ok(Some((
                             WorkspaceRuntime {
                                 lease,
-                                index: NoteIndex::build(notes).into(),
+                                index: index.into(),
                                 developer,
                                 workspace,
                                 history,
@@ -1129,12 +1151,13 @@ impl NodusRoot {
                             let lease =
                                 std::sync::Arc::new(WorkspaceLease::acquire(workspace.root())?);
                             let (notes, unreadable) = workspace.read_all_notes();
-                            let developer = DeveloperWorkspace::build(workspace.root(), &notes);
+                            let (index, references) = NoteIndex::build_with_code_references(notes);
+                            let developer = DeveloperWorkspace::from_references(references);
                             let history =
                                 crate::history::HistoryStore::for_workspace(workspace.root())?;
                             Ok::<WorkspaceRuntime, anyhow::Error>(WorkspaceRuntime {
                                 lease,
-                                index: NoteIndex::build(notes).into(),
+                                index: index.into(),
                                 developer,
                                 workspace,
                                 history,
@@ -1183,8 +1206,14 @@ impl NodusRoot {
     }
 
     fn schedule_sidebar_search(&mut self, query: String, cx: &mut Context<Self>) {
+        self.sidebar_search_revision = self
+            .runtime
+            .as_ref()
+            .map(|runtime| runtime.index.revision_token());
         self.sidebar_search_query = query.clone();
         self.sidebar_search_results.clear();
+        self.sidebar_search_has_more = false;
+        self.sidebar_search_pending = !query.trim().is_empty();
         self.sidebar_search_request = self.sidebar_search_request.wrapping_add(1);
         let request = self.sidebar_search_request;
         if query.trim().is_empty() {
@@ -1202,31 +1231,72 @@ impl NodusRoot {
                     this.runtime.as_ref().map(|runtime| {
                         (
                             runtime.workspace.root().to_path_buf(),
-                            runtime.index.links_revision(),
+                            runtime.index.revision_token(),
                             runtime.index.clone(),
                         )
                     })
                 })
                 .ok()
                 .flatten();
-            let Some((root, revision, mut index)) = snapshot else {
+            let Some((root, revision, index)) = snapshot else {
                 return;
             };
             let hits = cx
                 .background_executor()
-                .spawn(async move { index.search(&query, 100) })
+                .spawn(async move { index.search_page(&query, 0, 101) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                if this.sidebar_search_request != request
-                    || this.runtime.as_ref().is_none_or(|runtime| {
-                        runtime.workspace.root() != root
-                            || runtime.index.links_revision() != revision
-                    })
-                {
+                if this.sidebar_search_request != request {
                     return;
                 }
-                this.sidebar_search_results = hits;
+                if this.runtime.as_ref().is_none_or(|runtime| {
+                    runtime.workspace.root() != root || runtime.index.revision_token() != revision
+                }) {
+                    this.schedule_sidebar_search(this.sidebar_search_query.clone(), cx);
+                    return;
+                }
+                this.sidebar_search_has_more = hits.len() > 100;
+                this.sidebar_search_results = hits.into_iter().take(100).collect();
+                this.sidebar_search_pending = false;
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Inspect Git on a background thread and publish the snapshot into the
+    /// active workspace if it is still the same load. Workspace scans never
+    /// wait for Git, whose status walk can be slow for large parent repos.
+    fn refresh_repository_async(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self
+            .runtime
+            .as_ref()
+            .map(|runtime| runtime.workspace.root().to_path_buf())
+        else {
+            return;
+        };
+        self.repository_request = self.repository_request.wrapping_add(1);
+        let request = self.repository_request;
+        let expected_root = root.clone();
+        cx.spawn(async move |weak, cx| {
+            let repository = cx
+                .background_executor()
+                .spawn(async move { RepositoryState::inspect(&root) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.repository_request != request {
+                    return;
+                }
+                let Some(runtime) = &mut this.runtime else {
+                    return;
+                };
+                if runtime.workspace.root() != expected_root {
+                    return;
+                }
+                runtime.developer.repository = repository;
+                if matches!(this.modal, Some(ModalKind::DeveloperWorkspace)) {
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -1252,6 +1322,7 @@ impl NodusRoot {
         }
         self.previous_session = session.clone();
         self.open_tabs.clear();
+        self.recovery_journal.forget_all();
         self.reading_callouts.clear();
         self.live_preview = session.live_preview;
         self.pane_tabs.clear();
@@ -1262,6 +1333,8 @@ impl NodusRoot {
         self.sidebar_search_request = self.sidebar_search_request.wrapping_add(1);
         self.sidebar_search_query.clear();
         self.sidebar_search_results.clear();
+        self.sidebar_search_has_more = false;
+        self.sidebar_search_pending = false;
         self.file_filter.clear();
         self.file_filter_field
             .update(cx, |field, cx| field.set_text("", false, cx));
@@ -1298,6 +1371,7 @@ impl NodusRoot {
         self.link_mentions.clear();
         self.plugins.reset_workspace(cx);
         self.runtime = Some(runtime);
+        self.refresh_repository_async(cx);
         self.notify_recovery_available(cx);
         self.rebuild_tree_rows();
 
@@ -1305,12 +1379,29 @@ impl NodusRoot {
         let active_to_restore = session.active.take();
         let reading_mode = session.reading;
         let positions = std::mem::take(&mut session.positions);
+        let pane_layout = session.pane_layout.take();
 
         for note in tabs_to_open {
             self.open_note_internal(note, reading_mode, false, cx);
         }
         if let Some(active) = active_to_restore {
             self.open_note_internal(active, reading_mode, true, cx);
+        }
+        self.resizing_split = false;
+        self.split_vertical = true;
+        self.split_ratio = 0.5;
+        if let Some(mut layout) = pane_layout {
+            for key in layout.tabs.primary.iter().chain(&layout.tabs.secondary) {
+                if let TabKey::Image(path) = key {
+                    self.open_image_internal(path);
+                }
+            }
+            let keys: Vec<_> = self.open_tabs.iter().map(TabItem::key).collect();
+            layout.tabs.restore_loaded(&keys);
+            layout.normalize_ratio();
+            self.pane_tabs = layout.tabs;
+            self.split_vertical = layout.vertical;
+            self.split_ratio = layout.ratio;
         }
         self.restore_editor_positions(positions, cx);
         if unreadable_count > 0 {
@@ -1351,6 +1442,13 @@ impl NodusRoot {
             let editor = editor.read(cx);
             tab.cursor = editor.cursor();
             tab.scroll_y = editor.scroll_position();
+            tab.editor_mode = if tab.reading {
+                EditorMode::Reading
+            } else if editor.is_live_preview() {
+                EditorMode::LivePreview
+            } else {
+                EditorMode::Source
+            };
         }
     }
 
@@ -1367,6 +1465,10 @@ impl NodusRoot {
             let Some(position) = positions.get(&tab.note) else {
                 continue;
             };
+            if let Some(mode) = position.mode {
+                tab.reading = mode == EditorMode::Reading;
+                tab.editor_mode = mode;
+            }
             tab.reading_scroll_y = position.reading_scroll_y;
             tab.reading_scroll
                 .set_offset(gpui::point(px(0.0), px(-position.reading_scroll_y)));
@@ -1374,6 +1476,10 @@ impl NodusRoot {
                 continue;
             };
             editor.update(cx, |editor, cx| {
+                if let Some(mode) = position.mode.filter(|mode| *mode != EditorMode::Reading) {
+                    editor.set_live_preview(mode == EditorMode::LivePreview, cx);
+                }
+                editor.restore_reading_lines(position.reading_lines);
                 editor.restore_position(position.cursor, position.scroll_y, cx);
             });
             tab.cursor = position.cursor;
@@ -1402,6 +1508,7 @@ impl NodusRoot {
             .iter()
             .filter_map(|t| t.note().map(|n| n.note.clone()))
             .collect();
+        self.recovery_journal.retain_open_notes(root_path, &tabs);
         let active = self.active_note().cloned();
         let reading = self
             .active_tab_item()
@@ -1418,6 +1525,11 @@ impl NodusRoot {
                             cursor: note.cursor,
                             scroll_y: note.scroll_y,
                             reading_scroll_y: note.reading_scroll_y,
+                            mode: Some(note.editor_mode),
+                            reading_lines: note
+                                .editor
+                                .as_ref()
+                                .map_or(0, |editor| editor.read(cx).reading_lines()),
                         },
                     )
                 })
@@ -1433,6 +1545,11 @@ impl NodusRoot {
             backlinks_open: self.backlinks_open,
             graph_open: self.graph_open,
             positions,
+            pane_layout: Some(crate::persistence::PaneLayout {
+                tabs: self.pane_tabs.clone(),
+                vertical: self.split_vertical,
+                ratio: self.split_ratio,
+            }),
         };
         let mut persisted = self.persisted.lock().unwrap();
         persisted.set_session(root_path, session);
@@ -1482,6 +1599,9 @@ impl NodusRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if record_history {
+            self.remember_navigation_position(cx);
+        }
         self.hide_sidebar_overlay();
         let default_reading = self
             .active_tab_item()
@@ -1555,8 +1675,6 @@ impl NodusRoot {
                     },
                     reading: default_reading,
                     reading_scroll: gpui::ScrollHandle::new(),
-                    reading_document: None,
-                    reading_revision: 0,
                     reading_scroll_y: 0.0,
                     cursor: 0,
                     scroll_y: 0.0,
@@ -1577,13 +1695,29 @@ impl NodusRoot {
     }
 
     pub fn open_image(&mut self, relative: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_image_internal(relative) {
+            self.focus_active_editor(window, cx);
+            self.save_session_state(cx);
+            cx.notify();
+        }
+    }
+
+    fn open_image_internal(&mut self, relative: &Path) -> bool {
         self.plugins.leave_market();
         let Some(runtime) = &self.runtime else {
-            return;
+            return false;
         };
+        if !crate::workspace::is_image_path(relative) {
+            return false;
+        }
+        let Ok(abs) = crate::workspace::safe_join(runtime.workspace.root(), relative) else {
+            return false;
+        };
+        if !abs.is_file() {
+            return false;
+        }
         let key = TabKey::Image(relative.to_path_buf());
         if !self.open_tabs.iter().any(|t| t.key() == key) {
-            let abs = runtime.workspace.root().join(relative);
             let name = relative
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -1595,8 +1729,7 @@ impl NodusRoot {
             }));
         }
         self.pane_tabs.focus_or_open(key);
-        self.focus_active_editor(window, cx);
-        cx.notify();
+        true
     }
 
     pub fn on_tree_row_clicked(
@@ -1661,6 +1794,11 @@ impl NodusRoot {
             && let Some(idx) = self.open_tabs.iter().position(|t| &t.key() == key)
         {
             self.open_tabs.remove(idx);
+            if let Some(note) = key.note()
+                && let Some(runtime) = &self.runtime
+            {
+                self.recovery_journal.forget(runtime.workspace.root(), note);
+            }
         }
         self.focus_active_editor(window, cx);
         self.save_session_state(cx);
@@ -1842,8 +1980,7 @@ impl NodusRoot {
                 });
             match result {
                 Ok(note) => {
-                    runtime.index.add(note.clone(), &contents);
-                    runtime.developer.update_note(note.clone(), &contents);
+                    runtime.add_note(note.clone(), &contents);
                     if let Ok(workspace) = runtime.workspace.refresh() {
                         runtime.workspace = workspace;
                     }
@@ -1924,8 +2061,7 @@ impl NodusRoot {
                                 return;
                             }
                         }
-                        runtime.index.add(note_id.clone(), "");
-                        runtime.developer.update_note(note_id.clone(), "");
+                        runtime.add_note(note_id.clone(), "");
                         self.dismiss_modal(window, cx);
                         self.open_note_internal(note_id, false, true, cx);
                         self.focus_active_editor(window, cx);
@@ -2344,8 +2480,7 @@ impl NodusRoot {
             }
         }
         if let Some(runtime) = &mut self.runtime {
-            runtime.index.update(note.clone(), &text);
-            runtime.developer.update_note(note.clone(), &text);
+            runtime.update_note(note.clone(), &text);
         }
         if let Some(TabItem::Note(tab)) = self
             .open_tabs
@@ -2465,8 +2600,7 @@ impl NodusRoot {
         };
 
         if let Some(runtime) = &mut self.runtime {
-            runtime.index.update(note.clone(), &resulting_text);
-            runtime.developer.update_note(note.clone(), &resulting_text);
+            runtime.update_note(note.clone(), &resulting_text);
         }
         if let Some(TabItem::Note(tab)) = self
             .open_tabs
@@ -2662,8 +2796,9 @@ impl NodusRoot {
     }
 
     pub fn navigate_back(&mut self, _: &NavigateBack, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_navigation_position(cx);
         if let Some(note) = self.history.back() {
-            self.open_note(note, false, window, cx);
+            self.restore_navigation_visit(note, window, cx);
         }
     }
 
@@ -2673,9 +2808,53 @@ impl NodusRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.remember_navigation_position(cx);
         if let Some(note) = self.history.forward() {
-            self.open_note(note, false, window, cx);
+            self.restore_navigation_visit(note, window, cx);
         }
+    }
+
+    fn remember_navigation_position(&mut self, cx: &App) {
+        let Some(tab) = self.active_tab_item().and_then(|item| item.note()) else {
+            return;
+        };
+        let Some(editor) = &tab.editor else {
+            return;
+        };
+        let editor = editor.read(cx);
+        let position = crate::persistence::NotePosition {
+            cursor: editor.cursor(),
+            scroll_y: editor.scroll_position(),
+            reading_scroll_y: (-f32::from(tab.reading_scroll.offset().y)).max(0.0),
+            reading_lines: editor.reading_lines(),
+            mode: Some(if tab.reading {
+                EditorMode::Reading
+            } else if editor.is_live_preview() {
+                EditorMode::LivePreview
+            } else {
+                EditorMode::Source
+            }),
+        };
+        let note = tab.note.clone();
+        self.history.remember_position(note, position);
+    }
+
+    fn restore_navigation_visit(
+        &mut self,
+        note: NoteId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let position = self.history.current_position();
+        self.open_note(note.clone(), false, window, cx);
+        if let Some(position) = position
+            && self.active_note() == Some(&note)
+        {
+            self.restore_editor_positions([(note, position)].into_iter().collect(), cx);
+            self.focus_active_editor(window, cx);
+            self.save_session_state(cx);
+        }
+        cx.notify();
     }
 
     pub fn toggle_sidebar(
@@ -3123,10 +3302,12 @@ impl NodusRoot {
 
     fn apply_live_preview(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.live_preview = enabled;
-        for tab in &self.open_tabs {
-            if let Some(editor) = tab.note().and_then(|tab| tab.editor.as_ref()) {
-                editor.update(cx, |editor, cx| editor.set_live_preview(enabled, cx));
-            }
+        if let Some(editor) = self
+            .active_tab_item()
+            .and_then(|tab| tab.note())
+            .and_then(|tab| tab.editor.clone())
+        {
+            editor.update(cx, |editor, cx| editor.set_live_preview(enabled, cx));
         }
     }
 
@@ -3139,7 +3320,11 @@ impl NodusRoot {
         let Some(tab) = self.active_tab_item_mut().and_then(|tab| tab.note_mut()) else {
             return;
         };
-        let enabled = tab.reading || !self.live_preview;
+        let enabled = tab.reading
+            || !tab
+                .editor
+                .as_ref()
+                .is_some_and(|editor| editor.read(cx).is_live_preview());
         if let Some(tab) = self.active_tab_item_mut().and_then(|tab| tab.note_mut()) {
             tab.reading = false;
         }
@@ -3212,32 +3397,13 @@ impl NodusRoot {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = self
-            .runtime
-            .as_ref()
-            .map(|runtime| runtime.workspace.root().to_path_buf())
-        else {
+        if self.runtime.is_none() {
             self.push_toast(ToastKind::Info, "Open a workspace first", cx);
             return;
-        };
-        let expected_root = root.clone();
+        }
         self.modal = Some(ModalKind::DeveloperWorkspace);
         cx.notify();
-        cx.spawn(async move |weak, cx| {
-            let repository = cx
-                .background_executor()
-                .spawn(async move { RepositoryState::inspect(&root) })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                if let Some(runtime) = &mut this.runtime
-                    && runtime.workspace.root() == expected_root
-                {
-                    runtime.developer.repository = repository;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        self.refresh_repository_async(cx);
     }
 
     pub fn open_code_capture(
@@ -3254,6 +3420,14 @@ impl NodusRoot {
             );
             return;
         };
+        if matches!(runtime.developer.repository, RepositoryState::Pending) {
+            self.push_toast(
+                ToastKind::Info,
+                "Still checking the Git repository; try again in a moment",
+                cx,
+            );
+            return;
+        }
         if !matches!(runtime.developer.repository, RepositoryState::Ready(_)) {
             self.push_toast(
                 ToastKind::Info,
@@ -3328,8 +3502,7 @@ impl NodusRoot {
         match result {
             Ok(note) => {
                 if let Some(runtime) = &mut self.runtime {
-                    runtime.index.add(note.clone(), &contents);
-                    runtime.developer.update_note(note.clone(), &contents);
+                    runtime.add_note(note.clone(), &contents);
                     if let Ok(workspace) = runtime.workspace.refresh() {
                         runtime.workspace = workspace;
                     }
@@ -3541,8 +3714,7 @@ impl NodusRoot {
             return;
         }
         if let Some(runtime) = &mut self.runtime {
-            runtime.index.update(note.clone(), &contents);
-            runtime.developer.update_note(note.clone(), &contents);
+            runtime.update_note(note.clone(), &contents);
         }
         if let Some(TabItem::Note(tab)) = self
             .open_tabs
@@ -3591,10 +3763,7 @@ impl NodusRoot {
         let root = runtime.workspace.root().to_path_buf();
         match create_note_with_contents(&root, &parent, &template.name, &template.contents) {
             Ok(note) => {
-                runtime.index.add(note.clone(), &template.contents);
-                runtime
-                    .developer
-                    .update_note(note.clone(), &template.contents);
+                runtime.add_note(note.clone(), &template.contents);
                 if let Ok(workspace) = runtime.workspace.refresh() {
                     runtime.workspace = workspace;
                 }
@@ -3777,6 +3946,20 @@ impl NodusRoot {
 
 impl Render for NodusRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let revision = self
+            .runtime
+            .as_ref()
+            .map(|runtime| runtime.index.revision_token());
+        if matches!(self.modal, Some(ModalKind::SearchPanel))
+            && !self.search_query.trim().is_empty()
+            && self.search_revision != revision
+        {
+            self.schedule_search_panel(self.search_query.clone(), cx);
+        }
+        if !self.sidebar_search_query.trim().is_empty() && self.sidebar_search_revision != revision
+        {
+            self.schedule_sidebar_search(self.sidebar_search_query.clone(), cx);
+        }
         // Preview belongs to the picker. Closing or replacing it automatically
         // restores the saved choice, even if the OS appearance changed meanwhile.
         self.theme = theme::resolve(
@@ -4124,7 +4307,11 @@ impl NodusRoot {
             .is_some_and(|tab| tab.reading)
         {
             EditorMode::Reading
-        } else if self.live_preview {
+        } else if current_tab
+            .and_then(|tab| tab.note())
+            .and_then(|tab| tab.editor.as_ref())
+            .is_some_and(|editor| editor.read(cx).is_live_preview())
+        {
             EditorMode::LivePreview
         } else {
             EditorMode::Source
@@ -5303,13 +5490,7 @@ impl NodusRoot {
                 next_line: 0,
             });
         };
-        let editor = editor.read(cx);
-        if note_tab.reading_revision == editor.revision()
-            && let Some(document) = &note_tab.reading_document
-        {
-            return document.clone();
-        }
-        editor.reading_document()
+        editor.read(cx).reading_document()
     }
 
     /// Append the next bounded source chunk to a note's reading document.
@@ -5323,28 +5504,7 @@ impl NodusRoot {
         let Some(editor) = tab.editor.clone() else {
             return;
         };
-        let revision = editor.read(cx).revision();
-        let current = if tab.reading_revision == revision {
-            tab.reading_document.clone()
-        } else {
-            None
-        }
-        .unwrap_or_else(|| editor.read(cx).reading_document());
-        if !current.truncated {
-            return;
-        }
-        let text = editor.read(cx).text().to_string();
-        let next = crate::markdown::reading::parse_from(&text, current.next_line);
-        let mut blocks = current.blocks.clone();
-        blocks.extend(next.blocks);
-        tab.reading_document = Some(std::rc::Rc::new(
-            crate::markdown::reading::ReadingDocument {
-                blocks,
-                truncated: next.truncated,
-                next_line: next.next_line,
-            },
-        ));
-        tab.reading_revision = revision;
+        editor.read(cx).load_more_reading();
         cx.notify();
     }
 
@@ -5370,13 +5530,13 @@ impl NodusRoot {
                     .text()
                     .trim_end_matches(['\r', '\n'])
                     .to_string();
-                let matches = crate::markdown::reading::find_matches(&document, &query);
+                let matches = editor.read(cx).reading_matches(&query);
                 let active = self
                     .reading_find_active
                     .filter(|index| *index < matches.len());
                 (matches, active)
             } else {
-                (Vec::new(), None)
+                (std::rc::Rc::new(Vec::new()), None)
             };
             let (root, index) = {
                 let runtime = self.runtime.as_ref().unwrap();
@@ -5897,6 +6057,7 @@ impl NodusRoot {
                 ModalKind::QuickSwitcher => render_quick_switcher(self, cx),
                 ModalKind::FindReplace { replace } => self.render_find_replace(replace, cx),
                 ModalKind::SearchPanel => render_search_panel(self, cx),
+                ModalKind::Outline { .. } => self.render_outline(cx),
                 ModalKind::WikiLinkPicker {
                     target,
                     candidates,
@@ -6476,6 +6637,7 @@ impl NodusRoot {
         };
         let RepositoryState::Ready(repository) = &runtime.developer.repository else {
             let message = match &runtime.developer.repository {
+                RepositoryState::Pending => "Checking the Git repository...",
                 RepositoryState::NotRepository => "This workspace is not inside a Git repository.",
                 RepositoryState::Unavailable => {
                     "Git is unavailable or the repository could not be read."

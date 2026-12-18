@@ -8,6 +8,10 @@
 use super::code::{Code, Token};
 use std::ops::Range;
 
+#[path = "highlight/cache.rs"]
+mod cache;
+pub use cache::{HighlightCache, LineChange};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Role {
     #[default]
@@ -102,7 +106,7 @@ pub fn highlight_line(line: &str) -> HighlightedLine {
     State::default().line(line, 0)
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 struct State {
     in_frontmatter: bool,
     fence: Option<(char, usize, Code)>,

@@ -67,6 +67,9 @@ pub fn read_note(path: &Path) -> Result<String> {
 
 /// Create a new, empty Markdown note, choosing a unique name when one exists.
 pub fn create_note(root: &Path, parent: &Path, title: &str) -> Result<NoteId> {
+    super::ensure_visible_destination(
+        &parent.join(note_file_name(title).context("Enter a valid note title")?),
+    )?;
     let parent_abs = safe_join(root, parent)?;
     if !parent_abs.is_dir() {
         bail!("{} is not a folder", parent.display());
@@ -88,6 +91,9 @@ pub fn create_note_with_contents(
     title: &str,
     contents: &str,
 ) -> Result<NoteId> {
+    super::ensure_visible_destination(
+        &parent.join(note_file_name(title).context("Enter a valid note title")?),
+    )?;
     let parent_abs = safe_join(root, parent)?;
     if !parent_abs.is_dir() {
         bail!("{} is not a folder", parent.display());
@@ -121,6 +127,7 @@ pub(super) fn write_new_note(path: &Path, contents: &str) -> Result<()> {
 
 /// Create a new folder, choosing a unique name when one exists.
 pub fn create_folder(root: &Path, parent: &Path, name: &str) -> Result<PathBuf> {
+    super::ensure_visible_destination(&parent.join(name.trim()))?;
     let parent_abs = safe_join(root, parent)?;
     if !parent_abs.is_dir() {
         bail!("{} is not a folder", parent.display());
@@ -176,6 +183,12 @@ pub fn rename_entry(root: &Path, relative: &Path, new_name: &str) -> Result<Path
     };
 
     let parent = source.parent().context("source has no parent")?;
+    super::ensure_visible_destination(
+        &relative
+            .parent()
+            .unwrap_or(Path::new(""))
+            .join(&target_name),
+    )?;
     let destination = parent.join(&target_name);
     if destination.exists() {
         bail!("{} already exists", target_name);
@@ -218,6 +231,7 @@ pub fn move_entry(root: &Path, relative: &Path, destination_parent: &Path) -> Re
         );
     }
     let file_name = source.file_name().context("source has no file name")?;
+    super::ensure_visible_destination(&destination_parent.join(file_name))?;
     let destination = dest_dir.join(file_name);
     if destination.exists() {
         bail!(
@@ -270,7 +284,17 @@ pub fn safe_join(root: &Path, relative: &Path) -> Result<PathBuf> {
     let mut result = root.to_path_buf();
     for component in relative.components() {
         match component {
-            std::path::Component::Normal(part) => result.push(part),
+            std::path::Component::Normal(part) => {
+                // A component can become a drive prefix when interpreted as a
+                // standalone Windows path. Reject it before push replaces root.
+                if Path::new(part)
+                    .components()
+                    .any(|nested| !matches!(nested, std::path::Component::Normal(_)))
+                {
+                    bail!("drive prefixes are not allowed inside workspace paths");
+                }
+                result.push(part);
+            }
             std::path::Component::CurDir => {}
             _ => bail!("path traversal is not allowed"),
         }

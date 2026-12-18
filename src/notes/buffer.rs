@@ -2,7 +2,14 @@
 //! editing helpers. It knows nothing about GPUI or the filesystem.
 
 use std::ops::Range;
-use unicode_segmentation::UnicodeSegmentation;
+use std::sync::OnceLock;
+use unicode_segmentation::GraphemeCursor;
+
+use super::{
+    changes::{PendingChanges, TextChanges},
+    lines::LineOffsets,
+    metrics::TextMetrics,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditKind {
@@ -31,6 +38,9 @@ struct Edit {
 #[derive(Clone, Debug)]
 pub struct NoteBuffer {
     text: String,
+    metrics: OnceLock<TextMetrics>,
+    line_offsets: LineOffsets,
+    changes: PendingChanges,
     selection: Range<usize>,
     reversed: bool,
     undo: Vec<Edit>,
@@ -46,8 +56,12 @@ impl NoteBuffer {
     pub fn new(text: impl Into<String>) -> Self {
         let text = text.into();
         let len = text.len();
+        let line_offsets = LineOffsets::new(&text);
         Self {
             text,
+            metrics: OnceLock::new(),
+            line_offsets,
+            changes: PendingChanges::new(1),
             selection: len..len,
             reversed: false,
             undo: Vec::new(),
@@ -74,6 +88,10 @@ impl NoteBuffer {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub fn take_changes(&mut self) -> TextChanges {
+        self.changes.take(self.revision)
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -318,7 +336,7 @@ impl NoteBuffer {
         }
         for edit in &edits {
             let inserted_range = edit.range.start..edit.range.start + edit.inserted.len();
-            self.text.replace_range(inserted_range, &edit.removed);
+            self.apply_text_edit(inserted_range, &edit.removed);
         }
         if let Some(first) = edits.last() {
             self.selection = first.before..first.before;
@@ -343,7 +361,7 @@ impl NoteBuffer {
         }
         for edit in &edits {
             let removed_range = edit.range.start..edit.range.start + edit.removed.len();
-            self.text.replace_range(removed_range, &edit.inserted);
+            self.apply_text_edit(removed_range, &edit.inserted);
         }
         if let Some(first) = edits.last() {
             self.selection = first.after..first.after;
@@ -379,14 +397,14 @@ impl NoteBuffer {
         self.reversed = false;
         self.revision += 1;
         self.saved_revision = self.revision;
+        self.metrics = OnceLock::new();
+        self.line_offsets = LineOffsets::new(&self.text);
+        self.changes.reset(self.revision);
     }
 
     pub fn line_start(&self, offset: usize) -> usize {
         let offset = self.clamp_boundary(offset);
-        self.text[..offset]
-            .rfind('\n')
-            .map(|index| index + 1)
-            .unwrap_or(0)
+        self.line_offsets.as_slice()[self.line_offsets.line_index(offset)]
     }
 
     pub fn line_end(&self, offset: usize) -> usize {
@@ -416,22 +434,15 @@ impl NoteBuffer {
 
     pub fn line_col(&self, offset: usize) -> (usize, usize) {
         let offset = self.clamp_boundary(offset);
-        let line = self.text[..offset]
-            .bytes()
-            .filter(|byte| *byte == b'\n')
-            .count();
+        let line = self.line_offsets.line_index(offset);
         let column = self.text[self.line_start(offset)..offset].chars().count();
         (line, column)
     }
 
     pub fn offset_for_line_col(&self, line: usize, column: usize) -> usize {
-        let mut start = 0;
-        for _ in 0..line {
-            match self.text[start..].find('\n') {
-                Some(index) => start += index + 1,
-                None => return self.text.len(),
-            }
-        }
+        let Some(&start) = self.line_offsets.as_slice().get(line) else {
+            return self.text.len();
+        };
         let end = self.line_end(start);
         for (count, (index, _)) in self.text[start..end].char_indices().enumerate() {
             if count == column {
@@ -442,7 +453,7 @@ impl NoteBuffer {
     }
 
     pub fn line_count(&self) -> usize {
-        self.text.bytes().filter(|byte| *byte == b'\n').count() + 1
+        self.line_offsets.as_slice().len()
     }
 
     /// Insert a newline, continuing lists, checkboxes, and blockquotes.
@@ -458,8 +469,7 @@ impl NoteBuffer {
         let suffix_has_content = !self.text[cursor..self.line_end(cursor)].trim().is_empty();
         if continuation.is_empty && !suffix_has_content {
             // Pressing Enter on an empty list item exits the list.
-            self.replace_range(line_start..cursor, "", EditKind::Replace);
-            self.insert_text(newline);
+            self.replace_range(line_start..cursor, newline, EditKind::Replace);
         } else {
             self.insert_text(&format!("{newline}{}", continuation.text));
         }
@@ -507,8 +517,8 @@ impl NoteBuffer {
             let after_end = (selection.end + suffix.len()).min(self.text.len());
             if before + prefix.len() == selection.start
                 && selection.end + suffix.len() <= self.text.len()
-                && self.text[before..selection.start] == *prefix
-                && self.text[selection.end..after_end] == *suffix
+                && self.text.get(before..selection.start) == Some(prefix)
+                && self.text.get(selection.end..after_end) == Some(suffix)
             {
                 let start = before;
                 let end = after_end;
@@ -533,11 +543,15 @@ impl NoteBuffer {
     }
 
     pub fn word_count(&self) -> usize {
-        self.text.split_whitespace().count()
+        self.metrics
+            .get_or_init(|| TextMetrics::new(&self.text))
+            .words
     }
 
     pub fn char_count(&self) -> usize {
-        self.text.chars().count()
+        self.metrics
+            .get_or_init(|| TextMetrics::new(&self.text))
+            .characters
     }
 
     fn transform_lines(&mut self, transform: impl Fn(&str) -> String) {
@@ -579,13 +593,37 @@ impl NoteBuffer {
         if ranges.is_empty() {
             return 0;
         }
-        let before = self.undo.len();
-        self.begin_undo_group();
-        for range in ranges.iter().rev() {
-            self.replace_range(range.clone(), replacement, kind);
+        let start = self.clamp_boundary(ranges[0].start);
+        let end = self.clamp_boundary(ranges.last().expect("nonempty ranges").end);
+        let mut updated = String::new();
+        let mut cursor = start;
+        let mut changed = 0;
+        let mut first_changed = None;
+        for range in ranges {
+            let from = self.clamp_boundary(range.start);
+            let to = self.clamp_boundary(range.end);
+            assert!(
+                cursor <= from && from <= to,
+                "replacement ranges must be ascending and disjoint"
+            );
+            updated.push_str(&self.text[cursor..from]);
+            updated.push_str(replacement);
+            if &self.text[from..to] != replacement {
+                changed += 1;
+                first_changed.get_or_insert(from);
+            }
+            cursor = to;
         }
-        self.end_undo_group();
-        self.undo.len() - before
+        if changed > 0 {
+            self.begin_undo_group();
+            self.replace_range(start..end, &updated, kind);
+            self.set_cursor(first_changed.expect("changed range") + replacement.len());
+            if let Some(edit) = self.undo.last_mut() {
+                edit.after = self.selection.end;
+            }
+            self.end_undo_group();
+        }
+        changed
     }
 
     /// Start grouping subsequent edits into a single undo step.
@@ -607,7 +645,7 @@ impl NoteBuffer {
             return;
         }
         let before = self.cursor();
-        self.text.replace_range(start..end, text);
+        self.apply_text_edit(start..end, text);
         let after = start + text.len();
         self.selection = after..after;
         self.reversed = false;
@@ -625,6 +663,17 @@ impl NoteBuffer {
             cursor_moves: self.cursor_moves,
         };
         self.push_edit(edit);
+    }
+
+    fn apply_text_edit(&mut self, range: Range<usize>, inserted: &str) {
+        if range.len().saturating_add(inserted.len()) > 64 * 1024 {
+            self.metrics = OnceLock::new();
+        } else if let Some(metrics) = self.metrics.get_mut() {
+            metrics.replace(&self.text, range.clone(), inserted);
+        }
+        self.line_offsets.replace(range.clone(), inserted);
+        self.changes.record(range.clone(), inserted);
+        self.text.replace_range(range, inserted);
     }
 
     fn push_edit(&mut self, edit: Edit) {
@@ -691,17 +740,16 @@ impl NoteBuffer {
     }
 
     fn previous_boundary(&self, offset: usize) -> usize {
-        self.text
-            .grapheme_indices(true)
-            .rev()
-            .find_map(|(index, _)| (index < offset).then_some(index))
+        GraphemeCursor::new(offset, self.text.len(), true)
+            .prev_boundary(&self.text, 0)
+            .expect("complete text provides grapheme context")
             .unwrap_or(0)
     }
 
     fn next_boundary(&self, offset: usize) -> usize {
-        self.text
-            .grapheme_indices(true)
-            .find_map(|(index, _)| (index > offset).then_some(index))
+        GraphemeCursor::new(offset, self.text.len(), true)
+            .next_boundary(&self.text, 0)
+            .expect("complete text provides grapheme context")
             .unwrap_or(self.text.len())
     }
 }
@@ -782,6 +830,108 @@ fn list_continuation(prefix: &str) -> Option<Continuation> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_cached_counts(buffer: &NoteBuffer) {
+        let text = buffer.text();
+        assert_eq!(buffer.word_count(), text.split_whitespace().count());
+        assert_eq!(buffer.char_count(), text.chars().count());
+        assert_eq!(
+            buffer.line_count(),
+            text.bytes().filter(|byte| *byte == b'\n').count() + 1
+        );
+        for (offset, _) in text
+            .char_indices()
+            .chain(std::iter::once((text.len(), '\0')))
+        {
+            let line = text[..offset].bytes().filter(|byte| *byte == b'\n').count();
+            let start = text[..offset].rfind('\n').map_or(0, |byte| byte + 1);
+            assert_eq!(
+                buffer.line_col(offset),
+                (line, text[start..offset].chars().count())
+            );
+        }
+    }
+
+    fn replay(buffer: &mut NoteBuffer, mirror: &mut String, revision: &mut u64) {
+        let changes = buffer.take_changes();
+        assert_eq!(changes.before_revision(), *revision);
+        for patch in changes.patches().expect("small batch") {
+            mirror.replace_range(patch.range.clone(), &patch.inserted);
+        }
+        assert_eq!(mirror, buffer.text());
+        *revision = changes.after_revision();
+    }
+
+    #[test]
+    fn cached_metrics_and_recovery_edits_survive_unicode_undo_and_redo() {
+        let mut buffer = NoteBuffer::new("one\r\ntwo café\u{a0}🙂\nlast");
+        let mut mirror = buffer.text().to_string();
+        let mut revision = buffer.take_changes().after_revision();
+        assert_cached_counts(&buffer);
+        for step in 0..100 {
+            let before = buffer.text().to_string();
+            let points: Vec<_> = before
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain(std::iter::once(before.len()))
+                .collect();
+            let a = points[(step * 17) % points.len()];
+            let b = points[(step * 31) % points.len()];
+            let prior = buffer.revision();
+            buffer.select(a.min(b), a.max(b));
+            buffer.insert_text(["", "hello world", "\r\n", "é\u{2003}🙂", "**"][step % 5]);
+            let edited = buffer.text().to_string();
+            assert_cached_counts(&buffer);
+            replay(&mut buffer, &mut mirror, &mut revision);
+            if buffer.revision() != prior {
+                assert!(buffer.undo());
+                assert_eq!(buffer.text(), before);
+                assert_cached_counts(&buffer);
+                replay(&mut buffer, &mut mirror, &mut revision);
+                assert!(buffer.redo());
+                assert_eq!(buffer.text(), edited);
+                assert_cached_counts(&buffer);
+                replay(&mut buffer, &mut mirror, &mut revision);
+            }
+        }
+    }
+
+    #[test]
+    fn bulk_edits_and_reload_reset_metrics_and_recovery_identity() {
+        let mut buffer = NoteBuffer::new("small");
+        assert_cached_counts(&buffer);
+        let original_epoch = buffer.take_changes().epoch().clone();
+        let large = "one two\r\n".repeat(10_000);
+        buffer.replace_range(0..buffer.len(), &large, EditKind::Replace);
+        assert_eq!(buffer.word_count(), 20_000);
+        assert_eq!(buffer.char_count(), large.chars().count());
+        assert_eq!(buffer.line_count(), 10_001);
+        let changes = buffer.take_changes();
+        assert!(changes.patches().is_none());
+        assert_eq!(changes.epoch(), &original_epoch);
+        assert!(buffer.undo());
+        assert_cached_counts(&buffer);
+        buffer.reload("new\n🙂 source");
+        assert_cached_counts(&buffer);
+        let reload = buffer.take_changes();
+        assert_ne!(reload.epoch(), &original_epoch);
+        assert!(reload.patches().is_none());
+    }
+
+    #[test]
+    fn cloned_editable_buffers_have_distinct_recovery_sources() {
+        let mut original = NoteBuffer::new("source");
+        let epoch = original.take_changes().epoch().clone();
+        let mut fork = original.clone();
+        fork.insert_text(" fork");
+        let forked = fork.take_changes();
+        assert_ne!(forked.epoch(), &epoch);
+        assert!(forked.patches().is_none());
+        original.insert_text(" original");
+        let changed = original.take_changes();
+        assert_eq!(changed.epoch(), &epoch);
+        assert!(changed.patches().is_some());
+    }
 
     fn buffer(text: &str) -> NoteBuffer {
         NoteBuffer::new(text)

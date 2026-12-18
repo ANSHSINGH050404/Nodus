@@ -27,6 +27,7 @@ impl Default for DailyPreferences {
 impl DailyPreferences {
     pub fn validate(&self) -> Result<()> {
         let folder = self.folder.replace('\\', "/");
+        crate::workspace::ensure_visible_destination(std::path::Path::new(&folder))?;
         if folder.is_empty()
             || folder
                 .split('/')

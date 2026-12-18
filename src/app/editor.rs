@@ -6,16 +6,18 @@
 //! [`EditorEvent::Edited`] so the shell can autosave and re-index.
 
 use std::ops::Range;
-use std::{cell::OnceCell, rc::Rc};
+use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::app::actions::*;
 use crate::app::{
     theme,
     typography::{self, Metrics, caret_position, range_bounds},
 };
+use crate::markdown::highlight::{HighlightCache, LineChange};
 use crate::markdown::live_preview::{LineProjection, reveal_line};
-use crate::markdown::{HighlightedLine, Role, highlight_document};
-use crate::notes::{EditKind, NoteBuffer};
+use crate::markdown::{HighlightedLine, Role};
+use crate::notes::{BufferEpoch, EditKind, NoteBuffer, TextChanges};
 use crate::preferences::{DEFAULT_EDITOR_WIDTH, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT};
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
@@ -41,21 +43,35 @@ enum ScrollTarget {
     Offset(usize),
 }
 
+#[derive(Clone, Copy)]
+struct LineMeasurement {
+    height: f32,
+    width: f32,
+    revealed: bool,
+}
+
 pub struct NoteEditor {
     font_size: f32,
     line_height_factor: f32,
     editor_max_width: f32,
     live_preview: bool,
-    reading_document: OnceCell<Rc<crate::markdown::reading::ReadingDocument>>,
+    reading_cache: crate::markdown::reading::ReadingCache,
     focus_handle: FocusHandle,
     buffer: NoteBuffer,
     composition: crate::notes::composition::Composition,
-    highlighted: Vec<HighlightedLine>,
-    line_offsets: Vec<usize>,
+    highlighted: HighlightCache,
+    line_offsets: Arc<Vec<usize>>,
+    highlighted_revision: u64,
+    highlighted_epoch: BufferEpoch,
+    recovery_changes: Option<TextChanges>,
 
     content_width: f32,
     content_height: f32,
     shapes_dirty: bool,
+    layout_dirty: bool,
+    measurements: Vec<Option<LineMeasurement>>,
+    layout_anchor: Option<(usize, f32)>,
+    layout_measurement_count: u64,
     // A source line can span several visual rows. The last entry is the
     // bottom of the document, so each height is a difference of two tops.
     line_tops: Vec<f32>,
@@ -69,7 +85,8 @@ pub struct NoteEditor {
     drag_selecting: bool,
     drag_start: Option<usize>,
     find_query: String,
-    find_matches: Vec<Range<usize>>,
+    find_matches: Arc<Vec<Range<usize>>>,
+    find_cache: crate::search::find::FindCache,
     find_active: Option<usize>,
 }
 
@@ -81,8 +98,11 @@ impl Focusable for NoteEditor {
 
 impl NoteEditor {
     pub fn new(text: impl Into<String>, cx: &mut Context<Self>) -> Self {
-        let buffer = NoteBuffer::new(text);
-        let (highlighted, line_offsets) = Self::analyze(buffer.text());
+        let mut buffer = NoteBuffer::new(text);
+        let changes = buffer.take_changes();
+        let highlighted = HighlightCache::new(buffer.text());
+        let line_offsets = highlighted.offsets().clone();
+        let measurements = vec![None; highlighted.len()];
         let content_height = buffer.line_count() as f32
             * Metrics::prose(DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT)
                 .code()
@@ -92,16 +112,23 @@ impl NoteEditor {
             line_height_factor: DEFAULT_LINE_HEIGHT,
             editor_max_width: DEFAULT_EDITOR_WIDTH,
             live_preview: false,
-            reading_document: OnceCell::new(),
+            reading_cache: Default::default(),
             focus_handle: cx.focus_handle(),
             buffer,
             composition: Default::default(),
             highlighted,
             line_offsets,
+            highlighted_revision: changes.after_revision(),
+            highlighted_epoch: changes.epoch().clone(),
+            recovery_changes: None,
 
             content_width: GUTTER_WIDTH,
             content_height,
             shapes_dirty: true,
+            layout_dirty: true,
+            measurements,
+            layout_anchor: None,
+            layout_measurement_count: 0,
             line_tops: Vec::new(),
             revealed: 0..0,
             wrap_width: px(DEFAULT_EDITOR_WIDTH),
@@ -113,7 +140,8 @@ impl NoteEditor {
             drag_selecting: false,
             drag_start: None,
             find_query: String::new(),
-            find_matches: Vec::new(),
+            find_matches: Arc::default(),
+            find_cache: Default::default(),
             find_active: None,
         }
     }
@@ -167,6 +195,7 @@ impl NoteEditor {
         };
         self.last_cursor = Some(self.cursor());
         self.scroll_target = None;
+        self.layout_anchor = None;
         cx.notify();
     }
 
@@ -187,7 +216,8 @@ impl NoteEditor {
             return;
         }
         self.find_query.clear();
-        self.find_matches.clear();
+        self.find_matches = Arc::default();
+        self.find_cache = Default::default();
         self.find_active = None;
         cx.notify();
     }
@@ -280,7 +310,9 @@ impl NoteEditor {
     }
 
     fn refresh_find_matches(&mut self) {
-        self.find_matches = crate::search::find::find_all(self.buffer.text(), &self.find_query);
+        self.find_matches =
+            self.find_cache
+                .matches(self.buffer.text(), self.buffer.revision(), &self.find_query);
         if self
             .find_active
             .is_some_and(|index| index >= self.find_matches.len())
@@ -384,9 +416,31 @@ impl NoteEditor {
     }
 
     pub fn reading_document(&self) -> Rc<crate::markdown::reading::ReadingDocument> {
-        self.reading_document
-            .get_or_init(|| Rc::new(crate::markdown::reading::parse(self.buffer.text())))
-            .clone()
+        self.reading_cache
+            .document(self.buffer.text(), self.revision())
+    }
+
+    pub fn load_more_reading(&self) -> bool {
+        self.reading_cache
+            .load_more(self.buffer.text(), self.revision())
+    }
+
+    pub fn reading_heading(&self, heading: &str) -> Option<usize> {
+        self.reading_cache
+            .heading(self.buffer.text(), self.revision(), heading)
+    }
+
+    pub fn reading_lines(&self) -> usize {
+        self.reading_cache.loaded_lines()
+    }
+
+    pub fn reading_matches(&self, query: &str) -> Rc<Vec<crate::markdown::reading::ReadingMatch>> {
+        self.reading_cache
+            .matches(self.buffer.text(), self.revision(), query)
+    }
+
+    pub fn restore_reading_lines(&self, lines: usize) {
+        self.reading_cache.restore_loaded_lines(lines);
     }
 
     pub fn revision(&self) -> u64 {
@@ -416,20 +470,32 @@ impl NoteEditor {
     /// Replace the document text (e.g. after an external reload).
     pub fn reload(&mut self, text: impl Into<String>) {
         self.composition.clear();
-        self.reading_document.take();
         let text = text.into();
         self.buffer.reload(text);
-        let (highlighted, line_offsets) = Self::analyze(self.buffer.text());
-        self.highlighted = highlighted;
-        self.line_offsets = line_offsets;
+        self.highlighted.update(self.buffer.text());
+        self.line_offsets = self.highlighted.offsets().clone();
+        let changes = self.buffer.take_changes();
+        self.highlighted_revision = changes.after_revision();
+        self.highlighted_epoch = changes.epoch().clone();
+        self.recovery_changes = None;
+        self.measurements = vec![None; self.highlighted.len()];
+        self.layout_dirty = true;
+        self.layout_anchor = None;
         self.shapes_dirty = true;
         let len = self.buffer.text().len();
         self.buffer
             .select(0, len.min(self.buffer.selection().start));
+        self.refresh_find_matches();
     }
 
     pub fn cursor(&self) -> usize {
         self.buffer.cursor()
+    }
+
+    pub(crate) fn take_recovery_changes(&mut self) -> TextChanges {
+        self.recovery_changes
+            .take()
+            .unwrap_or_else(|| self.buffer.take_changes())
     }
 
     pub fn selection(&self) -> Range<usize> {
@@ -468,6 +534,19 @@ impl NoteEditor {
         self.scroll_to_line(line);
     }
 
+    /// Reveal a workspace search match in source mode without editing text.
+    pub fn reveal_search_match(&mut self, query: &str, cx: &mut Context<Self>) -> bool {
+        let Some(range) = crate::search::body_match(self.buffer.text(), query) else {
+            return false;
+        };
+        self.set_live_preview(false, cx);
+        self.composition.clear();
+        self.scroll_target = Some(ScrollTarget::Offset(range.start));
+        self.buffer.select(range.start, range.end);
+        cx.notify();
+        true
+    }
+
     pub fn content_width(&self) -> f32 {
         self.content_width
     }
@@ -476,19 +555,16 @@ impl NoteEditor {
         self.content_height
     }
 
-    pub fn scroll_offset(&self) -> f32 {
-        self.scroll_y
+    pub fn layout_measurement_count(&self) -> u64 {
+        self.layout_measurement_count
     }
 
-    fn analyze(text: &str) -> (Vec<HighlightedLine>, Vec<usize>) {
-        let highlighted = highlight_document(text);
-        let mut line_offsets = vec![0usize];
-        for (pos, ch) in text.char_indices() {
-            if ch == '\n' {
-                line_offsets.push(pos + 1);
-            }
-        }
-        (highlighted, line_offsets)
+    pub fn last_highlighted_lines(&self) -> usize {
+        self.highlighted.last_reparsed_lines()
+    }
+
+    pub fn scroll_offset(&self) -> f32 {
+        self.scroll_y
     }
 
     fn line_text(&self, index: usize) -> &str {
@@ -583,45 +659,68 @@ impl NoteEditor {
             0..0
         };
         let rebuild = self.shapes_dirty || self.wrap_width != width;
-        if rebuild || self.revealed != revealed {
-            let anchor = self.line_at_y(self.scroll_y);
-            let old_top = self.line_top(anchor);
-            let old_height = self.line_top(anchor + 1) - old_top;
+        if rebuild || self.layout_dirty || self.revealed != revealed {
+            let anchor = self.layout_anchor.take().or_else(|| {
+                if self.line_tops.is_empty() {
+                    return None;
+                }
+                let index = self.line_at_y(self.scroll_y);
+                let top = self.line_top(index);
+                let height = self.line_top(index + 1) - top;
+                Some((
+                    index,
+                    if height > 0.0 {
+                        ((self.scroll_y - top) / height).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    },
+                ))
+            });
             self.wrap_width = width;
             let mut tops = Vec::with_capacity(self.line_count() + 1);
             let mut y = 0.0;
             let mut max_width = self.text_x();
             for index in 0..self.line_count() {
                 tops.push(y);
-                // Moving the caret only changes wrapping on lines whose Markdown
-                // markers have just been shown or hidden.
-                if !rebuild && self.revealed.contains(&index) == revealed.contains(&index) {
-                    y += self.line_tops[index + 1] - self.line_tops[index];
-                    continue;
-                }
-                let metrics = self.line_metrics(index);
-                if self.line_text(index).is_empty() {
-                    y += metrics.height;
-                    continue;
-                }
-                let line = self.shape(index, &self.projection(index), window);
-                max_width = max_width.max(f32::from(line.width()) + self.text_x());
-                y += f32::from(line.size(px(metrics.height)).height);
+                let reveal = revealed.contains(&index);
+                let cached = self.measurements[index]
+                    .filter(|measurement| !rebuild && measurement.revealed == reveal);
+                let measurement = if let Some(measurement) = cached {
+                    measurement
+                } else {
+                    self.layout_measurement_count = self.layout_measurement_count.saturating_add(1);
+                    let metrics = self.line_metrics(index);
+                    let (height, width) = if self.line_text(index).is_empty() {
+                        (metrics.height, self.text_x())
+                    } else {
+                        let line = self.shape(index, &self.projection(index), window);
+                        (
+                            f32::from(line.size(px(metrics.height)).height),
+                            f32::from(line.width()) + self.text_x(),
+                        )
+                    };
+                    let measurement = LineMeasurement {
+                        height,
+                        width,
+                        revealed: reveal,
+                    };
+                    self.measurements[index] = Some(measurement);
+                    measurement
+                };
+                y += measurement.height;
+                max_width = max_width.max(measurement.width);
             }
             tops.push(y);
-            if !self.line_tops.is_empty() && old_height > 0.0 {
-                let fraction = ((self.scroll_y - old_top) / old_height).clamp(0.0, 1.0);
-                self.scroll_y = tops[anchor] + fraction * (tops[anchor + 1] - tops[anchor]);
+            if let Some((index, fraction)) = anchor {
+                let index = index.min(self.line_count().saturating_sub(1));
+                self.scroll_y = tops[index] + fraction * (tops[index + 1] - tops[index]);
             }
             self.line_tops = tops;
             self.content_height = y;
-            self.content_width = if rebuild {
-                max_width
-            } else {
-                self.content_width.max(max_width)
-            };
+            self.content_width = max_width;
             self.revealed = revealed;
             self.shapes_dirty = false;
+            self.layout_dirty = false;
         }
 
         let cursor = self.cursor();
@@ -744,19 +843,87 @@ impl NoteEditor {
         runs
     }
 
-    /// Recompute highlights and mark shapes stale after any text mutation.
+    /// Replay small edits into the source caches; large batches use one
+    /// comparison pass. Recovery consumes the same bounded edit batch.
     fn note_edited(&mut self, cx: &mut Context<Self>) {
-        self.reading_document.take();
-        let text = self.buffer.text();
-        let (highlighted, line_offsets) = Self::analyze(text);
-        self.highlighted = highlighted;
-        self.line_offsets = line_offsets;
-        self.shapes_dirty = true;
+        let changes = self.buffer.take_changes();
+        if changes.epoch() == &self.highlighted_epoch
+            && changes.after_revision() == self.highlighted_revision
+            && changes.patches().is_some_and(|patches| patches.is_empty())
+        {
+            cx.notify();
+            return;
+        }
+        if changes.epoch() == &self.highlighted_epoch
+            && changes.before_revision() == self.highlighted_revision
+            && let Some(patches) = changes.patches().filter(|patches| patches.len() <= 8)
+        {
+            for patch in patches {
+                let change = self
+                    .highlighted
+                    .apply_edit(patch.range.clone(), &patch.inserted);
+                self.invalidate_measurements(change);
+            }
+        } else {
+            let change = self.highlighted.update(self.buffer.text());
+            self.invalidate_measurements(change);
+        }
+        self.highlighted_revision = changes.after_revision();
+        self.highlighted_epoch = changes.epoch().clone();
+        self.line_offsets = self.highlighted.offsets().clone();
+        if let Some(pending) = &mut self.recovery_changes {
+            pending.append(changes);
+        } else {
+            self.recovery_changes = Some(changes);
+        }
         if !self.find_query.is_empty() {
             self.refresh_find_matches();
         }
         cx.notify();
         cx.emit(EditorEvent::Edited);
+    }
+
+    fn invalidate_measurements(&mut self, change: LineChange) {
+        if change.old.is_empty() && change.new.is_empty() {
+            return;
+        }
+        let anchor = self.layout_anchor.or_else(|| {
+            if self.line_tops.is_empty() {
+                return None;
+            }
+            let index = self.line_at_y(self.scroll_y);
+            let top = self.line_top(index);
+            let height = self.line_top(index + 1) - top;
+            Some((
+                index,
+                if height > 0.0 {
+                    ((self.scroll_y - top) / height).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                },
+            ))
+        });
+        self.layout_anchor = anchor.map(|(index, fraction)| {
+            let index = if index >= change.old.end {
+                index
+                    .saturating_add(change.new.len())
+                    .saturating_sub(change.old.len())
+            } else if index >= change.old.start {
+                change.new.start
+                    + (index - change.old.start).min(change.new.len().saturating_sub(1))
+            } else {
+                index
+            };
+            (
+                index.min(self.highlighted.len().saturating_sub(1)),
+                fraction,
+            )
+        });
+        drop(
+            self.measurements
+                .splice(change.old, std::iter::repeat_n(None, change.new.len())),
+        );
+        self.layout_dirty = true;
     }
 
     // --- Editing actions ---

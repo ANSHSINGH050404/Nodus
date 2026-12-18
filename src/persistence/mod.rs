@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 use crate::notes::NoteId;
 use crate::workspace::atomic_write;
 
+mod panes;
+pub use panes::{PaneLayout, PaneTabs, SplitPane, TabKey};
+
 pub const APP_DIR: &str = "Nodus";
 pub const STATE_FILE: &str = "state.json";
 pub const MAX_RECENTS: usize = 10;
@@ -33,6 +36,9 @@ pub struct NotePosition {
     /// Positive reading-mode scroll distance in pixels, kept separate from the
     /// editor's source scroll.
     pub reading_scroll_y: f32,
+    pub mode: Option<EditorMode>,
+    /// Source extent loaded before restoring a reading scroll offset.
+    pub reading_lines: usize,
 }
 
 /// Persisted state for one workspace. A missing field in an older state file
@@ -49,6 +55,7 @@ pub struct SessionState {
     pub graph_open: bool,
     /// Per-note cursor and scroll offsets, keyed by note.
     pub positions: BTreeMap<NoteId, NotePosition>,
+    pub pane_layout: Option<PaneLayout>,
 }
 
 impl Default for SessionState {
@@ -62,6 +69,7 @@ impl Default for SessionState {
             backlinks_open: true,
             graph_open: false,
             positions: BTreeMap::new(),
+            pane_layout: None,
         }
     }
 }
@@ -224,6 +232,28 @@ pub fn workspace_key(path: &Path) -> String {
 /// Missing notes are dropped; the active note falls back to the last tab.
 pub fn reconcile_session(session: &mut SessionState, notes: &[NoteId]) {
     let existing: std::collections::HashSet<&NoteId> = notes.iter().collect();
+    if let Some(layout) = &mut session.pane_layout {
+        layout.normalize_ratio();
+        let keys: Vec<_> = layout
+            .tabs
+            .primary
+            .iter()
+            .chain(&layout.tabs.secondary)
+            .filter(|key| match key {
+                TabKey::Note(note) => existing.contains(note),
+                TabKey::Image(_) => true,
+            })
+            .cloned()
+            .collect();
+        layout.tabs.restore_loaded(&keys);
+        for key in keys {
+            if let TabKey::Note(note) = key
+                && !session.tabs.contains(&note)
+            {
+                session.tabs.push(note);
+            }
+        }
+    }
     session.tabs.retain(|note| existing.contains(note));
     session.tabs.dedup();
     session.positions.retain(|note, _| existing.contains(note));
@@ -275,6 +305,7 @@ mod tests {
                 cursor: 42,
                 scroll_y: 180.0,
                 reading_scroll_y: 96.0,
+                ..NotePosition::default()
             },
         );
         state.save_to(&path).unwrap();
@@ -291,6 +322,7 @@ mod tests {
                 cursor: 42,
                 scroll_y: 180.0,
                 reading_scroll_y: 96.0,
+                ..NotePosition::default()
             })
         );
     }
@@ -465,6 +497,7 @@ mod tests {
                 cursor: 1,
                 scroll_y: 2.0,
                 reading_scroll_y: 0.0,
+                ..NotePosition::default()
             },
         );
         session.positions.insert(
@@ -473,6 +506,7 @@ mod tests {
                 cursor: 3,
                 scroll_y: f32::NAN,
                 reading_scroll_y: f32::INFINITY,
+                ..NotePosition::default()
             },
         );
         reconcile_session(&mut session, &[note("A.md")]);
@@ -515,6 +549,7 @@ mod tests {
                 cursor: 7,
                 scroll_y: 12.0,
                 reading_scroll_y: 0.0,
+                ..NotePosition::default()
             }
         );
 
@@ -530,6 +565,7 @@ mod tests {
                 cursor: 1,
                 scroll_y: 10.0,
                 reading_scroll_y: 120.0,
+                ..NotePosition::default()
             },
         );
         session.positions.insert(
@@ -538,6 +574,7 @@ mod tests {
                 cursor: 2,
                 scroll_y: 20.0,
                 reading_scroll_y: 640.0,
+                ..NotePosition::default()
             },
         );
         state.save_to(&path).unwrap();
@@ -563,6 +600,7 @@ mod tests {
                 cursor: 0,
                 scroll_y: 0.0,
                 reading_scroll_y: -24.0,
+                ..NotePosition::default()
             },
         );
         reconcile_session(&mut session, &[note("A.md")]);

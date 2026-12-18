@@ -6,8 +6,9 @@
 //! must ask; Nodus never guesses.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
-use crate::markdown::extract_wikilinks;
+use crate::markdown::{WikiLink, extract_wikilinks};
 use crate::notes::NoteId;
 use crate::project_views::{PropertyValue, parse_properties};
 
@@ -80,7 +81,7 @@ struct StoredLink {
 
 #[derive(Clone, Debug, Default)]
 struct SourceDoc {
-    text: String,
+    text: Arc<str>,
     links: Vec<StoredLink>,
     aliases: Vec<String>,
 }
@@ -118,6 +119,18 @@ impl LinkIndex {
         index
     }
 
+    /// Add one already-parsed note to a batch build. Call [`Self::finish_build`]
+    /// after the last note to resolve edges across the whole batch.
+    pub(crate) fn insert_prepared(&mut self, note: NoteId, text: Arc<str>, links: Vec<WikiLink>) {
+        let doc = extract_doc_from(text, links);
+        self.register(&note, &doc.aliases);
+        self.docs.insert(note, doc);
+    }
+
+    pub(crate) fn finish_build(&mut self) {
+        self.rebuild_edges();
+    }
+
     /// Plain-text mentions of the target title, with all possible destinations.
     pub fn unlinked_mentions(&self, target: &NoteId) -> Vec<UnlinkedMention> {
         let title = target.title();
@@ -153,7 +166,7 @@ impl LinkIndex {
     }
 
     pub fn source(&self, note: &NoteId) -> Option<&str> {
-        self.docs.get(note).map(|doc| doc.text.as_str())
+        self.docs.get(note).map(|doc| doc.text.as_ref())
     }
 
     pub fn contains(&self, note: &NoteId) -> bool {
@@ -162,11 +175,22 @@ impl LinkIndex {
 
     /// Replace a note's text and refresh its edges and aliases.
     pub fn update(&mut self, note: NoteId, text: &str) {
+        let new_doc = extract_doc(text);
+        self.update_doc(note, new_doc);
+    }
+
+    /// Like [`Self::update`], reusing source text and WikiLinks already
+    /// extracted from one Markdown pass.
+    pub(crate) fn update_prepared(&mut self, note: NoteId, text: Arc<str>, links: Vec<WikiLink>) {
+        let new_doc = extract_doc_from(text, links);
+        self.update_doc(note, new_doc);
+    }
+
+    fn update_doc(&mut self, note: NoteId, new_doc: SourceDoc) {
         let Some(old_aliases) = self.docs.get(&note).map(|doc| doc.aliases.clone()) else {
-            self.insert(note, text);
+            self.insert_doc(note, new_doc);
             return;
         };
-        let new_doc = extract_doc(text);
         if old_aliases == new_doc.aliases {
             self.remove_outgoing(&note);
             self.docs.insert(note.clone(), new_doc);
@@ -187,6 +211,10 @@ impl LinkIndex {
     /// note may satisfy links that were previously missing or ambiguous.
     pub fn insert(&mut self, note: NoteId, text: &str) {
         let doc = extract_doc(text);
+        self.insert_doc(note, doc);
+    }
+
+    fn insert_doc(&mut self, note: NoteId, doc: SourceDoc) {
         self.register(&note, &doc.aliases);
         self.docs.insert(note, doc);
         self.rebuild_edges();
@@ -323,13 +351,16 @@ impl LinkIndex {
     }
 
     fn add_outgoing(&mut self, note: &NoteId) {
-        let Some(doc) = self.docs.get(note).cloned() else {
+        let Some(links) = self.docs.get(note).map(|doc| doc.links.clone()) else {
             return;
         };
-        let mut outgoing = Vec::with_capacity(doc.links.len());
+        if links.is_empty() {
+            return;
+        }
+        let mut outgoing = Vec::with_capacity(links.len());
         let mut unresolved = Vec::new();
         let mut seen_backlinks: HashSet<(usize, String)> = HashSet::new();
-        for link in doc.links {
+        for link in links {
             let resolution = self.resolve(&link.target);
             if let LinkResolution::Note(target) = &resolution {
                 let dedupe_key = (link.line, link.target.clone());
@@ -378,6 +409,9 @@ impl LinkIndex {
         self.outgoing.clear();
         self.backlinks.clear();
         self.unresolved.clear();
+        if self.docs.values().all(|doc| doc.links.is_empty()) {
+            return;
+        }
         let notes: Vec<NoteId> = self.docs.keys().cloned().collect();
         for note in notes {
             self.add_outgoing(&note);
@@ -394,15 +428,21 @@ impl LinkIndex {
 }
 
 fn extract_doc(text: &str) -> SourceDoc {
-    let links: Vec<_> = extract_wikilinks(text)
-        .into_iter()
-        .filter(|link| !link.target.starts_with("code:"))
-        .collect();
-    let lines: Vec<&str> = text.lines().collect();
-    SourceDoc {
-        text: text.to_string(),
-        links: links
+    let links = extract_wikilinks(text);
+    extract_doc_from(Arc::from(text), links)
+}
+
+fn extract_doc_from(text: Arc<str>, links: Vec<WikiLink>) -> SourceDoc {
+    let links = if links.is_empty() {
+        Vec::new()
+    } else {
+        let lines: Vec<&str> = text.lines().collect();
+        links
             .into_iter()
+            .filter(|link| !link.target.starts_with("code:"))
+            .filter(|link| {
+                !(link.embed && crate::workspace::is_image_path(std::path::Path::new(&link.target)))
+            })
             .map(|link| {
                 let snippet = paragraph_context(&lines, link.line);
                 StoredLink {
@@ -414,8 +454,13 @@ fn extract_doc(text: &str) -> SourceDoc {
                     snippet,
                 }
             })
-            .collect(),
-        aliases: extract_aliases(text),
+            .collect()
+    };
+    let aliases = extract_aliases(&text);
+    SourceDoc {
+        text,
+        links,
+        aliases,
     }
 }
 

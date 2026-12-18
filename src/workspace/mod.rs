@@ -31,12 +31,12 @@ pub enum FileKind {
 }
 
 impl FileKind {
-    fn from_path(path: &Path) -> Self {
-        if path.is_dir() {
+    fn from_name(name: &str, is_dir: bool) -> Self {
+        if is_dir {
             FileKind::Folder
-        } else if is_markdown_path(path) {
+        } else if is_markdown_path(Path::new(name)) {
             FileKind::Note
-        } else if is_image_path(path) {
+        } else if is_image_path(Path::new(name)) {
             FileKind::Image
         } else {
             FileKind::Other
@@ -186,10 +186,46 @@ impl Workspace {
     pub fn read_all_notes(&self) -> (Vec<(NoteId, String)>, Vec<(NoteId, String)>) {
         let mut loaded = Vec::with_capacity(self.notes.len());
         let mut failed = Vec::new();
-        for note in &self.notes {
-            match self.read_note(note) {
-                Ok(text) => loaded.push((note.clone(), text)),
-                Err(error) => failed.push((note.clone(), error.to_string())),
+        const PARALLEL_THRESHOLD: usize = 64;
+        let workers = if self.notes.len() >= PARALLEL_THRESHOLD {
+            std::thread::available_parallelism()
+                .map(std::num::NonZeroUsize::get)
+                .unwrap_or(1)
+                .min(self.notes.len())
+                .min(16)
+        } else {
+            1
+        };
+        if workers <= 1 {
+            for note in &self.notes {
+                match self.read_note(note) {
+                    Ok(text) => loaded.push((note.clone(), text)),
+                    Err(error) => failed.push((note.clone(), error.to_string())),
+                }
+            }
+            return (loaded, failed);
+        }
+        let mut outcomes: Vec<Option<Result<String, String>>> =
+            (0..self.notes.len()).map(|_| None).collect();
+        let chunk_size = self.notes.len().div_ceil(workers);
+        std::thread::scope(|scope| {
+            for (notes_chunk, outcomes_chunk) in self
+                .notes
+                .chunks(chunk_size)
+                .zip(outcomes.chunks_mut(chunk_size))
+            {
+                scope.spawn(move || {
+                    for (note, outcome) in notes_chunk.iter().zip(outcomes_chunk.iter_mut()) {
+                        *outcome = Some(self.read_note(note).map_err(|error| error.to_string()));
+                    }
+                });
+            }
+        });
+        for (note, outcome) in self.notes.iter().zip(outcomes) {
+            match outcome {
+                Some(Ok(text)) => loaded.push((note.clone(), text)),
+                Some(Err(error)) => failed.push((note.clone(), error)),
+                None => failed.push((note.clone(), "note read was interrupted".to_owned())),
             }
         }
         (loaded, failed)
@@ -243,6 +279,7 @@ fn scan_children(
         }
         let child_relative = relative.join(&name);
         *file_count += 1;
+        let kind = FileKind::from_name(&name, file_type.is_dir());
         if file_type.is_dir() {
             let children = scan_children(root, &child_relative, depth + 1, notes, file_count)?;
             nodes.push(FileNode {
@@ -252,7 +289,6 @@ fn scan_children(
                 children,
             });
         } else {
-            let kind = FileKind::from_path(&entry.path());
             if kind.is_note()
                 && let Some(id) = NoteId::from_absolute(root, &entry.path())
             {
@@ -266,26 +302,42 @@ fn scan_children(
             });
         }
     }
-    nodes.sort_by(|a, b| {
-        b.kind
-            .is_folder()
-            .cmp(&a.kind.is_folder())
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            .then_with(|| a.name.cmp(&b.name))
+    nodes.sort_by_cached_key(|node| {
+        (
+            !node.kind.is_folder(),
+            node.name.to_lowercase(),
+            node.name.clone(),
+        )
     });
     Ok(nodes)
 }
 
 /// Folders and files the explorer hides. These are build products, version
 /// control internals, or editor caches, never notes a user wants to browse.
-fn is_ignored(name: &str) -> bool {
+pub(crate) fn is_ignored(name: &str) -> bool {
     if name.starts_with('.') {
         return true;
     }
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "node_modules" | "target" | "dist" | "build" | "__pycache__"
-    )
+    name.eq_ignore_ascii_case("node_modules")
+        || name.eq_ignore_ascii_case("target")
+        || name.eq_ignore_ascii_case("dist")
+        || name.eq_ignore_ascii_case("build")
+        || name.eq_ignore_ascii_case("__pycache__")
+}
+
+/// Reject write destinations that would disappear from workspace discovery.
+pub(crate) fn ensure_visible_destination(relative: &Path) -> Result<()> {
+    for part in relative.components() {
+        match part {
+            std::path::Component::Normal(name)
+                if name.to_str().is_some_and(|name| !is_ignored(name)) => {}
+            std::path::Component::CurDir => {}
+            _ => bail!(
+                "Choose a name and folder visible in the workspace. Hidden entries and build folders are excluded from scans."
+            ),
+        }
+    }
+    Ok(())
 }
 
 pub fn is_image_path(path: &Path) -> bool {
@@ -379,6 +431,32 @@ mod tests {
             FileKind::Folder
         );
         assert_eq!(tree.find(Path::new("Guides")).unwrap().note_count(), 2);
+    }
+
+    #[test]
+    fn reads_many_notes_in_order_and_reports_unreadable_files() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..64 {
+            fs::write(
+                dir.path().join(format!("Note{i:02}.md")),
+                format!("# Note {i}"),
+            )
+            .unwrap();
+        }
+        fs::write(dir.path().join("Broken.md"), [0xff, 0xfe]).unwrap();
+        let workspace = Workspace::open(dir.path()).unwrap();
+        let (loaded, failed) = workspace.read_all_notes();
+        let loaded_ids: Vec<&NoteId> = loaded.iter().map(|(note, _)| note).collect();
+        let expected_ids: Vec<&NoteId> = workspace
+            .notes()
+            .iter()
+            .filter(|note| note.as_path() != Path::new("Broken.md"))
+            .collect();
+        assert_eq!(loaded_ids, expected_ids);
+        assert_eq!(loaded.len(), 64);
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].0, NoteId::parse("Broken.md").unwrap());
+        assert!(failed[0].1.contains("UTF-8"));
     }
 
     #[test]

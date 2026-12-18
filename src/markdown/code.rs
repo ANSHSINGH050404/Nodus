@@ -23,6 +23,7 @@ enum Language {
     Json,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Code {
     language: Language,
     in_comment: bool,

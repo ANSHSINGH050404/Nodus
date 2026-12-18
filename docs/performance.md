@@ -106,6 +106,66 @@ scan: the application's `workspace_scan` event includes filesystem traversal and
 is the number to compare with that budget. Typing and scrolling still require
 the profiler procedure below; no automated number is claimed for them.
 
+### Recorded run (2026-12-18)
+
+Nodus 0.4.5 on the same machine and configuration, release build:
+
+| Measure | Result |
+| --- | ---: |
+| Build a 10,000-note index in memory | 359 ms |
+| First search, 10,000 notes (index build included) | 24 ms |
+| Cached search, 10,000 notes | 11.8 ms |
+| Rare-term search, 10,000 notes | 6 ms |
+| Title filter, 10,000 notes | 3.0 ms |
+| Update one note, 10,000 notes | 0.18 ms |
+| Build a 50,000-note index in memory | 679 ms |
+| Exact 50,000-note title search | 35 ms |
+
+The first search now shares source text and extracted tags with the workspace
+index, and the 50,000-note title search sorts references instead of cloning
+titles per comparison. Cached search and title filtering stayed in the same
+range as the earlier run.
+
+### Audit workflow measurements (2026-12-18)
+
+`cargo test --locked --release --test audit_performance -- --ignored --nocapture
+--test-threads=1` measures the snapshot pattern used by workspace search and
+editing operations on a synthetic 1 MiB note. The 10,000-note fixture contains
+8,035,780 source bytes. The issue 64 baseline used the same fixtures and release
+profile on this machine. The updated run had a debug test build running
+concurrently, so these are development comparisons.
+
+| Core operation | Issue 64 baseline | Updated |
+| --- | ---: | ---: |
+| Fresh search snapshot, including disposal, median of 7 | 355–367 ms | 13.24 ms |
+| Reused warm search, median of 7 | 16.2–16.4 ms | 13.96 ms |
+| First query building the shared cache, one sample | 320–335 ms | 28.47 ms |
+| Update with sole ownership, median of 7 | 2.3–2.4 ms | 0.065 ms |
+| Update while a reader holds a snapshot, median of 7 | 55.5–56.3 ms | 59.42 ms |
+| Move right at the middle of 1 MiB, worst of 11 | 24.3–25.4 ms | 0.026 ms |
+| Move left at the middle, worst of 11 | 21.6–22.0 ms | 0.015 ms |
+| Highlight the full note, median of 11 | 46.0–46.5 ms | 43.99 ms |
+| Create buffer and replace 16,384 matches, median of 5 | 724–732 ms | 5.03 ms |
+
+Search timings exclude debounce, scheduling and painting. Cursor timing excludes
+text shaping and frame presentation. Replace All includes buffer creation and
+disposal, with match ranges supplied. The current results leave highlighting
+and updates with concurrent readers above a 16 ms interaction budget. Typing
+frame times still require the profiler procedure below.
+
+The repeat after lazy body folding and the four navigation features measured
+12.36 ms for fresh warm-cache snapshots, 12.40 ms for repeated warm queries,
+39.00 ms for the first shared-cache body query, 0.065 ms for a sole-owner
+update and 60.19 ms for an update with a reader retained. The first body query
+now includes folding the bodies; title/path-only queries leave those caches
+uninitialized, as checked by a regression test. Full highlighting remained
+45.61 ms and uncached word counting 4.72 ms. Replace All measured 4.51 ms;
+middle-caret worst samples were 0.028 ms right and 0.014 ms left. Both audit
+benchmarks and the 10,000/50,000-note search benchmarks passed. The separate
+search run measured 37.67 ms for its first body query and 45.46 ms for its
+first 50,000-note title filter. These measurements precede integration of the
+incremental editor caches and recovery patches.
+
 ## Typing and scrolling
 
 There is no automated UI timing harness yet. A release check uses the reference
@@ -121,3 +181,16 @@ machine and the 1 MB note:
 The code-review invariants are checked alongside the numbers: no filesystem or
 network work on the UI thread, the first window before the workspace scan,
 keystrokes that do not clone the whole note, and virtualised long lists.
+
+### Incremental editor repeat
+
+The subsequent release run measured 0.016 ms median for a local highlight
+insertion plus undo in the 1 MiB fixture. Initial word counting took 5.701 ms;
+cached word and Find snapshot reads rounded below 0.001 ms. Replace All took
+5.882 ms. Fresh shared search snapshots took 12.714 ms and the cold body query
+36.460 ms. Updates retaining a reader remained 57.073 ms.
+
+The release native typing probe ran 30 seconds per mode, with 271 Source inputs
+and 272 Live Preview inputs. Dispatch p95 was 0.297 ms and 0.328 ms. Both modes
+remeasured one line per edit at p95. This covers dispatch and layout reuse;
+frame presentation timing remains unmeasured.

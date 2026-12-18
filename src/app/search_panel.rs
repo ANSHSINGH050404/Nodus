@@ -6,7 +6,9 @@
 use gpui::{AnyElement, Context, HighlightStyle, StyledText, Window, div, prelude::*, px};
 
 use crate::app::theme;
-use crate::app::{NodusRoot, TextFieldEvent, assets::icon, text_field::TextField};
+use crate::app::{
+    NodusRoot, TextFieldEvent, assets::icon, components::secondary_button, text_field::TextField,
+};
 use crate::search::SearchHit;
 
 /// Render the Search Panel modal content.
@@ -104,12 +106,9 @@ pub fn render_search_panel(root: &NodusRoot, cx: &mut Context<NodusRoot>) -> Any
                 .gap(px(2.0))
                 .max_h(px(320.0))
                 .when(!is_empty, |el| {
-                    el.children(
-                        root.search_results
-                            .iter()
-                            .enumerate()
-                            .map(|(i, hit)| render_search_row(hit, i, i == selected, cx)),
-                    )
+                    el.children(root.search_results.iter().enumerate().map(|(i, hit)| {
+                        render_search_row(hit, i, i == selected, root.search_request_id, cx)
+                    }))
                 })
                 .when(is_empty, |el| {
                     el.child(
@@ -128,6 +127,20 @@ pub fn render_search_panel(root: &NodusRoot, cx: &mut Context<NodusRoot>) -> Any
                     )
                 }),
         )
+        .when(root.search_has_more, |el| {
+            el.child(
+                secondary_button(
+                    "search-load-more",
+                    if root.search_pending {
+                        "Loading…"
+                    } else {
+                        "Load more results"
+                    },
+                    root.theme,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.load_more_search_results(false, cx))),
+            )
+        })
         .child(
             div().text_xs().text_color(theme::active().muted).child(
                 "Use \"exact phrases\", title:meeting, path:projects/, tag:work or -exclude",
@@ -186,6 +199,7 @@ fn render_search_row(
     hit: &SearchHit,
     index: usize,
     selected: bool,
+    request_id: u64,
     cx: &mut Context<NodusRoot>,
 ) -> AnyElement {
     let fg = theme::active().fg;
@@ -204,6 +218,9 @@ fn render_search_row(
             }
         }))
         .on_click(cx.listener(move |this, _, window, cx| {
+            if this.search_request_id != request_id {
+                return;
+            }
             this.search_selected = index;
             this.open_selected_search_result(window, cx);
         }))
@@ -287,6 +304,7 @@ impl NodusRoot {
 
         self.search_query.clear();
         self.search_pending = false;
+        self.search_has_more = false;
         self.search_results.clear();
         self.search_selected = 0;
         self.search_request_id += 1;
@@ -295,75 +313,7 @@ impl NodusRoot {
         let field = cx.new(|cx| TextField::new("Search notes...", cx));
 
         let sub = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
-            TextFieldEvent::Changed(value) => {
-                this.search_query = value.clone();
-                this.search_results.clear();
-                this.search_selected = 0;
-                this.search_pending = !value.trim().is_empty();
-
-                this.search_request_id += 1;
-                let request_id = this.search_request_id;
-                let query = value.clone();
-                // Debounce: only run the search after a short pause so rapid
-                // typing does not trigger a full scan per keystroke.
-                cx.spawn(async move |weak, cx| {
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_millis(120))
-                        .await;
-                    let _ = weak.update(cx, |this, cx| {
-                        if this.search_request_id != request_id
-                            || !matches!(
-                                this.modal,
-                                Some(crate::app::state::ModalKind::SearchPanel)
-                            )
-                        {
-                            return; // superseded by a newer keystroke
-                        }
-                        let Some(runtime) = &this.runtime else {
-                            this.search_pending = false;
-                            cx.notify();
-                            return;
-                        };
-                        let mut snapshot = runtime.index.clone();
-                        let revision = runtime.index.links_revision();
-                        let workspace = runtime.workspace.root().to_path_buf();
-                        cx.spawn(async move |weak, cx| {
-                            let hits = cx
-                                .background_executor()
-                                .spawn(async move { snapshot.search(&query, 50) })
-                                .await;
-                            let _ = weak.update(cx, |this, cx| {
-                                if this.search_request_id != request_id
-                                    || !matches!(
-                                        this.modal,
-                                        Some(crate::app::state::ModalKind::SearchPanel)
-                                    )
-                                {
-                                    return;
-                                }
-                                if this.runtime.as_ref().is_none_or(|runtime| {
-                                    runtime.workspace.root() != workspace
-                                        || runtime.index.links_revision() != revision
-                                }) {
-                                    this.search_pending = false;
-                                    this.search_results.clear();
-                                    cx.notify();
-                                    return;
-                                }
-                                this.search_results = hits;
-                                this.search_selected = 0;
-                                this.search_scroll.scroll_to_item(0);
-                                this.search_pending = false;
-                                cx.notify();
-                            });
-                        })
-                        .detach();
-                    });
-                })
-                .detach();
-
-                cx.notify();
-            }
+            TextFieldEvent::Changed(value) => this.schedule_search_panel(value.clone(), cx),
             TextFieldEvent::Submit(_) => {
                 this.open_selected_search_result(window, cx);
             }
@@ -380,15 +330,248 @@ impl NodusRoot {
         cx.notify();
     }
 
+    pub(super) fn schedule_search_panel(&mut self, query: String, cx: &mut Context<Self>) {
+        self.search_revision = self
+            .runtime
+            .as_ref()
+            .map(|runtime| runtime.index.revision_token());
+        self.search_query = query.clone();
+        self.search_results.clear();
+        self.search_selected = 0;
+        self.search_pending = !query.trim().is_empty();
+        self.search_has_more = false;
+
+        self.search_request_id += 1;
+        let request_id = self.search_request_id;
+        if query.trim().is_empty() {
+            cx.notify();
+            return;
+        }
+        // Debounce: only run the search after a short pause so rapid
+        // typing does not trigger a full scan per keystroke.
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(120))
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.search_request_id != request_id
+                    || !matches!(this.modal, Some(crate::app::state::ModalKind::SearchPanel))
+                {
+                    return; // superseded by a newer keystroke
+                }
+                let Some(runtime) = &this.runtime else {
+                    this.search_pending = false;
+                    cx.notify();
+                    return;
+                };
+                let snapshot = runtime.index.clone();
+                let revision = runtime.index.revision_token();
+                let workspace = runtime.workspace.root().to_path_buf();
+                cx.spawn(async move |weak, cx| {
+                    let hits = cx
+                        .background_executor()
+                        .spawn(async move { snapshot.search_page(&query, 0, 51) })
+                        .await;
+                    let _ = weak.update(cx, |this, cx| {
+                        if this.search_request_id != request_id
+                            || !matches!(
+                                this.modal,
+                                Some(crate::app::state::ModalKind::SearchPanel)
+                            )
+                        {
+                            return;
+                        }
+                        if this.runtime.as_ref().is_none_or(|runtime| {
+                            runtime.workspace.root() != workspace
+                                || runtime.index.revision_token() != revision
+                        }) {
+                            this.schedule_search_panel(this.search_query.clone(), cx);
+                            return;
+                        }
+                        this.search_has_more = hits.len() > 50;
+                        this.search_results = hits.into_iter().take(50).collect();
+                        this.search_selected = 0;
+                        this.search_scroll.scroll_to_item(0);
+                        this.search_pending = false;
+                        cx.notify();
+                    });
+                })
+                .detach();
+            });
+        })
+        .detach();
+
+        cx.notify();
+    }
+
     /// Open the currently selected search result.
-    fn open_selected_search_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_selected_search_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_revision
+            != self
+                .runtime
+                .as_ref()
+                .map(|runtime| runtime.index.revision_token())
+        {
+            self.schedule_search_panel(self.search_query.clone(), cx);
+            return;
+        }
         if let Some(hit) = self.search_results.get(self.search_selected).cloned() {
+            let query = self.search_query.clone();
             self.dismiss_modal(window, cx);
             self.search_query.clear();
             self.search_results.clear();
             self.search_selected = 0;
             self.graph_open = false;
-            self.open_note(hit.note, true, window, cx);
+            self.open_search_hit(hit, &query, window, cx);
         }
+    }
+
+    /// Append a page only while its query, workspace and corpus still match.
+    pub fn load_more_search_results(&mut self, sidebar: bool, cx: &mut Context<Self>) {
+        let (query, request, offset, revision, page_size) = if sidebar {
+            if !self.sidebar_search_has_more || self.sidebar_search_pending {
+                return;
+            }
+            (
+                self.sidebar_search_query.clone(),
+                self.sidebar_search_request,
+                self.sidebar_search_results.len(),
+                self.sidebar_search_revision.clone(),
+                100,
+            )
+        } else {
+            if !self.search_has_more
+                || self.search_pending
+                || !matches!(self.modal, Some(crate::app::state::ModalKind::SearchPanel))
+            {
+                return;
+            }
+            (
+                self.search_query.clone(),
+                self.search_request_id,
+                self.search_results.len(),
+                self.search_revision.clone(),
+                50,
+            )
+        };
+        let Some(runtime) = &self.runtime else {
+            return;
+        };
+        if revision.as_ref() != Some(&runtime.index.revision_token()) {
+            if sidebar {
+                self.schedule_sidebar_search(query, cx);
+            } else {
+                self.schedule_search_panel(query, cx);
+            }
+            return;
+        }
+        let snapshot = runtime.index.clone();
+        let workspace = runtime.workspace.root().to_path_buf();
+        if sidebar {
+            self.sidebar_search_pending = true;
+        } else {
+            self.search_pending = true;
+        }
+        cx.spawn(async move |weak, cx| {
+            let hits = cx
+                .background_executor()
+                .spawn(async move { snapshot.search_page(&query, offset, page_size + 1) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if if sidebar {
+                    this.sidebar_search_request != request
+                } else {
+                    this.search_request_id != request
+                        || !matches!(this.modal, Some(crate::app::state::ModalKind::SearchPanel))
+                } {
+                    return;
+                }
+                if this.runtime.as_ref().is_none_or(|runtime| {
+                    runtime.workspace.root() != workspace
+                        || Some(runtime.index.revision_token()) != revision
+                }) {
+                    if sidebar {
+                        this.schedule_sidebar_search(this.sidebar_search_query.clone(), cx);
+                    } else {
+                        this.schedule_search_panel(this.search_query.clone(), cx);
+                    }
+                    return;
+                }
+                if sidebar {
+                    this.sidebar_search_has_more = hits.len() > page_size;
+                    this.sidebar_search_results
+                        .extend(hits.into_iter().take(page_size));
+                    this.sidebar_search_pending = false;
+                } else {
+                    this.search_has_more = hits.len() > page_size;
+                    this.search_results.extend(hits.into_iter().take(page_size));
+                    this.search_pending = false;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn open_sidebar_search_result(
+        &mut self,
+        index: usize,
+        request_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if request_id != self.sidebar_search_request {
+            return;
+        }
+        if self.sidebar_search_revision
+            != self
+                .runtime
+                .as_ref()
+                .map(|runtime| runtime.index.revision_token())
+        {
+            self.schedule_sidebar_search(self.sidebar_search_query.clone(), cx);
+            return;
+        }
+        if let Some(hit) = self.sidebar_search_results.get(index).cloned() {
+            let query = self.sidebar_search_query.clone();
+            self.graph_open = false;
+            self.open_search_hit(hit, &query, window, cx);
+        }
+    }
+
+    fn open_search_hit(
+        &mut self,
+        hit: SearchHit,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.remember_navigation_position(cx);
+        self.hide_sidebar_overlay();
+        self.open_note_internal(hit.note.clone(), false, true, cx);
+        if self.active_note() != Some(&hit.note) {
+            return;
+        }
+        let mut revealed = false;
+        if let Some(tab) = self.active_tab_item_mut().and_then(|item| item.note_mut())
+            && let Some(editor) = &tab.editor
+        {
+            revealed = editor.update(cx, |editor, cx| editor.reveal_search_match(query, cx));
+            if revealed {
+                tab.reading = false;
+                tab.editor_mode = crate::persistence::EditorMode::Source;
+            }
+        }
+        if !revealed && hit.matches > 0 {
+            self.push_toast(
+                crate::app::state::ToastKind::Info,
+                "Search text no longer occurs in this note",
+                cx,
+            );
+        }
+        self.focus_active_editor(window, cx);
+        self.save_session_state(cx);
+        cx.notify();
     }
 }

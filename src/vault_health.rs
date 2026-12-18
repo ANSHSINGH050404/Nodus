@@ -125,7 +125,14 @@ impl LocalTarget for String {
 }
 
 fn target_exists(root: &Path, source: &NoteId, target: &str) -> bool {
-    let target_path = Path::new(target);
+    let Some(decoded) = crate::markdown::paths::decode_destination(target) else {
+        return false;
+    };
+    if decoded.contains([':', '\0']) || decoded.starts_with(['/', '\\']) {
+        return false;
+    }
+    let decoded = decoded.replace('\\', "/");
+    let target_path = Path::new(&decoded);
     if target_path.is_absolute() {
         return false;
     }

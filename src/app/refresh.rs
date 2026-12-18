@@ -26,6 +26,8 @@ impl NodusRoot {
         let request = self.refresh_request;
         self.sidebar_search_request = self.sidebar_search_request.wrapping_add(1);
         self.sidebar_search_results.clear();
+        self.sidebar_search_has_more = false;
+        self.sidebar_search_pending = !self.sidebar_search_query.trim().is_empty();
         self.begin_refresh_spin();
         cx.notify();
         cx.spawn(async move |weak, cx| {
@@ -34,10 +36,10 @@ impl NodusRoot {
             let result = cx.background_executor().spawn(async move {
                 let workspace = Workspace::open(&work_root)?;
                 let (notes, unreadable) = workspace.read_all_notes();
-                let developer = DeveloperWorkspace::build(&work_root, &notes);
                 let times: HashMap<_, _> = notes.iter().map(|(note, _)|
                     (note.clone(), modified_time(&workspace.note_path(note)))).collect();
-                let index = NoteIndex::build(notes);
+                let (index, references) = NoteIndex::build_with_code_references(notes);
+                let developer = DeveloperWorkspace::from_references(references);
                 Ok::<_, anyhow::Error>((workspace, index, developer, unreadable, times))
             }).await;
             let _ = weak.update(cx, |this, cx| {
@@ -100,6 +102,7 @@ impl NodusRoot {
                     runtime.developer = developer;
                     runtime.unreadable = unreadable;
                 }
+                this.refresh_repository_async(cx);
                 this.graph_cache = None;
                 for note in &missing { this.journal_draft(note.clone(), cx); }
                 if !missing.is_empty() {

@@ -13,12 +13,17 @@ impl NodusRoot {
         }) else {
             return;
         };
-        if let Err(error) = self.recovery_journal.capture(
+        let (lease, workspace, editor) = (
             runtime.lease.clone(),
             runtime.workspace.root().to_path_buf(),
-            note,
-            editor.read(cx).text(),
-        ) {
+            editor.clone(),
+        );
+        let result = editor.update(cx, |editor, _| {
+            let changes = editor.take_recovery_changes();
+            self.recovery_journal
+                .capture_changes(lease, workspace, note, editor.text(), &changes)
+        });
+        if let Err(error) = result {
             self.push_toast(ToastKind::Error, error.to_string(), cx);
         }
     }

@@ -26,8 +26,19 @@ pub(crate) fn excluded_ranges(source: &str) -> Vec<Range<usize>> {
             ranges.push(0..body_start);
         }
     }
+    let body = &source[body_start..];
+    // pulldown-cmark only emits Code/CodeBlock events for inline backticks,
+    // fenced backtick/tilde blocks, or indented code (four spaces or a tab).
+    // If none can occur, skip the Markdown parse entirely.
+    if !body.as_bytes().contains(&b'`')
+        && !body.as_bytes().contains(&b'~')
+        && !body.as_bytes().contains(&b'\t')
+        && !body.as_bytes().windows(4).any(|window| window == b"    ")
+    {
+        return ranges;
+    }
     let mut code_start = None;
-    for (event, range) in Parser::new(&source[body_start..]).into_offset_iter() {
+    for (event, range) in Parser::new(body).into_offset_iter() {
         let range = range.start + body_start..range.end + body_start;
         match event {
             Event::Start(Tag::CodeBlock(_)) => code_start = Some(range.start),

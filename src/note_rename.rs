@@ -72,6 +72,7 @@ pub fn build_plan_to(
     old: &NoteId,
     new: &NoteId,
 ) -> Result<RenamePlan> {
+    crate::workspace::ensure_visible_destination(new.as_path())?;
     ensure!(
         !new.to_string().contains(['#', '[', ']', '|']),
         "The destination contains WikiLink delimiters; choose a different note name or folder"
@@ -116,13 +117,31 @@ pub fn build_plan_to(
         ));
     }
     let fresh = LinkIndex::build(documents.clone());
+    let proposed = LinkIndex::build(documents.iter().map(|(note, text)| {
+        (
+            if note == old {
+                new.clone()
+            } else {
+                note.clone()
+            },
+            text.clone(),
+        )
+    }));
     let mut edits = Vec::new();
     for (note, original) in documents {
         let suppressed = code_ranges(&original);
         let mut updated = original.clone();
         let mut replacements = crate::markdown::paths::moved_note_links(&original, &note, old, new);
         for link in extract_wikilinks(&original) {
-            if fresh.resolve(&link.target) != LinkResolution::Note(old.clone())
+            let LinkResolution::Note(target) = fresh.resolve(&link.target) else {
+                continue;
+            };
+            let destination_note = if target == *old {
+                new.clone()
+            } else {
+                target.clone()
+            };
+            if (target != *old && proposed.resolve(&link.target) == LinkResolution::Note(target))
                 || suppressed
                     .iter()
                     .any(|range| range.start < link.range.end && link.range.start < range.end)
@@ -139,9 +158,10 @@ pub fn build_plan_to(
             let leading = segment.len() - segment.trim_start().len();
             let trailing = segment.len() - segment.trim_end().len();
             let destination = if crate::notes::is_markdown_path(Path::new(&link.target)) {
-                new.to_string()
+                destination_note.to_string()
             } else {
-                new.as_path()
+                destination_note
+                    .as_path()
                     .with_extension("")
                     .to_string_lossy()
                     .replace('\\', "/")

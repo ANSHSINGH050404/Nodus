@@ -61,7 +61,7 @@ pub fn parse_properties(markdown: &str) -> BTreeMap<String, PropertyValue> {
     let mut body = Vec::new();
     let mut closed = false;
     for line in lines {
-        if line.trim() == "---" {
+        if line.trim_end() == "---" {
             closed = true;
             break;
         }
@@ -402,7 +402,7 @@ pub fn edit_property(
     let close = lines
         .iter()
         .skip(1)
-        .position(|line| line.trim() == "---")
+        .position(|line| line.trim_end() == "---")
         .map(|i| i + 1)
         .ok_or_else(|| anyhow::anyhow!("Frontmatter is not closed; fix it in Source mode"))?;
     let mut offset = lines[0].len() + bom;
@@ -423,7 +423,7 @@ pub fn edit_property(
             let mut end = offset + line.len();
             let mut combined = String::from(line);
             for next in lines.iter().take(close).skip(index + 1) {
-                if next.starts_with([' ', '\t']) {
+                if next.starts_with([' ', '\t']) || next.starts_with("- ") {
                     combined.push_str(next);
                     end += next.len();
                 } else {
@@ -449,7 +449,9 @@ pub fn edit_property(
                 );
             }
             let mut peek = index + 1;
-            while peek < close && lines[peek].starts_with([' ', '\t']) {
+            while peek < close
+                && (lines[peek].starts_with([' ', '\t']) || lines[peek].starts_with("- "))
+            {
                 peek += 1;
             }
             while peek < close
@@ -458,7 +460,8 @@ pub fn edit_property(
                 peek += 1;
             }
             ensure!(
-                peek >= close || !lines[peek].starts_with([' ', '\t']),
+                peek >= close
+                    || (!lines[peek].starts_with([' ', '\t']) && !lines[peek].starts_with("- ")),
                 "This property's list continues after a blank line or comment; edit it in Source mode"
             );
             target = Some(offset..end);

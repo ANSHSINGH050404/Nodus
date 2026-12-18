@@ -238,6 +238,23 @@ fn encode(path: &str) -> String {
     encoded
 }
 
+pub(crate) fn decode_destination(target: &str) -> Option<String> {
+    let mut bytes = Vec::new();
+    let raw = target.as_bytes();
+    let mut index = 0;
+    while index < raw.len() {
+        if raw[index] == b'%' {
+            let hex = std::str::from_utf8(raw.get(index + 1..index + 3)?).ok()?;
+            bytes.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            bytes.push(raw[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -6,6 +6,27 @@
 //! selection; this module has no UI dependencies.
 
 use std::ops::Range;
+use std::sync::Arc;
+
+/// One editor's literal Find results, shared with painting until its text
+/// revision or query changes.
+#[derive(Default)]
+pub struct FindCache {
+    revision: Option<u64>,
+    query: String,
+    matches: Arc<Vec<Range<usize>>>,
+}
+
+impl FindCache {
+    pub fn matches(&mut self, text: &str, revision: u64, query: &str) -> Arc<Vec<Range<usize>>> {
+        if self.revision != Some(revision) || self.query != query {
+            self.matches = Arc::new(find_all(text, query));
+            self.revision = Some(revision);
+            query.clone_into(&mut self.query);
+        }
+        self.matches.clone()
+    }
+}
 
 /// Return every non-overlapping, case-insensitive match of `query` in `text`.
 ///
@@ -92,6 +113,22 @@ fn match_prefix(text: &str, query: &[char]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn results_are_shared_until_the_query_or_source_revision_changes() {
+        let mut cache = FindCache::default();
+        let first = cache.matches("ΟΣ café ΟΣ", 1, "οσ");
+        assert_eq!(*first, find_all("ΟΣ café ΟΣ", "οσ"));
+        let repeated = cache.matches("ΟΣ café ΟΣ", 1, "οσ");
+        assert!(Arc::ptr_eq(&first, &repeated));
+        let edited = cache.matches("new ΟΣ café ΟΣ", 2, "οσ");
+        assert!(!Arc::ptr_eq(&first, &edited));
+        assert_eq!(*edited, find_all("new ΟΣ café ΟΣ", "οσ"));
+        let query = cache.matches("new ΟΣ café ΟΣ", 2, "café");
+        assert!(!Arc::ptr_eq(&edited, &query));
+        assert_eq!(*query, find_all("new ΟΣ café ΟΣ", "café"));
+        assert!(cache.matches("new ΟΣ café ΟΣ", 2, "").is_empty());
+    }
 
     #[test]
     fn finds_case_insensitive_non_overlapping_matches() {

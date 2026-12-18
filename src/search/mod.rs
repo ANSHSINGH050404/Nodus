@@ -6,10 +6,15 @@
 
 pub mod find;
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::{Arc, OnceLock};
 
 use crate::notes::NoteId;
+
+fn fold_search(text: &str) -> String {
+    text.to_lowercase().replace('ς', "σ")
+}
 
 /// One ranked search result.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,24 +36,43 @@ pub struct SearchHit {
 struct Document {
     title: String,
     title_lower: String,
-    text: String,
-    text_lower: String,
+    text: Arc<str>,
+    text_lower: Arc<OnceLock<String>>,
     tags: Vec<String>,
 }
 
 impl Document {
-    fn new(title: &str, text: &str) -> Self {
+    fn from_title(title: String, text: Arc<str>, tags: &[String]) -> Self {
+        let title_lower = fold_search(&title);
         Self {
-            title: title.to_string(),
-            title_lower: title.to_lowercase(),
-            text: text.to_string(),
-            text_lower: text.to_lowercase(),
-            tags: crate::tags::extract_tags(text),
+            title,
+            title_lower,
+            text_lower: Arc::default(),
+            text,
+            tags: tags.iter().map(|tag| fold_search(tag)).collect(),
         }
     }
 
+    fn from_parts(title: &str, text: Arc<str>, tags: &[String]) -> Self {
+        Self::from_title(title.to_string(), text, tags)
+    }
+
+    fn new(title: &str, text: &str) -> Self {
+        let tags = crate::tags::extract_tags(text);
+        Self::from_parts(title, Arc::from(text), &tags)
+    }
+
+    fn folded_text(&self) -> &str {
+        self.text_lower.get_or_init(|| fold_search(&self.text))
+    }
+
     fn snippet(&self, terms: &[String]) -> (String, Range<usize>) {
-        let Some((position, length)) = first_match(&self.text_lower, terms) else {
+        let matched = if terms.is_empty() {
+            None
+        } else {
+            first_match(self.folded_text(), terms)
+        };
+        let Some((position, length)) = matched else {
             return (
                 self.text
                     .lines()
@@ -70,12 +94,63 @@ impl Document {
 /// The searchable corpus for one workspace.
 #[derive(Clone, Debug, Default)]
 pub struct SearchIndex {
-    docs: BTreeMap<NoteId, Document>,
+    docs: HashMap<NoteId, Document>,
 }
 
 impl SearchIndex {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Build documents for a workspace index while sharing its stored source
+    /// text and pre-extracted tags.
+    pub(crate) fn from_shared(
+        notes: &[(NoteId, Arc<str>)],
+        tags_by_note: &HashMap<NoteId, Vec<String>>,
+    ) -> Self {
+        const PARALLEL_THRESHOLD: usize = 32;
+        let workers = if notes.len() >= PARALLEL_THRESHOLD {
+            std::thread::available_parallelism()
+                .map(std::num::NonZeroUsize::get)
+                .unwrap_or(1)
+                .min(notes.len())
+                .min(16)
+        } else {
+            1
+        };
+        if workers <= 1 {
+            let mut docs = HashMap::with_capacity(notes.len());
+            for (note, text) in notes {
+                let tags = tags_by_note.get(note).map(Vec::as_slice).unwrap_or(&[]);
+                docs.insert(
+                    note.clone(),
+                    Document::from_title(note.title(), text.clone(), tags),
+                );
+            }
+            return Self { docs };
+        }
+        let mut built: Vec<Option<(NoteId, Document)>> = (0..notes.len()).map(|_| None).collect();
+        let chunk_size = notes.len().div_ceil(workers);
+        std::thread::scope(|scope| {
+            for (note_chunk, built_chunk) in
+                notes.chunks(chunk_size).zip(built.chunks_mut(chunk_size))
+            {
+                scope.spawn(move || {
+                    for ((note, text), slot) in note_chunk.iter().zip(built_chunk.iter_mut()) {
+                        let tags = tags_by_note.get(note).map(Vec::as_slice).unwrap_or(&[]);
+                        *slot = Some((
+                            note.clone(),
+                            Document::from_title(note.title(), text.clone(), tags),
+                        ));
+                    }
+                });
+            }
+        });
+        let mut docs = HashMap::with_capacity(notes.len());
+        for (note, document) in built.into_iter().map(|slot| slot.expect("built document")) {
+            docs.insert(note, document);
+        }
+        Self { docs }
     }
 
     pub fn len(&self) -> usize {
@@ -95,6 +170,19 @@ impl SearchIndex {
         self.docs.insert(note, Document::new(title, text));
     }
 
+    /// Insert or replace a note whose source text is already shared and whose
+    /// tags were extracted with the workspace index.
+    pub(crate) fn insert_shared(
+        &mut self,
+        note: NoteId,
+        title: &str,
+        text: Arc<str>,
+        tags: &[String],
+    ) {
+        self.docs
+            .insert(note, Document::from_parts(title, text, tags));
+    }
+
     pub fn remove(&mut self, note: &NoteId) -> bool {
         self.docs.remove(note).is_some()
     }
@@ -107,13 +195,18 @@ impl SearchIndex {
     /// body frequency. Quotes group phrases; `-term` excludes title/body matches,
     /// while `title:term` and `path:term` restrict the matching field.
     pub fn search(&self, query: &str, limit: usize) -> Vec<SearchHit> {
+        self.search_page(query, 0, limit)
+    }
+
+    /// A stable ranked page. Callers must discard pages when the corpus changes.
+    pub fn search_page(&self, query: &str, offset: usize, limit: usize) -> Vec<SearchHit> {
         let query = SearchQuery::parse(query);
         if query.is_empty() || limit == 0 {
             return Vec::new();
         }
         let terms = &query.terms;
         // First pass: cheaply score every matching doc without building snippets.
-        let mut candidates: Vec<(i64, NoteId, String, usize, bool)> = Vec::new();
+        let mut candidates: Vec<(i64, &NoteId, &Document, usize, bool)> = Vec::new();
         for (note, doc) in &self.docs {
             if !query.matches_filters(note, doc) {
                 continue;
@@ -123,7 +216,7 @@ impl SearchIndex {
             let mut matches_all = true;
             for term in terms {
                 let title_count = doc.title_lower.matches(term.as_str()).count();
-                let body_count = doc.text_lower.matches(term.as_str()).count();
+                let body_count = doc.folded_text().matches(term.as_str()).count();
                 if title_count == 0 && body_count == 0 {
                     matches_all = false;
                     break;
@@ -150,29 +243,22 @@ impl SearchIndex {
             if title_match {
                 score += 200;
             }
-            candidates.push((
-                score,
-                note.clone(),
-                doc.title.clone(),
-                body_matches,
-                title_match,
-            ));
+            candidates.push((score, note, doc, body_matches, title_match));
         }
         // Sort and keep only the top `limit` before building snippets.
         candidates.sort_by(|a, b| {
             b.0.cmp(&a.0)
-                .then_with(|| a.2.to_lowercase().cmp(&b.2.to_lowercase()))
-                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.title_lower.cmp(&b.2.title_lower))
+                .then_with(|| a.1.cmp(b.1))
         });
-        candidates.truncate(limit);
+        candidates.truncate(offset.saturating_add(limit));
 
-        let mut hits = Vec::with_capacity(candidates.len());
-        for (score, note, title, body_matches, title_match) in candidates {
-            let doc = self.docs.get(&note).unwrap();
+        let mut hits = Vec::with_capacity(candidates.len().saturating_sub(offset));
+        for (score, note, doc, body_matches, title_match) in candidates.into_iter().skip(offset) {
             let (snippet, match_range) = doc.snippet(terms);
             hits.push(SearchHit {
-                note,
-                title,
+                note: note.clone(),
+                title: doc.title.clone(),
                 score,
                 snippet,
                 match_range,
@@ -224,7 +310,7 @@ impl SearchQuery {
     }
 
     fn push_token(&mut self, token: &str, fully_quoted: bool) {
-        let token = token.to_lowercase();
+        let token = fold_search(token);
         if fully_quoted && !token.is_empty() {
             self.terms.push(token);
             return;
@@ -273,14 +359,15 @@ impl SearchQuery {
         self.tags.iter().all(|tag| doc.tags.contains(tag))
             && self.excluded_tags.iter().all(|tag| !doc.tags.contains(tag))
             && self.excluded_terms.iter().all(|term| {
-                !doc.title_lower.contains(term.as_str()) && !doc.text_lower.contains(term.as_str())
+                !doc.title_lower.contains(term.as_str())
+                    && !doc.folded_text().contains(term.as_str())
             })
             && self
                 .title_terms
                 .iter()
                 .all(|term| doc.title_lower.contains(term.as_str()))
             && (self.path_terms.is_empty() || {
-                let path = note.key();
+                let path = fold_search(&note.key());
                 self.path_terms
                     .iter()
                     .all(|term| path.contains(term.as_str()))
@@ -302,6 +389,19 @@ fn first_match(text: &str, terms: &[String]) -> Option<(usize, usize)> {
                 .map(|position| (position, term.len()))
         })
         .min_by_key(|(position, _)| *position)
+}
+
+/// Locate the first positive body term in current source text. Filters and
+/// excluded terms do not select text. Recomputing against the editor keeps
+/// navigation correct when an indexed note has unsaved edits.
+pub fn body_match(text: &str, query: &str) -> Option<Range<usize>> {
+    let query = SearchQuery::parse(query);
+    if query.terms.is_empty() {
+        return None;
+    }
+    let folded = fold_search(text);
+    let (start, length) = first_match(&folded, &query.terms)?;
+    Some(map_folded_range(text, start, length))
 }
 
 /// Map a byte range in the lowercased text back to the corresponding range
@@ -327,6 +427,9 @@ fn map_folded_range(text: &str, folded_start: usize, folded_len: usize) -> Range
                 start = Some(index);
             }
             end = Some(index + ch.len_utf8());
+        }
+        if folded_pos >= folded_end {
+            break;
         }
     }
     match (start, end) {
@@ -398,6 +501,34 @@ mod tests {
             index.insert(note, &title, text);
         }
         index
+    }
+
+    #[test]
+    fn title_and_path_filters_leave_bodies_lazy_and_body_cache_survives_snapshots() {
+        let mut index = index(&[("Projects/Plan.md", "body term"), ("Other.md", "elsewhere")]);
+        assert_eq!(index.search("title:plan path:projects", 10).len(), 1);
+        assert!(
+            index
+                .docs
+                .values()
+                .all(|doc| doc.text_lower.get().is_none())
+        );
+        assert_eq!(index.search("body", 10).len(), 1);
+        let old = index.clone();
+        assert!(Arc::ptr_eq(
+            &index.docs[&note("Projects/Plan.md")].text_lower,
+            &old.docs[&note("Projects/Plan.md")].text_lower
+        ));
+        index.insert(note("Projects/Plan.md"), "Plan", "replacement");
+        assert!(
+            index.docs[&note("Projects/Plan.md")]
+                .text_lower
+                .get()
+                .is_none()
+        );
+        assert!(index.search("body", 10).is_empty());
+        assert_eq!(old.search("body", 10).len(), 1);
+        assert_eq!(index.search("replacement", 10).len(), 1);
     }
 
     #[test]
@@ -631,6 +762,21 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert!(hits[0].title_match);
         assert_eq!(hits[0].match_range, 0..0, "no body match");
+    }
+
+    #[test]
+    fn tied_scores_sort_by_lowercased_title_then_path() {
+        let index = index(&[
+            ("Z/Same.md", "needle"),
+            ("A/Same.md", "needle"),
+            ("b.md", "needle"),
+        ]);
+        let hits = index.search("needle", 10);
+        let notes: Vec<&NoteId> = hits.iter().map(|hit| &hit.note).collect();
+        assert_eq!(
+            notes,
+            vec![&note("b.md"), &note("A/Same.md"), &note("Z/Same.md"),]
+        );
     }
 
     #[test]

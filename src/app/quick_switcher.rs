@@ -443,8 +443,7 @@ impl NodusRoot {
                         return;
                     }
                 }
-                runtime.index.add(note_id.clone(), "");
-                runtime.developer.update_note(note_id.clone(), "");
+                runtime.add_note(note_id.clone(), "");
                 self.dismiss_modal(window, cx);
                 self.quick_switcher_filter.clear();
                 self.quick_switcher_selected = 0;

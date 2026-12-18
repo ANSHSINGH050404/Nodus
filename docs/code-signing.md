@@ -3,8 +3,8 @@
 Nodus ships Windows installers and macOS bundles from
 [GitHub Releases](https://github.com/ANSHSINGH050404/Nodus/releases/latest).
 Tagged release workflows require signing credentials and validate the
-signatures before uploading release assets, except for the maintainer-approved
-unsigned `v0.2.9` release. Previously published builds may also be unsigned.
+signatures before uploading release assets, except for explicitly maintainer-approved
+unsigned tags listed in the release workflows, including `v0.4.6`. Previously published builds may also be unsigned.
 A signature identifies the publisher and detects changes made to the package
 after signing.
 
@@ -14,7 +14,7 @@ after signing.
   steps.
 
 Neither workflow publishes private keys or Apple credentials. If credentials
-are not configured, tagged releases other than `v0.2.9` fail before packaging.
+are not configured, tags without an explicit unsigned exception fail before packaging.
 For `v0.2.9`, Windows may show an unknown-publisher warning; macOS bundles are
 ad-hoc signed without notarization and may be blocked by Gatekeeper. The
 workflows still run tests, package verification, startup checks, and Windows
@@ -33,9 +33,9 @@ The release workflow supports two providers, in this order:
 2. **PFX certificate** — used when the PFX secrets below are configured and
    SignPath is not.
 
-If neither is configured, the tagged release workflow fails unless the tag is
-exactly `v0.2.9`. That exception emits a visible workflow warning and does not
-authorize unsigned releases for later versions.
+If neither is configured, the tagged release workflow fails unless the tag has
+an explicit maintainer-approved exception in the workflow. That exception emits a visible workflow warning and does not
+authorize unsigned releases for unlisted versions.
 
 ## Windows signing configuration
 

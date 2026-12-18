@@ -9,6 +9,7 @@ pub mod graph;
 pub mod history;
 pub mod index;
 pub mod markdown;
+pub mod navigation;
 pub mod notes;
 pub mod persistence;
 pub mod plugins;

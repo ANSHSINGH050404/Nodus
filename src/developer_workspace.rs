@@ -1,12 +1,12 @@
 //! Local developer context derived from Git and Markdown code references.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 
-use crate::markdown::extract_wikilinks;
+use crate::markdown::{WikiLink, extract_wikilinks};
 use crate::notes::NoteId;
 
 /// A repository-relative path that cannot escape the repository root.
@@ -116,39 +116,105 @@ pub struct CodeReference {
 #[derive(Clone, Debug, Default)]
 pub struct CodeReferenceIndex {
     by_path: BTreeMap<RepositoryPath, Vec<CodeReference>>,
+    paths_by_note: HashMap<NoteId, Vec<RepositoryPath>>,
 }
 
 impl CodeReferenceIndex {
     pub fn build(notes: &[(NoteId, String)]) -> Self {
         let mut index = Self::default();
         for (note, text) in notes {
-            index.update(note.clone(), text);
+            let links = extract_wikilinks(text);
+            index.insert_links(note, &links);
         }
+        index.finish_build();
         index
     }
 
-    pub fn update(&mut self, note: NoteId, text: &str) {
-        self.remove(&note);
-        for reference in extract_code_references(note, text) {
+    /// Add code references from Wikilinks already extracted during indexing.
+    pub(crate) fn insert_links(&mut self, note: &NoteId, links: &[WikiLink]) {
+        let references = extract_code_references_from_links(note, links);
+        self.insert_references(note, references);
+    }
+
+    pub(crate) fn finish_build(&mut self) {
+        for references in self.by_path.values_mut() {
+            sort_references(references);
+        }
+    }
+
+    fn insert_references(&mut self, note: &NoteId, references: Vec<CodeReference>) {
+        if references.is_empty() {
+            return;
+        }
+        let mut paths = Vec::new();
+        for reference in references {
+            let path = reference.location.path.clone();
             self.by_path
-                .entry(reference.location.path.clone())
+                .entry(path.clone())
                 .or_default()
                 .push(reference);
+            paths.push(path);
         }
-        for references in self.by_path.values_mut() {
-            references.sort_by(|left, right| {
-                left.note
-                    .cmp(&right.note)
-                    .then_with(|| left.line.cmp(&right.line))
-            });
+        paths.sort();
+        paths.dedup();
+        self.paths_by_note.insert(note.clone(), paths);
+    }
+
+    /// Like [`Self::update`], reusing links already extracted from one
+    /// Markdown pass.
+    pub(crate) fn replace_links(&mut self, note: &NoteId, links: &[WikiLink]) {
+        let references = extract_code_references_from_links(note, links);
+        self.replace_references(note, references);
+    }
+
+    pub fn update(&mut self, note: NoteId, text: &str) {
+        let links = extract_wikilinks(text);
+        self.replace_links(&note, &links);
+    }
+
+    fn replace_references(&mut self, note: &NoteId, references: Vec<CodeReference>) {
+        let mut touched = self.remove_note(note);
+        if !references.is_empty() {
+            let mut paths = Vec::new();
+            for reference in references {
+                let path = reference.location.path.clone();
+                self.by_path
+                    .entry(path.clone())
+                    .or_default()
+                    .push(reference);
+                touched.push(path.clone());
+                paths.push(path);
+            }
+            paths.sort();
+            paths.dedup();
+            self.paths_by_note.insert(note.clone(), paths);
+        }
+        touched.sort();
+        touched.dedup();
+        for path in touched {
+            if let Some(references) = self.by_path.get_mut(&path) {
+                sort_references(references);
+            }
         }
     }
 
     pub fn remove(&mut self, note: &NoteId) {
-        self.by_path.retain(|_, references| {
-            references.retain(|reference| &reference.note != note);
-            !references.is_empty()
-        });
+        self.remove_note(note);
+    }
+
+    fn remove_note(&mut self, note: &NoteId) -> Vec<RepositoryPath> {
+        let Some(paths) = self.paths_by_note.remove(note) else {
+            return Vec::new();
+        };
+        for path in &paths {
+            if let Some(references) = self.by_path.get_mut(path) {
+                references.retain(|reference| &reference.note != note);
+                if references.is_empty() {
+                    self.by_path.remove(path);
+                }
+            }
+        }
+        paths
     }
 
     pub fn references_for(&self, path: &RepositoryPath) -> &[CodeReference] {
@@ -161,19 +227,36 @@ impl CodeReferenceIndex {
 }
 
 pub fn extract_code_references(note: NoteId, text: &str) -> Vec<CodeReference> {
-    extract_wikilinks(text)
-        .into_iter()
+    let links = extract_wikilinks(text);
+    extract_code_references_from_links(&note, &links)
+}
+
+fn extract_code_references_from_links(note: &NoteId, links: &[WikiLink]) -> Vec<CodeReference> {
+    links
+        .iter()
         .filter_map(|link| {
             let path = link.target.strip_prefix("code:")?;
-            let location = CodeLocation::parse(&format!("{path}#{}", link.heading?))?;
+            let heading = link.heading.as_deref()?;
+            let location = CodeLocation {
+                path: RepositoryPath::parse(path)?,
+                lines: CodeLineRange::parse(heading.trim())?,
+            };
             Some(CodeReference {
                 note: note.clone(),
                 location,
                 line: link.line,
-                label: link.label,
+                label: link.label.clone(),
             })
         })
         .collect()
+}
+
+fn sort_references(references: &mut [CodeReference]) {
+    references.sort_by(|left, right| {
+        left.note
+            .cmp(&right.note)
+            .then_with(|| left.line.cmp(&right.line))
+    });
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -219,6 +302,7 @@ pub struct RepositorySnapshot {
 
 #[derive(Clone, Debug)]
 pub enum RepositoryState {
+    Pending,
     NotRepository,
     Unavailable,
     Ready(RepositorySnapshot),
@@ -375,8 +459,31 @@ impl DeveloperWorkspace {
         }
     }
 
+    /// Build code references without blocking on a Git subprocess. The
+    /// repository state starts as [`RepositoryState::Pending`] and can be
+    /// filled in by the caller on a background thread.
+    pub fn build_references(notes: &[(NoteId, String)]) -> Self {
+        Self {
+            repository: RepositoryState::Pending,
+            references: CodeReferenceIndex::build(notes),
+        }
+    }
+
+    pub(crate) fn from_references(references: CodeReferenceIndex) -> Self {
+        Self {
+            repository: RepositoryState::Pending,
+            references,
+        }
+    }
+
     pub fn update_note(&mut self, note: NoteId, text: &str) {
         self.references.update(note, text);
+    }
+
+    /// Replace code references using WikiLinks already extracted during
+    /// indexing, avoiding a second Markdown pass.
+    pub(crate) fn update_links(&mut self, note: &NoteId, links: &[WikiLink]) {
+        self.references.replace_links(note, links);
     }
 
     pub fn rebuild_references(&mut self, notes: &[(NoteId, String)]) {
@@ -447,6 +554,53 @@ mod tests {
             CodeLineRange { start: 40, end: 40 }
         );
         assert_eq!(references[1].label.as_deref(), Some("entry point"));
+    }
+
+    #[test]
+    fn build_references_leaves_repository_inspection_pending() {
+        let notes = vec![(note("Design.md"), "[[code:src/lib.rs#L4|source]]".into())];
+        let workspace = DeveloperWorkspace::build_references(&notes);
+        assert!(matches!(workspace.repository, RepositoryState::Pending));
+        let path = RepositoryPath::parse("src/lib.rs").unwrap();
+        assert_eq!(
+            workspace.referenced_notes_for(&path),
+            vec![note("Design.md")]
+        );
+    }
+
+    #[test]
+    fn code_reference_updates_replace_paths_and_keep_sorted_order() {
+        let lib = RepositoryPath::parse("src/lib.rs").unwrap();
+        let other = RepositoryPath::parse("src/other.rs").unwrap();
+        let mut index = CodeReferenceIndex::build(&[
+            (
+                note("B.md"),
+                "[[code:src/lib.rs#L20]]\n[[code:src/lib.rs#L3]]".into(),
+            ),
+            (note("A.md"), "[[code:src/lib.rs#L8-L9]]".into()),
+        ]);
+        let ordered = |index: &CodeReferenceIndex, path: &RepositoryPath| {
+            index
+                .references_for(path)
+                .iter()
+                .map(|reference| (reference.note.clone(), reference.line))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ordered(&index, &lib),
+            vec![(note("A.md"), 0), (note("B.md"), 0), (note("B.md"), 1),]
+        );
+
+        index.update(note("B.md"), "[[code:src/other.rs#L1]]");
+        assert_eq!(ordered(&index, &lib), vec![(note("A.md"), 0)]);
+        assert_eq!(ordered(&index, &other), vec![(note("B.md"), 0)]);
+
+        index.update(note("B.md"), "no references now");
+        assert!(ordered(&index, &other).is_empty());
+        assert_eq!(index.paths().count(), 1);
+
+        index.remove(&note("A.md"));
+        assert!(index.paths().next().is_none());
     }
 
     #[test]

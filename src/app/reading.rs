@@ -237,6 +237,12 @@ impl ReadingRenderer<'_, '_, '_> {
         }
     }
 
+    fn nested_block(&mut self, block: &Block) -> AnyElement {
+        let element = self.block(block);
+        self.find_offset += 1;
+        element
+    }
+
     fn block(&mut self, block: &Block) -> AnyElement {
         let t = self.theme;
         match block {
@@ -261,7 +267,11 @@ impl ReadingRenderer<'_, '_, '_> {
                         ..self.prose
                     },
                 );
-                let children: Vec<_> = blocks.iter().map(|block| self.block(block)).collect();
+                self.find_offset += 1;
+                let children: Vec<_> = blocks
+                    .iter()
+                    .map(|block| self.nested_block(block))
+                    .collect();
                 let color = match kind.as_str() {
                     "warning" | "caution" | "attention" => t.warning,
                     "danger" | "error" | "failure" | "bug" => t.danger,
@@ -406,7 +416,10 @@ impl ReadingRenderer<'_, '_, '_> {
                     .into_any_element()
             }
             Block::Quote(blocks) => {
-                let children: Vec<_> = blocks.iter().map(|block| self.block(block)).collect();
+                let children: Vec<_> = blocks
+                    .iter()
+                    .map(|block| self.nested_block(block))
+                    .collect();
                 div()
                     .border_l_1()
                     .border_color(t.border_strong)
@@ -430,8 +443,11 @@ impl ReadingRenderer<'_, '_, '_> {
                                 .map(|start| format!("{}.", start.saturating_add(index as u64)))
                                 .unwrap_or_else(|| "•".into()),
                         };
-                        let blocks: Vec<_> =
-                            item.blocks.iter().map(|block| self.block(block)).collect();
+                        let blocks: Vec<_> = item
+                            .blocks
+                            .iter()
+                            .map(|block| self.nested_block(block))
+                            .collect();
                         let marker = if let Some(task) = &item.task {
                             let checked = task.checked;
                             if self.embedded() {
@@ -589,6 +605,7 @@ impl ReadingRenderer<'_, '_, '_> {
                 let previous = self.text_align;
                 self.text_align = align;
                 let content = self.content(cell, metrics);
+                self.find_offset += 1;
                 self.text_align = previous;
                 div()
                     .flex_1()
@@ -1136,22 +1153,7 @@ fn local_path(parent: &Path, target: &str) -> Option<PathBuf> {
     Some(relative)
 }
 
-fn decode_destination(target: &str) -> Option<String> {
-    let mut bytes = Vec::new();
-    let raw = target.as_bytes();
-    let mut index = 0;
-    while index < raw.len() {
-        if raw[index] == b'%' {
-            let hex = std::str::from_utf8(raw.get(index + 1..index + 3)?).ok()?;
-            bytes.push(u8::from_str_radix(hex, 16).ok()?);
-            index += 3;
-        } else {
-            bytes.push(raw[index]);
-            index += 1;
-        }
-    }
-    String::from_utf8(bytes).ok()
-}
+use crate::markdown::paths::decode_destination;
 
 impl NodusRoot {
     pub(super) fn wiki_link_picker_key(
@@ -1327,8 +1329,9 @@ impl NodusRoot {
         tab.reading = true;
         let editor = tab.editor.clone();
         if let (Some(heading), Some(editor)) = (heading, editor) {
-            let document = editor.read(cx).reading_document();
-            if let Some(index) = heading_block(&document, heading) {
+            let editor = editor.read(cx);
+            let index = editor.reading_heading(heading);
+            if let Some(index) = index {
                 tab.reading_scroll.scroll_to_top_of_item(index);
             } else {
                 self.push_toast(
@@ -1477,6 +1480,7 @@ impl NodusRoot {
     }
 }
 
+#[cfg(test)]
 fn heading_block(document: &ReadingDocument, heading: &str) -> Option<usize> {
     crate::markdown::reading::heading_index(document, heading)
 }

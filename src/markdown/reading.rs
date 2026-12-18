@@ -1,11 +1,18 @@
 //! Parsed, framework-independent reading view. HTML remains literal text.
 
-use std::ops::Range;
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+    rc::Rc,
+};
 
 use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag};
 
 use crate::backlinks::LinkResolution;
 use crate::notes::NoteId;
+
+#[path = "reading/find_cache.rs"]
+mod find_cache;
 
 /// Maximum number of nested note embeds rendered below the host note.
 pub const MAX_EMBED_DEPTH: usize = 8;
@@ -21,6 +28,109 @@ pub struct ReadingDocument {
     /// Zero-based source line where the next chunk starts when truncated, or
     /// the total line count when the document is complete.
     pub next_line: usize,
+}
+
+/// A note's parsed reading content and the source extent the reader loaded.
+/// Revisions invalidate parsed blocks while retaining the loaded extent.
+#[derive(Debug, Default)]
+pub struct ReadingCache {
+    cached: RefCell<Option<(u64, Rc<ReadingDocument>)>>,
+    loaded_lines: Cell<usize>,
+    find: find_cache::ReadingFindCache,
+}
+
+impl ReadingCache {
+    fn with_cache<T>(
+        &self,
+        source: &str,
+        revision: u64,
+        operation: impl FnOnce(&mut Rc<ReadingDocument>) -> T,
+    ) -> T {
+        let mut cached = self.cached.borrow_mut();
+        if cached
+            .as_ref()
+            .is_none_or(|(current, _)| *current != revision)
+        {
+            let mut document = parse(source);
+            while document.truncated && document.next_line < self.loaded_lines.get() {
+                document.append_from(source);
+            }
+            *cached = Some((revision, Rc::new(document)));
+        }
+        let document = &mut cached.as_mut().expect("initialized reading cache").1;
+        let result = operation(document);
+        self.loaded_lines.set(document.next_line);
+        result
+    }
+
+    pub fn document(&self, source: &str, revision: u64) -> Rc<ReadingDocument> {
+        self.with_cache(source, revision, |document| document.clone())
+    }
+
+    pub fn matches(&self, source: &str, revision: u64, query: &str) -> Rc<Vec<ReadingMatch>> {
+        self.find.matches(&self.document(source, revision), query)
+    }
+
+    pub fn load_more(&self, source: &str, revision: u64) -> bool {
+        self.with_cache(source, revision, |document| {
+            Rc::make_mut(document).append_from(source)
+        })
+    }
+
+    pub fn heading(&self, source: &str, revision: u64, heading: &str) -> Option<usize> {
+        self.with_cache(source, revision, |document| {
+            heading_index(document, heading)
+                .or_else(|| Rc::make_mut(document).load_through_heading(source, heading))
+        })
+    }
+
+    pub fn loaded_lines(&self) -> usize {
+        self.loaded_lines.get()
+    }
+
+    pub fn restore_loaded_lines(&self, lines: usize) {
+        self.loaded_lines.set(lines);
+        self.cached.borrow_mut().take();
+    }
+}
+
+impl ReadingDocument {
+    /// Append a bounded source chunk, retaining table rows across boundaries.
+    pub fn append_from(&mut self, markdown: &str) -> bool {
+        if !self.truncated {
+            return false;
+        }
+        let start = byte_offset_for_line(markdown, self.next_line);
+        let continuing_table = open_fence_before(markdown, start).is_none()
+            && open_table_before(markdown, start).is_some();
+        let mut next = parse_from(markdown, self.next_line);
+        let merge = continuing_table
+            && matches!((self.blocks.last(), next.blocks.first()),
+            (Some(Block::Table { alignments: a, head: h, .. }), Some(Block::Table { alignments: b, head: k, .. })) if a == b && h == k);
+        if merge {
+            let Block::Table { rows, .. } = next.blocks.remove(0) else {
+                unreachable!()
+            };
+            if let Some(Block::Table { rows: existing, .. }) = self.blocks.last_mut() {
+                existing.extend(rows);
+            }
+        }
+        self.blocks.extend(next.blocks);
+        self.truncated = next.truncated;
+        self.next_line = next.next_line;
+        true
+    }
+
+    pub fn load_through_heading(&mut self, markdown: &str, heading: &str) -> Option<usize> {
+        loop {
+            if let Some(index) = heading_index(self, heading) {
+                return Some(index);
+            }
+            if !self.append_from(markdown) {
+                return None;
+            }
+        }
+    }
 }
 
 /// Per-column alignment carried from the Markdown table delimiter row.
@@ -144,7 +254,22 @@ pub fn parse_from(markdown: &str, first_line: usize) -> ReadingDocument {
         .match_indices('\n')
         .nth(PREVIEW_LINE_LIMIT - 1)
         .map(|(byte, _)| start + byte + 1);
-    let end = cutoff.unwrap_or(markdown.len());
+    let mut end = cutoff.unwrap_or(markdown.len());
+    // Keep a table's header and delimiter together. Body rows continue with a
+    // synthetic header when they span a later boundary.
+    if end < markdown.len() && open_fence_before(markdown, end).is_none() {
+        let header_start = markdown[start..end]
+            .trim_end_matches('\n')
+            .rfind('\n')
+            .map_or(start, |byte| start + byte + 1);
+        let delimiter = markdown[end..]
+            .split_inclusive('\n')
+            .next()
+            .unwrap_or_default();
+        if header_start > start && table_header(&markdown[header_start..end], delimiter).is_some() {
+            end = header_start;
+        }
+    }
     let truncated = end < markdown.len();
     let limited = &markdown[start..end];
     let source = if start == 0 {
@@ -154,7 +279,7 @@ pub fn parse_from(markdown: &str, first_line: usize) -> ReadingDocument {
     };
     let mut source_offset = (start + limited.len() - source.len()) as isize;
     let fence = if start > 0 {
-        open_fence_before(markdown, start)
+        open_fence_before(markdown, start).or_else(|| open_table_before(markdown, start))
     } else {
         None
     };
@@ -178,7 +303,11 @@ pub fn parse_from(markdown: &str, first_line: usize) -> ReadingDocument {
         0,
     );
     let next_line = if truncated {
-        first_line + PREVIEW_LINE_LIMIT
+        first_line
+            + markdown[start..end]
+                .bytes()
+                .filter(|byte| *byte == b'\n')
+                .count()
     } else {
         line_count(markdown)
     };
@@ -187,6 +316,44 @@ pub fn parse_from(markdown: &str, first_line: usize) -> ReadingDocument {
         truncated,
         next_line,
     }
+}
+
+fn table_header(header: &str, delimiter: &str) -> Option<String> {
+    let candidate = format!(
+        "{}\n{}\n",
+        header.trim_end_matches(['\r', '\n']),
+        delimiter.trim_end_matches(['\r', '\n'])
+    );
+    matches!(
+        Parser::new_ext(&candidate, Options::ENABLE_TABLES).next(),
+        Some(Event::Start(Tag::Table(_)))
+    )
+    .then_some(candidate)
+}
+
+fn open_table_before(markdown: &str, offset: usize) -> Option<String> {
+    let lines: Vec<_> = markdown[..offset]
+        .lines()
+        .rev()
+        .take_while(|line| {
+            !line.trim().is_empty()
+                && (line.contains('|')
+                    || line
+                        .chars()
+                        .all(|ch| ch.is_whitespace() || matches!(ch, ':' | '-')))
+        })
+        .collect();
+    for pair in lines.windows(2).rev() {
+        if pair[0].contains('-')
+            && pair[0]
+                .chars()
+                .all(|ch| ch.is_whitespace() || matches!(ch, '|' | ':' | '-'))
+            && let Some(header) = table_header(pair[1], pair[0])
+        {
+            return Some(header);
+        }
+    }
+    None
 }
 
 fn byte_offset_for_line(text: &str, line: usize) -> usize {
@@ -274,28 +441,34 @@ fn append_block_text(block: &Block, out: &mut String) {
         Block::Quote(blocks) => {
             for block in blocks {
                 append_block_text(block, out);
+                out.push('\n');
             }
         }
         Block::Callout { title, blocks, .. } => {
             append_inline_spans(title, out);
+            out.push('\n');
             for block in blocks {
                 append_block_text(block, out);
+                out.push('\n');
             }
         }
         Block::List { items, .. } => {
             for item in items {
                 for block in &item.blocks {
                     append_block_text(block, out);
+                    out.push('\n');
                 }
             }
         }
         Block::Table { head, rows, .. } => {
             for cell in head {
                 append_inline_spans(cell, out);
+                out.push('\n');
             }
             for row in rows {
                 for cell in row {
                     append_inline_spans(cell, out);
+                    out.push('\n');
                 }
             }
         }
@@ -322,7 +495,7 @@ pub fn find_matches(document: &ReadingDocument, query: &str) -> Vec<ReadingMatch
     matches
 }
 
-fn without_frontmatter(source: &str) -> &str {
+pub(super) fn without_frontmatter(source: &str) -> &str {
     let mut lines = source.split_inclusive('\n');
     if lines.next().map(str::trim_end) != Some("---") {
         return source;
@@ -473,6 +646,18 @@ pub fn heading_index(document: &ReadingDocument, heading: &str) -> Option<usize>
     let heading = normalized(&decode_fragment(heading)?);
     if heading.is_empty() {
         return None;
+    }
+    let mut anchors = super::outline::AnchorNames::default();
+    for (index, block) in document.blocks.iter().enumerate() {
+        if let Block::Heading { content, .. } = block {
+            let title = content
+                .iter()
+                .map(|span| span.text.as_str())
+                .collect::<String>();
+            if anchors.next(&title) == heading {
+                return Some(index);
+            }
+        }
     }
     document.blocks.iter().position(|block| match block {
         Block::Heading { content, .. } => {
@@ -629,8 +814,9 @@ pub fn resolve_note_embed(
     let Some(source) = source(&note) else {
         return Err(NoteEmbedError::SourceUnavailable { note });
     };
-    let document = parse(&source);
+    let mut document = parse(&source);
     let document = if let Some(heading) = embed.heading.as_deref() {
+        document.load_through_heading(&source, heading);
         heading_section(&document, heading).ok_or_else(|| NoteEmbedError::HeadingMissing {
             note: note.clone(),
             heading: heading.to_string(),

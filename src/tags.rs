@@ -1,18 +1,27 @@
 //! Tag extraction and vault-wide tag counts.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use crate::notes::NoteId;
 
 /// Find inline Markdown tags such as `#ideas` and `#projects/active`.
 /// Heading markers, code spans, and URL fragments are ignored.
 pub fn extract_tags(markdown: &str) -> Vec<String> {
-    let mut tags = Vec::new();
     let excluded = crate::markdown::source::excluded_ranges(markdown);
+    extract_tags_excluding(markdown, &excluded)
+}
+
+pub(crate) fn extract_tags_excluding(markdown: &str, excluded: &[Range<usize>]) -> Vec<String> {
+    let mut tags = Vec::new();
     let mut frontmatter = false;
     let mut tag_list = false;
     let mut offset = 0;
     let closed_frontmatter = has_closed_frontmatter(markdown);
+    // `excluded` is sorted by start. Walk it forward instead of scanning the
+    // whole list for every character; code-heavy notes can have thousands of
+    // inline ranges and would otherwise cost quadratic time.
+    let mut excluded_index = 0usize;
     for (line_index, line) in markdown.split_inclusive('\n').enumerate() {
         let line_start = offset;
         offset += line.len();
@@ -55,17 +64,28 @@ pub fn extract_tags(markdown: &str) -> Vec<String> {
             }
             continue;
         }
+        if !line.as_bytes().contains(&b'#') {
+            continue;
+        }
         let chars: Vec<(usize, char)> = line.char_indices().collect();
         let mut i = 0;
         while i < chars.len() {
             let (byte_index, ch) = chars[i];
             let absolute = line_start + byte_index;
-            if let Some(range) = excluded.iter().find(|range| range.contains(&absolute)) {
-                let jump_byte = (range.end - line_start).min(line.len());
-                i = chars
-                    .iter()
-                    .position(|(byte, _)| *byte >= jump_byte)
-                    .unwrap_or(chars.len());
+            while excluded
+                .get(excluded_index)
+                .is_some_and(|range| range.end <= absolute)
+            {
+                excluded_index += 1;
+            }
+            if let Some(range) = excluded.get(excluded_index)
+                && range.start <= absolute
+            {
+                let jump_absolute = range.end;
+                i += 1;
+                while i < chars.len() && line_start + chars[i].0 < jump_absolute {
+                    i += 1;
+                }
                 continue;
             }
             if ch != '#' {
@@ -251,6 +271,15 @@ mod tests {
         assert_eq!(
             extract_tags("# Café 東京\n`#hiddené` \\#escapedé https://example/#fragmenté #réel"),
             vec!["réel"]
+        );
+    }
+
+    #[test]
+    fn inline_tags_skip_adjacent_and_multiline_excluded_ranges() {
+        let text = "`a`#one `b`#two `c`\n#three `#hidden` #four\n```\n#block\n```\n#five";
+        assert_eq!(
+            extract_tags(text),
+            vec!["five", "four", "one", "three", "two"]
         );
     }
 

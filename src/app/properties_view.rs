@@ -221,8 +221,7 @@ impl NodusRoot {
                 match result {
                     Ok((updated, mtime)) => {
                         if let Some(runtime) = &mut this.runtime {
-                            runtime.index.update(note.clone(), &updated);
-                            runtime.developer.update_note(note.clone(), &updated);
+                            runtime.update_note(note.clone(), &updated);
                         }
                         for tab in &mut this.open_tabs {
                             if let TabItem::Note(tab) = tab {

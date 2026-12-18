@@ -378,6 +378,7 @@ fn render_sidebar_body(
 fn render_search(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> impl IntoElement {
     let query = root.sidebar_search_query.clone();
     let hits = root.sidebar_search_results.clone();
+    let request_id = root.sidebar_search_request;
     div()
         .flex_1()
         .min_h_0()
@@ -427,7 +428,6 @@ fn render_search(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> impl Into
                 .min_h_0()
                 .overflow_y_scroll()
                 .children(hits.into_iter().enumerate().map(|(idx, hit)| {
-                    let note = hit.note.clone();
                     div()
                         .id(("search-hit", idx))
                         .px(px(8.0))
@@ -439,7 +439,7 @@ fn render_search(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> impl Into
                         .cursor_pointer()
                         .hover(|s| s.bg(root.theme.surface_hover))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_note(note.clone(), true, window, cx)
+                            this.open_sidebar_search_result(idx, request_id, window, cx)
                         }))
                         .child(div().text_sm().text_color(root.theme.fg).child(hit.title))
                         .child(
@@ -458,10 +458,28 @@ fn render_search(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> impl Into
                         .p(px(8.0))
                         .text_sm()
                         .text_color(root.theme.muted)
-                        .child("No matching notes. Try a different word or search by title."),
+                        .child(if root.sidebar_search_pending {
+                            "Searching…"
+                        } else {
+                            "No matching notes. Try a different word or search by title."
+                        }),
                 )
             },
         )
+        .when(root.sidebar_search_has_more, |el| {
+            el.child(
+                secondary_button(
+                    "sidebar-search-load-more",
+                    if root.sidebar_search_pending {
+                        "Loading…"
+                    } else {
+                        "Load more results"
+                    },
+                    root.theme,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.load_more_search_results(true, cx))),
+            )
+        })
 }
 
 fn render_tags(root: &mut NodusRoot, cx: &mut Context<NodusRoot>) -> impl IntoElement {

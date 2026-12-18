@@ -25,6 +25,7 @@ pub(super) enum Command {
     LinkDiscovery,
     DailyNote,
     SearchWorkspace,
+    Outline,
     WorkspaceHealth,
     ProjectBoard,
     QuickCapture,
@@ -59,9 +60,10 @@ pub(super) enum Command {
 }
 
 impl Command {
-    pub(super) const ALL: [Command; 46] = [
+    pub(super) const ALL: [Command; 47] = [
         Command::NewNote,
         Command::SearchWorkspace,
+        Command::Outline,
         Command::DailyNote,
         Command::QuickCapture,
         Command::ToggleGraph,
@@ -125,6 +127,7 @@ impl Command {
             Command::LinkDiscovery => "Backlinks and unlinked mentions",
             Command::DailyNote => "Open today's daily note",
             Command::SearchWorkspace => "Search workspace",
+            Command::Outline => "Note heading outline",
             Command::WorkspaceHealth => "Check workspace health",
             Command::ProjectBoard => "Open project board",
             Command::QuickCapture => "Quick capture",
@@ -176,6 +179,7 @@ impl Command {
             Command::LinkDiscovery => "link",
             Command::DailyNote => "calendar",
             Command::SearchWorkspace => "search",
+            Command::Outline => "list",
             Command::WorkspaceHealth => "check",
             Command::ProjectBoard => "list",
             Command::QuickCapture => "edit",
@@ -294,6 +298,7 @@ impl Command {
             Command::LinkDiscovery => "mentions unlinked incoming links",
             Command::DailyNote => "today journal calendar",
             Command::SearchWorkspace => "find grep text contents",
+            Command::Outline => "headings sections navigate toc copy link",
             Command::WorkspaceHealth => "orphans unresolved missing attachments check",
             Command::ProjectBoard => "kanban status board frontmatter cards",
             Command::QuickCapture => "inbox jot capture note quickly",
@@ -580,6 +585,7 @@ impl NodusRoot {
             }
             Command::DailyNote => self.open_daily_note(&DailyNote, window, cx),
             Command::SearchWorkspace => self.open_search_panel(&FindInWorkspace, window, cx),
+            Command::Outline => self.show_outline(window, cx),
             Command::WorkspaceHealth => self.open_vault_health(&OpenVaultHealth, window, cx),
             Command::ProjectBoard => self.open_project_board(&OpenProjectBoard, window, cx),
             Command::QuickCapture => self.open_quick_capture(&QuickCapture, window, cx),

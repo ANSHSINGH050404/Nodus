@@ -40,22 +40,37 @@ impl WikiLink {
 /// Extract every WikiLink in `text`, ignoring code spans, fenced code blocks,
 /// and YAML frontmatter.
 pub fn extract_wikilinks(text: &str) -> Vec<WikiLink> {
-    let mut links = Vec::new();
     let excluded = super::source::excluded_ranges(text);
+    extract_wikilinks_excluding(text, &excluded)
+}
+
+pub(crate) fn extract_wikilinks_excluding(text: &str, excluded: &[Range<usize>]) -> Vec<WikiLink> {
+    let mut links = Vec::new();
     let mut offset = 0;
     for (line_number, line) in text.split_inclusive('\n').enumerate() {
-        scan_line(
-            line.trim_end_matches(['\r', '\n']),
-            offset,
-            line_number,
-            &mut links,
-        );
+        let content = line.trim_end_matches(['\r', '\n']);
+        // A WikiLink always contains `[[`, so lines without `[` cannot
+        // contribute one. This keeps plain notes cheap to scan.
+        if content.as_bytes().contains(&b'[') {
+            scan_line(content, offset, line_number, &mut links);
+        }
         offset += line.len();
     }
+    if excluded.is_empty() || links.is_empty() {
+        return links;
+    }
+    // Excluded ranges and links are both ordered by source position.
+    let mut excluded_index = 0usize;
     links.retain(|link| {
-        !excluded
-            .iter()
-            .any(|range| range.start < link.range.end && link.range.start < range.end)
+        while excluded
+            .get(excluded_index)
+            .is_some_and(|range| range.end <= link.range.start)
+        {
+            excluded_index += 1;
+        }
+        excluded
+            .get(excluded_index)
+            .is_none_or(|range| range.start >= link.range.end)
     });
     links
 }

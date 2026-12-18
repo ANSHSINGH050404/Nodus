@@ -1,9 +1,13 @@
 //! Note identity and the pure text-editing buffer used by the editor.
 
 mod buffer;
+mod changes;
 pub(crate) mod composition;
+pub(crate) mod lines;
+mod metrics;
 
 pub use buffer::{EditKind, NoteBuffer};
+pub use changes::{BufferEpoch, TextChanges, TextPatch};
 
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};

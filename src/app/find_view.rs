@@ -42,10 +42,14 @@ impl NodusRoot {
 
     fn reading_matches(
         &self,
-        document: &crate::markdown::reading::ReadingDocument,
+        _document: &crate::markdown::reading::ReadingDocument,
         query: &str,
-    ) -> Vec<crate::markdown::reading::ReadingMatch> {
-        crate::markdown::reading::find_matches(document, query)
+        cx: &App,
+    ) -> Rc<Vec<crate::markdown::reading::ReadingMatch>> {
+        self.active_reading_tab()
+            .and_then(|tab| tab.editor.as_ref())
+            .map(|editor| editor.read(cx).reading_matches(query))
+            .unwrap_or_default()
     }
 
     /// Open the Find/Replace modal and seed it from the current selection.
@@ -131,7 +135,7 @@ impl NodusRoot {
                     .text()
                     .trim_end_matches(['\r', '\n'])
                     .to_string();
-                self.reading_matches(&document, &query)
+                self.reading_matches(&document, &query, cx)
             };
             if matches.is_empty() {
                 self.reading_find_active = None;
@@ -255,7 +259,7 @@ impl NodusRoot {
                 .text()
                 .trim_end_matches(['\r', '\n'])
                 .to_string();
-            let matches = self.reading_matches(&document, &query);
+            let matches = self.reading_matches(&document, &query, cx);
             (
                 matches.len(),
                 self.reading_find_active

@@ -49,6 +49,14 @@ Use [private security reporting](SECURITY.md) for vulnerabilities. Recovery
 copies, history, backups, and session state stay on your device and are not
 encrypted by Nodus. Review diagnostics before sharing them in a public issue.
 
+Nodus refuses new note and folder destinations excluded from workspace scans.
+These include names beginning with a dot and build folders such as `target`
+and `node_modules`. To recover visibility of a note created there by an older
+version, show hidden files in your operating system's file explorer, move the
+note to a visible workspace folder and remove the leading dot from its name.
+Refresh the workspace in Nodus, then create and verify a new backup. Existing
+hidden files remain on disk.
+
 ## Launch hardening in this checkout
 
 These changes are included in the published Windows and Linux 0.2.6 and later releases.
@@ -177,9 +185,22 @@ title matches rank ahead of body matches. Narrow a query with:
 Combine these, for example `release path:projects/ title:plan -draft`.
 Filters are case insensitive. Quote values containing spaces, such as
 `path:"Project Notes/"`. Path and title filters also work without body terms.
-Use Up/Down and Enter to open a result, or click a result. Each result shows
+Use Up/Down and Enter to open a result, or click a result. Body matches open
+in source mode with the first matching term selected and scrolled into view.
+Navigation uses current editor text, including unsaved edits. Filter-only and
+title-only matches preserve the note's mode. Each result shows
 its relative path to distinguish notes with the same title. Results are
-limited to the top 50 matches.
+shown in ranked pages of 50. Choose **Load more results** to continue through
+all matches. The sidebar uses pages of 100. Changing the query or refreshing
+the search index starts again from the first page.
+
+Choose **Note heading outline** in the command palette to search headings in
+the active note. Up/Down and Enter move to a section while preserving Source,
+Live Preview or Reading mode. The current section is marked. **Copy link**
+copies a Markdown fragment link for use within that note. Repeated heading
+names receive distinct fragments. Back and Forward restore the position from
+before and after a heading jump, including headings beyond the first preview
+chunk.
 
 - `Ctrl/Cmd+P`: quick switcher (search or create a note)
 - `Ctrl/Cmd+Shift+P`: command palette
@@ -303,6 +324,10 @@ Drag the divider to resize panes, or focus it with Tab and use the arrow keys.
 Press Home or double-click the divider to restore equal sizes. Moving the active
 tab to the other pane is available from each pane's tab strip and the command
 palette.
+
+The workspace session keeps each pane's tabs, order and active tab, along with
+the split direction, divider position and focused pane. Restoring a session
+reopens image tabs as well as notes and drops entries that could not be loaded.
 
 - `Ctrl/Cmd+\` — split vertically
 - `Ctrl/Cmd+-` — split horizontally

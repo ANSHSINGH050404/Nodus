@@ -117,7 +117,7 @@ fn bench_index_50k_notes() {
     println!("Vault: {note_count} notes, {} KB", total_bytes / 1024);
 
     let t0 = Instant::now();
-    let mut index = SharedNoteIndex::from(NoteIndex::build(notes));
+    let index = SharedNoteIndex::from(NoteIndex::build(notes));
     println!("Build: {:?}", t0.elapsed());
     assert_eq!(index.note_count(), note_count);
     let search_at = Instant::now();
