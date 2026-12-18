@@ -131,3 +131,12 @@ keyed by retained parsed-document identity and query. Strict Clippy passes;
 all 40 Reading-filtered library tests pass in the debug iteration profile.
 Shared reading-block storage is prepared but not integrated. Reading
 virtualization and workspace-panel snapshot work remain pending.
+
+## Release 0.4.6 verification
+
+Final default-profile verification passed formatting, strict all-target Clippy,
+all-target tests (427 passed, six ignored) and the desktop build. The first
+local full-suite attempt ran out of disk while linking; Cargo's package cache
+cleanup freed 43 GiB, and the repeat passed. Remote tests passed on Windows,
+macOS and Ubuntu. Package workflows and release checks are tracked separately
+from the still-open roadmap above.
