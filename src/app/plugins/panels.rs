@@ -665,6 +665,25 @@ impl NodusRoot {
                     .map_or(content, |data| self.board(stamp, data, width, cx)),
             };
         }
+        if self.active_tab_item().is_none() {
+            content = column()
+                .child(note("Create or open a note to use this tool."))
+                .child(
+                    row()
+                        .child(primary_button("panel-new-note", "New note", t).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.open_new_note_modal(&NewNote, window, cx);
+                            }),
+                        ))
+                        .child(
+                            secondary_button("panel-open-note", "Open a note…", t).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.open_quick_switcher(&QuickSwitcher, window, cx);
+                                }),
+                            ),
+                        ),
+                );
+        }
         column()
             .w(width)
             .flex_none()
@@ -711,8 +730,24 @@ impl NodusRoot {
             .child(self.panel(kind, panel_width, cx))
             .into_any_element()
     }
+    pub(in crate::app) fn empty_template_action(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.enabled(Kind::Template).then(|| {
+            secondary_button("empty-templates", "Templates", self.theme)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.show_panel(Some(Kind::Template), window, cx);
+                }))
+                .into_any_element()
+        })
+    }
+
     pub(in crate::app) fn render_plugin_tools(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if self.graph_open || !Kind::ALL.iter().any(|k| self.enabled(*k)) {
+        if self.graph_open
+            || self.active_tab_item().is_none()
+            || !Kind::ALL.iter().any(|k| self.enabled(*k))
+        {
             return None;
         }
         let t = theme::active();

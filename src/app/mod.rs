@@ -8,6 +8,7 @@ mod command_palette;
 pub mod components;
 mod daily_view;
 pub mod editor;
+mod empty_workspace;
 mod find_view;
 mod graph_view;
 mod hover_preview;
@@ -4979,14 +4980,15 @@ impl NodusRoot {
         } else {
             Some(self.render_pane_tab_strip(pane, cx))
         };
-        let header = if self.focus_mode {
-            None
-        } else {
-            Some(
-                self.render_note_header(Some(pane), width, cx)
-                    .into_any_element(),
-            )
-        };
+        let header =
+            if self.focus_mode || (key.is_none() && !self.graph_open && !self.plugins.market) {
+                None
+            } else {
+                Some(
+                    self.render_note_header(Some(pane), width, cx)
+                        .into_any_element(),
+                )
+            };
         let plugin_tools = if focused && !self.focus_mode && !self.plugins.market {
             self.render_plugin_tools(cx)
         } else {
@@ -5072,7 +5074,9 @@ impl NodusRoot {
             .flatten();
         let mut panel = self.document_panel(width);
         if !self.focus_mode {
-            panel = panel.child(self.render_note_header(None, width, cx));
+            if self.active_tab_item().is_some() || self.graph_open || self.plugins.market {
+                panel = panel.child(self.render_note_header(None, width, cx));
+            }
             if let Some(tools) = plugin_tools {
                 panel = panel.child(tools);
             }
@@ -5530,15 +5534,9 @@ impl NodusRoot {
                                 .gap(px(12.0))
                                 .cursor_pointer()
                                 .hover(|s| s.bg(self.theme.surface_hover))
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        this.show_link_discovery(
-                                            discovery_note.clone(),
-                                            window,
-                                            cx,
-                                        )
-                                    },
-                                ))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.show_link_discovery(discovery_note.clone(), window, cx)
+                                }))
                                 .child(
                                     div()
                                         .flex()
@@ -5567,25 +5565,7 @@ impl NodusRoot {
                     })
                     .into_any_element()
             }
-            None => empty_state(
-                "file-text",
-                "No note open",
-                "Pick a note from the file explorer, press Ctrl+P to jump to one, or create a new note.",
-                vec![
-                    primary_button("empty-new-note", "New note", self.theme)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_new_note_modal(&NewNote, window, cx);
-                        }))
-                        .into_any_element(),
-                    secondary_button("empty-quick-switcher", "Open a note…", self.theme)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_quick_switcher(&QuickSwitcher, window, cx);
-                        }))
-                        .into_any_element(),
-                ],
-                self.theme,
-            )
-            .into_any_element(),
+            None => self.render_empty_workspace(cx),
         }
     }
 

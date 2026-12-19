@@ -279,6 +279,16 @@ and a second Escape leaves focus mode. The palette, quick switcher and tab
 commands keep working. Turning the backlinks strip on leaves focus mode,
 because the strip is chrome and never appears inside the mode.
 
+## Empty workspace
+
+The empty workspace fills the document area with a centered, bounded resume
+surface. New note, Open a note, and enabled Templates actions stay together;
+up to four existing recent notes provide direct return paths. The group scrolls
+when the window is short, and actions wrap when it is narrow. With no active
+document, the document toolbar and note plugin strip are hidden. Workspace counts
+and command hints remain in the bottom status bar. Opening a document replaces
+the resume surface immediately.
+
 ## Governance
 
 1. Add a token to `theme.rs` before using a new value in a view.

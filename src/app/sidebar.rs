@@ -831,13 +831,17 @@ fn render_tree_row(
                 .line_clamp(1)
                 .text_ellipsis()
                 .text_sm()
-                .font_weight(if is_active || kind == FileKind::Folder {
+                .font_weight(if is_active {
+                    super::typography::STRONG
+                } else if kind == FileKind::Folder {
                     super::typography::MEDIUM
                 } else {
                     super::typography::REGULAR
                 })
                 .text_color(if is_active || is_selected {
                     theme.fg
+                } else if kind == FileKind::Folder {
+                    theme.muted
                 } else {
                     theme.dim
                 })
