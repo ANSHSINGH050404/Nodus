@@ -60,13 +60,14 @@ impl NodusRoot {
             reply,
         });
         self.save_generation = self.save_generation.wrapping_add(1);
+        // Start immediately, before publishing a foreground completion task.
+        // A synchronous close can join this job even before that task is polled.
+        let work = cx.background_executor().spawn(async move {
+            let _lease = lease;
+            let _ = send.send(request.run());
+        });
         cx.spawn(async move |weak, cx| {
-            cx.background_executor()
-                .spawn(async move {
-                    let _lease = lease;
-                    let _ = send.send(request.run());
-                })
-                .await;
+            work.await;
             let _ = weak.update(cx, |this, cx| {
                 this.finish_pending_save(false, cx);
             });
