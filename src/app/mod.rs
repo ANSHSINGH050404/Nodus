@@ -21,6 +21,7 @@ mod plugins;
 mod properties_view;
 pub mod quick_switcher;
 pub mod reading;
+pub mod reading_scroll;
 mod recovery_view;
 mod refresh;
 mod rename_view;
@@ -169,7 +170,7 @@ pub struct NodusRoot {
     pub open_tabs: Vec<TabItem>,
     pub pane_tabs: PaneTabs,
     pub history: NavigationHistory,
-    pub reading_callouts: HashMap<(NoteId, u64, usize), bool>,
+    pub reading_callouts: HashMap<(NoteId, u64, usize, usize), bool>,
     pub reading_find_active: Option<usize>,
     pub live_preview: bool,
     pub wiki_link_selected: usize,
@@ -249,6 +250,8 @@ pub struct NodusRoot {
     pub modal_field: Option<Entity<TextField>>,
     pub modal_subscription: Option<Subscription>,
     pub quick_switcher_filter: String,
+    quick_switcher_cache: RefCell<crate::navigation::switcher::SwitcherCache>,
+    recent_notes: Vec<NoteId>,
     pub quick_switcher_selected: usize,
     pub quick_switcher_scroll: gpui::ScrollHandle,
     pub command_filter: String,
@@ -496,7 +499,7 @@ impl NodusRoot {
             sidebar_overlay: None,
             sidebar_width: SessionState::default().sidebar_width,
             resizing_sidebar: false,
-            backlinks_open: true,
+            backlinks_open: false,
             graph_open: false,
             graph_local: false,
             graph_cache: None,
@@ -538,6 +541,8 @@ impl NodusRoot {
             modal_field: None,
             modal_subscription: None,
             quick_switcher_filter: String::new(),
+            quick_switcher_cache: Default::default(),
+            recent_notes: Vec::new(),
             quick_switcher_selected: 0,
             quick_switcher_scroll: gpui::ScrollHandle::new(),
             command_filter: String::new(),
@@ -1427,6 +1432,18 @@ impl NodusRoot {
             self.split_ratio = layout.ratio;
         }
         self.restore_editor_positions(positions, cx);
+        self.recent_notes = if session.recent_notes.is_empty() {
+            self.open_tabs
+                .iter()
+                .rev()
+                .filter_map(|tab| tab.note().map(|tab| tab.note.clone()))
+                .collect()
+        } else {
+            session.recent_notes
+        };
+        if let Some(active) = self.active_note().cloned() {
+            crate::navigation::switcher::remember_recent(&mut self.recent_notes, active);
+        }
         if unreadable_count > 0 {
             self.push_toast(
                 ToastKind::Info,
@@ -1494,7 +1511,7 @@ impl NodusRoot {
             }
             tab.reading_scroll_y = position.reading_scroll_y;
             tab.reading_scroll
-                .set_offset(gpui::point(px(0.0), px(-position.reading_scroll_y)));
+                .restore(position.reading_anchor, position.reading_scroll_y);
             let Some(editor) = tab.editor.as_ref() else {
                 continue;
             };
@@ -1574,6 +1591,7 @@ impl NodusRoot {
                             cursor: note.cursor,
                             scroll_y: note.scroll_y,
                             reading_scroll_y: note.reading_scroll_y,
+                            reading_anchor: note.reading_scroll.anchor(),
                             mode: Some(note.editor_mode),
                             reading_lines: note
                                 .editor
@@ -1586,6 +1604,7 @@ impl NodusRoot {
             .collect();
 
         let session = SessionState {
+            recent_notes: self.recent_notes.clone(),
             tabs,
             active,
             reading,
@@ -1663,6 +1682,7 @@ impl NodusRoot {
         cx: &mut Context<Self>,
     ) {
         self.note_open_request = self.note_open_request.wrapping_add(1);
+        crate::navigation::switcher::remember_recent(&mut self.recent_notes, note.clone());
         self.plugins.leave_market();
         let key = TabKey::Note(note.clone());
         let mut expanded = false;
@@ -1725,7 +1745,7 @@ impl NodusRoot {
                         EditorMode::Source
                     },
                     reading: default_reading,
-                    reading_scroll: gpui::ScrollHandle::new(),
+                    reading_scroll: Default::default(),
                     reading_scroll_y: 0.0,
                     cursor: 0,
                     scroll_y: 0.0,
@@ -2839,6 +2859,9 @@ impl NodusRoot {
             return;
         }
         if self.pane_tabs.cycle_focused(true).is_some() {
+            if let Some(note) = self.active_note().cloned() {
+                crate::navigation::switcher::remember_recent(&mut self.recent_notes, note);
+            }
             self.focus_active_editor(window, cx);
             self.save_session_state(cx);
             cx.notify();
@@ -2855,6 +2878,9 @@ impl NodusRoot {
             return;
         }
         if self.pane_tabs.cycle_focused(false).is_some() {
+            if let Some(note) = self.active_note().cloned() {
+                crate::navigation::switcher::remember_recent(&mut self.recent_notes, note);
+            }
             self.focus_active_editor(window, cx);
             self.save_session_state(cx);
             cx.notify();
@@ -2892,6 +2918,7 @@ impl NodusRoot {
             cursor: editor.cursor(),
             scroll_y: editor.scroll_position(),
             reading_scroll_y: (-f32::from(tab.reading_scroll.offset().y)).max(0.0),
+            reading_anchor: tab.reading_scroll.anchor(),
             reading_lines: editor.reading_lines(),
             mode: Some(if tab.reading {
                 EditorMode::Reading
@@ -3133,6 +3160,7 @@ impl NodusRoot {
     }
 
     fn remap_closed_paths(&mut self, old: &Path, new: &Path, cx: &mut Context<Self>) {
+        self.remap_recent_notes(old, new);
         let Some(runtime) = &self.runtime else {
             return;
         };
@@ -5292,6 +5320,10 @@ impl NodusRoot {
                 this.pane_tabs.select_in_pane(pane, &select_key);
                 if let Some(note) = select_key.note() {
                     this.selected_entry = Some(note.as_path().to_path_buf());
+                    crate::navigation::switcher::remember_recent(
+                        &mut this.recent_notes,
+                        note.clone(),
+                    );
                     this.history.visit(note.clone());
                 }
                 this.focus_active_editor(window, cx);
@@ -5627,8 +5659,8 @@ impl NodusRoot {
             reading::render(
                 reading::ReadingView {
                     note: &note_tab.note,
-                    document: &document,
-                    links: index.links(),
+                    document: document.clone(),
+                    index,
                     root: &root,
                     theme: self.theme,
                     revision,
@@ -5639,7 +5671,7 @@ impl NodusRoot {
                     max_width: self.preferences.editor_width,
                     pane_width: width,
                     instance,
-                    find_matches: &find_matches,
+                    find_matches: find_matches.clone(),
                     active_match,
                 },
                 cx,

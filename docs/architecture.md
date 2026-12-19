@@ -89,6 +89,17 @@ src/
   Source/display byte maps keep caret, selection, pointer, and input geometry
   aligned without modifying the buffer. Active and selected lines retain source.
   Its workspace preference uses a backward-compatible session field.
+- Reading mode uses GPUI's variable-height list to construct viewport rows.
+  `app/reading_scroll.rs` retains measured geometry and block anchors across
+  Load more, heading/Find jumps, font changes, and width changes. New session
+  positions include an optional block/in-block anchor; older pixel positions
+  remain readable. Frame closures retain weak parsed-document references so
+  appending a chunk does not force a full AST copy.
+- The quick switcher's bounded ranking lives in `navigation/switcher.rs`.
+  Results are shared across rendering, pointer selection, arrow movement, and
+  submission until the query or corpus revision changes. Empty queries prefer
+  recent notes, with the previous note ahead of the active note. A workspace's
+  bounded recent-note list is stored in its session outside the workspace.
 - Callouts are structured reading-model blocks with original task offsets.
   Fold state lives in the root view and survives task edits within that revision.
 - Reading-mode note embeds resolve through the runtime link index and a bounded

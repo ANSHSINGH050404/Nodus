@@ -85,7 +85,7 @@ pub struct NoteTab {
     pub disk_missing: bool,
     pub editor_mode: EditorMode,
     pub reading: bool,
-    pub reading_scroll: gpui::ScrollHandle,
+    pub reading_scroll: super::reading_scroll::ReadingScroll,
     pub reading_scroll_y: f32,
     pub cursor: usize,
     pub scroll_y: f32,

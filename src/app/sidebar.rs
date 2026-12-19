@@ -6,7 +6,7 @@ use gpui::{Context, MouseButton, SharedString, Window, div, prelude::*, px, unif
 
 use crate::app::{
     NodusRoot,
-    actions::{NewFolder, NewNote, RefreshWorkspace, ToggleGraph},
+    actions::{NewFolder, NewNote, RefreshWorkspace},
     assets::icon,
     components::{
         badge, empty_state, icon_button_with_optional_tooltip, icon_button_with_rotating_tooltip,
@@ -96,50 +96,40 @@ pub fn render_sidebar(
     };
     let nav = div()
         .flex()
-        .flex_col()
-        .gap(px(3.0))
-        .child(mode_button(
-            "nav-files",
-            SidebarMode::Files,
-            "folder",
-            "Files",
-            cx,
-        ))
-        .child(mode_button(
-            "nav-search",
-            SidebarMode::Search,
-            "search",
-            "Search",
-            cx,
-        ))
-        .child(mode_button(
-            "nav-tags",
-            SidebarMode::Tags,
-            "tag",
-            "Tags",
-            cx,
-        ))
-        .child(
-            nav_button("nav-graph", "network", "Graph", root.graph_open, t).on_click(
-                cx.listener(|this, _, window, cx| this.toggle_graph(&ToggleGraph, window, cx)),
-            ),
-        );
+        .gap(px(theme::SPACE_1))
+        .child(mode_button("nav-files", SidebarMode::Files, "folder", "Files", cx).flex_1())
+        .child(mode_button("nav-search", SidebarMode::Search, "search", "Search", cx).flex_1());
+    let tools_label = if root.graph_open {
+        "Tools · Graph"
+    } else if root.plugins.market {
+        "Tools · Plugins"
+    } else if mode == SidebarMode::Tags {
+        "Tools · Tags"
+    } else {
+        "Tools"
+    };
     let footer = div()
         .flex()
         .flex_col()
-        .gap(px(3.0))
-        .child(
-            nav_button("nav-bookmarks", "bookmark", "Bookmarks", false, t)
-                .on_click(cx.listener(|this, _, window, cx| this.show_bookmarks(window, cx))),
-        )
-        .child(
-            nav_button("nav-plugins", "plugins", "Plugins", root.plugins.market, t).on_click(
-                cx.listener(|this, _, window, cx| {
-                    this.hide_sidebar_overlay();
-                    this.toggle_market(window, cx);
-                }),
-            ),
-        )
+        .gap(px(theme::SPACE_1))
+        .when(has_workspace, |el| {
+            el.child(
+                nav_button(
+                    "nav-tools",
+                    "list",
+                    tools_label,
+                    root.graph_open || root.plugins.market || mode == SidebarMode::Tags,
+                    t,
+                )
+                .child(div().flex_1())
+                .child(icon("chevron-down", 14.0, t.muted))
+                .on_click(cx.listener(
+                    |this, event: &gpui::ClickEvent, window, cx| {
+                        this.open_popup_menu(MenuTarget::Tools, event.position(), window, cx);
+                    },
+                )),
+            )
+        })
         .child(
             nav_button("nav-settings", "settings", "Settings", false, t)
                 .on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))),
@@ -195,7 +185,7 @@ pub fn render_sidebar(
 fn nav_button(
     id: &'static str,
     glyph: &'static str,
-    label: &'static str,
+    label: &str,
     selected: bool,
     t: Theme,
 ) -> gpui::Stateful<gpui::Div> {
@@ -221,7 +211,7 @@ fn nav_button(
         .text_color(color)
         .cursor_pointer()
         .child(icon(glyph, 16.0, color))
-        .child(label)
+        .child(label.to_owned())
 }
 
 fn render_sidebar_header(

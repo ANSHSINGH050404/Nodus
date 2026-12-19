@@ -7,18 +7,17 @@ use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 
 use crate::app::theme;
 use crate::app::{NodusRoot, TextFieldEvent, assets::icon, text_field::TextField};
+use crate::navigation::switcher::Matches;
 use crate::notes::NoteId;
 
 /// Whether the switcher should offer "Create note" for the current filter:
 /// the text must be a valid note title and no existing note may already
 /// carry that exact title (creation would only mint a duplicate).
-fn offers_create(root: &NodusRoot, matching: &[NoteId]) -> bool {
+fn offers_create(root: &NodusRoot, matching: &Matches) -> bool {
     let title = root.quick_switcher_filter.trim();
     !title.is_empty()
         && crate::notes::is_safe_file_name(title.trim_end_matches(".md"))
-        && !matching
-            .iter()
-            .any(|note| note.title().eq_ignore_ascii_case(title))
+        && !matching.has_exact_title
 }
 
 /// Render the Quick Switcher modal content.
@@ -114,9 +113,13 @@ pub fn render_quick_switcher(root: &NodusRoot, cx: &mut Context<NodusRoot>) -> A
                 .text_xs()
                 .text_color(theme::active().muted)
                 .child(format!(
-                    "{} note{} · ↑↓ navigate · ⏎ open{} · Esc close",
+                    "{} · {} shown · ↑↓ navigate · ↵ open{} · Esc close",
+                    if root.quick_switcher_filter.is_empty() {
+                        "Recent notes"
+                    } else {
+                        "Matching notes"
+                    },
                     matching.len(),
-                    if matching.len() == 1 { "" } else { "s" },
                     if create_row { " or create" } else { "" }
                 )),
         )
@@ -274,71 +277,17 @@ fn render_create_row(
         .into_any_element()
 }
 
-const MAX_RESULTS: usize = 50;
-
-/// Rank a note for a filter. Exact and prefix title matches outrank path
-/// matches, which outrank scattered subsequence matches. Returns `None`
-/// when the filter is not a fuzzy subsequence of the path at all.
-fn note_match_score(filter: &str, path: &str) -> Option<i32> {
-    if filter.is_empty() {
-        return Some(0);
-    }
-    if !fuzzy_match(filter, path) {
-        return None;
-    }
-    let needle = filter.to_lowercase();
-    let lowered = path.to_lowercase();
-    let title = lowered
-        .rsplit('/')
-        .next()
-        .unwrap_or(&lowered)
-        .trim_end_matches(".md")
-        .trim_end_matches(".markdown");
-    let mut score = 0;
-    if title == needle {
-        score += 1000;
-    } else if title.starts_with(&needle) {
-        score += 600;
-    } else if title.contains(&needle) {
-        score += 400;
-    }
-    if lowered.contains(&needle) {
-        score += 200;
-    }
-    // Reward the longest contiguous run so "work/pl" beats a scattered hit.
-    let mut best = 0;
-    let haystack: Vec<char> = lowered.chars().collect();
-    let needle_chars: Vec<char> = needle.chars().collect();
-    for start in 0..haystack.len() {
-        let mut run = 0;
-        while start + run < haystack.len()
-            && run < needle_chars.len()
-            && haystack[start + run] == needle_chars[run]
-        {
-            run += 1;
-        }
-        best = best.max(run);
-    }
-    score += (best as i32) * 10;
-    Some(score)
-}
-
+#[cfg(test)]
 fn matching_notes(notes: &[NoteId], filter: &str) -> Vec<NoteId> {
-    let mut scored: Vec<(i32, usize, NoteId)> = notes
+    crate::navigation::switcher::SwitcherCache::default()
+        .matches(notes, Default::default(), filter, &[])
         .iter()
-        .enumerate()
-        .filter_map(|(order, note)| {
-            note_match_score(filter, &note.as_path().to_string_lossy())
-                .map(|score| (score, order, note.clone()))
-        })
-        .collect();
-    // Stable descending sort by score; ties keep workspace order.
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-    scored
-        .into_iter()
-        .take(MAX_RESULTS)
-        .map(|(_, _, note)| note)
+        .cloned()
         .collect()
+}
+#[cfg(test)]
+fn note_match_score(filter: &str, path: &str) -> Option<i32> {
+    crate::navigation::switcher::score(&filter.to_lowercase(), path)
 }
 
 pub(crate) fn next_selection(current: usize, count: usize, down: bool) -> usize {
@@ -350,11 +299,39 @@ pub(crate) fn next_selection(current: usize, count: usize, down: bool) -> usize 
 }
 
 impl NodusRoot {
-    fn quick_switcher_matches(&self) -> Vec<NoteId> {
-        self.runtime
-            .as_ref()
-            .map(|runtime| matching_notes(runtime.workspace.notes(), &self.quick_switcher_filter))
-            .unwrap_or_default()
+    pub(super) fn remap_recent_notes(&mut self, old: &std::path::Path, new: &std::path::Path) {
+        for note in &mut self.recent_notes {
+            if let crate::persistence::TabKey::Note(remapped) =
+                crate::persistence::TabKey::Note(note.clone()).remap(old, new)
+            {
+                *note = remapped;
+            }
+        }
+    }
+
+    fn quick_switcher_matches(&self) -> std::sync::Arc<Matches> {
+        let Some(runtime) = &self.runtime else {
+            return Default::default();
+        };
+        // Ctrl+P then Enter returns to the previous note, rather than reopening
+        // the active note. Remaining recent notes retain their use order.
+        let recent: Vec<_> = self
+            .recent_notes
+            .iter()
+            .filter(|note| Some(*note) != self.active_note())
+            .chain(
+                self.recent_notes
+                    .iter()
+                    .filter(|note| Some(*note) == self.active_note()),
+            )
+            .cloned()
+            .collect();
+        self.quick_switcher_cache.borrow_mut().matches(
+            runtime.workspace.notes(),
+            runtime.index.revision_token(),
+            &self.quick_switcher_filter,
+            &recent,
+        )
     }
 
     /// Open the Quick Switcher modal.

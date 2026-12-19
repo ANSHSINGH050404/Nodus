@@ -5,6 +5,7 @@ use gpui::{ClipboardItem, KeyDownEvent, Pixels, Point, anchored, deferred};
 pub(super) enum MenuTarget {
     Entry { path: PathBuf, kind: FileKind },
     App,
+    Tools,
 }
 
 #[derive(Clone)]
@@ -16,6 +17,10 @@ pub(super) struct PopupMenu {
 
 #[derive(Clone, Copy)]
 enum MenuAction {
+    Tags,
+    Graph,
+    Bookmarks,
+    Plugins,
     NewNote,
     NewFolder,
     Rename,
@@ -51,6 +56,12 @@ impl MenuTarget {
                 ]);
                 actions
             }
+            Self::Tools => vec![
+                (MenuAction::Tags, "tag", "Browse tags"),
+                (MenuAction::Graph, "network", "Graph"),
+                (MenuAction::Bookmarks, "bookmark", "Bookmarks"),
+                (MenuAction::Plugins, "plugins", "Plugins"),
+            ],
             Self::App => vec![
                 (MenuAction::Commands, "list", "Command palette"),
                 (MenuAction::Theme, "palette", "Change theme"),
@@ -62,6 +73,13 @@ impl MenuTarget {
 }
 
 impl NodusRoot {
+    pub(super) fn show_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.graph_open = false;
+        self.plugins.leave_market();
+        self.set_sidebar_mode(SidebarMode::Tags, window, cx);
+        self.save_session_state(cx);
+    }
+
     pub(super) fn select_document_view(
         &mut self,
         view: EditorMode,
@@ -162,6 +180,7 @@ impl NodusRoot {
                         .bg(theme.overlay)
                         .border_1()
                         .border_color(theme.border_strong)
+                        .focus(|style| style.border_color(theme.focus))
                         .shadow_lg()
                         .flex()
                         .flex_col()
@@ -183,7 +202,10 @@ impl NodusRoot {
                                     .gap(px(9.0))
                                     .text_sm()
                                     .text_color(if destructive { theme.danger } else { theme.fg })
-                                    .when(index == menu.selected, |el| el.bg(theme.surface_hover))
+                                    .when(index == menu.selected, |el| {
+                                        el.bg(theme.surface_hover)
+                                            .font_weight(super::typography::MEDIUM)
+                                    })
                                     .cursor_pointer()
                                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
                                         if let Some(menu) = &mut this.popup_menu
@@ -214,6 +236,20 @@ impl NodusRoot {
                                                     "Cmd+Option+T"
                                                 } else {
                                                     "Ctrl/Cmd+T"
+                                                })
+                                            }
+                                            MenuAction::Graph => {
+                                                Some(if cfg!(target_os = "macos") {
+                                                    "Cmd+Option+G"
+                                                } else {
+                                                    "Ctrl+G"
+                                                })
+                                            }
+                                            MenuAction::Bookmarks => {
+                                                Some(if cfg!(target_os = "macos") {
+                                                    "Cmd+Shift+M"
+                                                } else {
+                                                    "Ctrl+Shift+M"
                                                 })
                                             }
                                             MenuAction::Rename => Some("F2"),
@@ -258,6 +294,10 @@ impl NodusRoot {
             self.selected_entry = Some(path);
         }
         match action {
+            MenuAction::Tags => self.show_tags(window, cx),
+            MenuAction::Graph => self.toggle_graph(&ToggleGraph, window, cx),
+            MenuAction::Bookmarks => self.show_bookmarks(window, cx),
+            MenuAction::Plugins => self.toggle_market(window, cx),
             MenuAction::NewNote => self.open_new_note_modal(&NewNote, window, cx),
             MenuAction::NewFolder => self.open_new_folder_modal(&NewFolder, window, cx),
             MenuAction::Rename => self.open_rename_selected_modal(&RenameSelected, window, cx),

@@ -28,15 +28,24 @@ pub enum EditorMode {
     Reading,
 }
 
+/// A reading position independent of unmeasured preceding block heights.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReadingAnchor {
+    pub block: usize,
+    pub offset: f32,
+}
+
 /// Restored editor position for one note.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NotePosition {
     pub cursor: usize,
     pub scroll_y: f32,
-    /// Positive reading-mode scroll distance in pixels, kept separate from the
-    /// editor's source scroll.
+    /// Legacy estimated reading scroll distance. A block anchor is authoritative
+    /// when available; source-editor scroll remains independent.
     pub reading_scroll_y: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reading_anchor: Option<ReadingAnchor>,
     pub mode: Option<EditorMode>,
     /// Source extent loaded before restoring a reading scroll offset.
     pub reading_lines: usize,
@@ -48,6 +57,7 @@ pub struct NotePosition {
 #[serde(default)]
 pub struct SessionState {
     pub tabs: Vec<NoteId>,
+    pub recent_notes: Vec<NoteId>,
     pub active: Option<NoteId>,
     pub reading: bool,
     pub live_preview: bool,
@@ -63,11 +73,12 @@ impl Default for SessionState {
     fn default() -> Self {
         Self {
             tabs: Vec::new(),
+            recent_notes: Vec::new(),
             active: None,
             reading: false,
             live_preview: false,
             sidebar_width: 240.0,
-            backlinks_open: true,
+            backlinks_open: false,
             graph_open: false,
             positions: BTreeMap::new(),
             pane_layout: None,
@@ -282,10 +293,23 @@ pub fn reconcile_session(session: &mut SessionState, notes: &[NoteId]) {
             }
         }
     }
+    let mut seen_recent = std::collections::HashSet::new();
+    session
+        .recent_notes
+        .retain(|note| existing.contains(note) && seen_recent.insert(note.clone()));
+    session
+        .recent_notes
+        .truncate(crate::navigation::switcher::MAX_RECENT_NOTES);
     session.tabs.retain(|note| existing.contains(note));
     session.tabs.dedup();
     session.positions.retain(|note, _| existing.contains(note));
     for position in session.positions.values_mut() {
+        if position
+            .reading_anchor
+            .is_some_and(|anchor| !anchor.offset.is_finite() || anchor.offset < 0.0)
+        {
+            position.reading_anchor = None;
+        }
         if !position.scroll_y.is_finite() || position.scroll_y < 0.0 {
             position.scroll_y = 0.0;
         }

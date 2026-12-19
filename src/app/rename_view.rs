@@ -248,6 +248,7 @@ impl NodusRoot {
                             }
                             this.pane_tabs.remap(plan.old.as_path(), plan.new.as_path());
                             this.history.rename_note(&plan.old, &plan.new);
+                            this.remap_recent_notes(plan.old.as_path(), plan.new.as_path());
                             this.selected_entry = Some(plan.new.as_path().to_path_buf());
                             if let Ok(mut state) = this.persisted.lock() {
                                 if let Some(bookmarks) = state
