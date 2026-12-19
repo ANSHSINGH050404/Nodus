@@ -11,6 +11,17 @@ export default function ChangelogPage() {
       <article>
         <h2>Version {RELEASE_VERSION}</h2>
         <section className="download-row">
+          <h3>Smoother writing and recent-note navigation</h3>
+          <ul>
+            <li>Ordinary autosave and note loading run in the background. Closing notes and quitting still wait for saved changes.</li>
+            <li>Reading mode renders the visible part of long notes and remembers your reading position. Use Load more reading content in the command palette to continue with the keyboard.</li>
+            <li>The quick switcher caches results and shows recent notes first. Press Ctrl/Cmd+P then Enter to return to the previous note.</li>
+            <li>Files and Search stay prominent, with Tags, Graph, Bookmarks, and Plugins in the Tools menu. New sessions start with backlinks closed; saved preferences are preserved.</li>
+          </ul>
+          <p>Windows is unsigned. The universal macOS app is ad-hoc signed without Apple notarization. Linux requires glibc 2.35 or newer. See the <Link href="/guide">installation guide</Link> and verify the SHA-256 checksum for your download.</p>
+        </section>
+        <h2>Version 0.4.6</h2>
+        <section className="download-row">
           <h3>Reading view and split panes</h3>
           <ul>
             <li>Press Ctrl/Cmd+F in Reading view to find text with highlighted matches, a match count, and Next/Previous navigation. Replace stays unavailable and never changes the note.</li>
