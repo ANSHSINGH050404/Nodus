@@ -75,32 +75,40 @@ impl NodusRoot {
         self.dismiss_modal(window, cx);
         self.graph_open = false;
         self.pane_tabs.unsplit();
-        self.open_note(note.clone(), true, window, cx);
-        if self.active_note() != Some(&note) {
-            return;
-        }
-        if let Some(tab) = self
-            .open_tabs
-            .iter_mut()
-            .filter_map(TabItem::note_mut)
-            .find(|tab| tab.note == note)
-        {
-            tab.reading = false;
-            tab.editor_mode = if self.live_preview {
-                EditorMode::LivePreview
-            } else {
-                EditorMode::Source
-            };
-            if let Some(editor) = &tab.editor {
-                editor.update(cx, |editor, cx| {
-                    editor.reveal_line(line);
-                    cx.notify();
-                });
-            }
-        }
-        self.focus_active_editor(window, cx);
-        self.save_session_state(cx);
-        cx.notify();
+        self.open_note_then(
+            note.clone(),
+            false,
+            true,
+            window,
+            cx,
+            move |this, window, cx| {
+                if this.active_note() != Some(&note) {
+                    return;
+                }
+                if let Some(tab) = this
+                    .open_tabs
+                    .iter_mut()
+                    .filter_map(TabItem::note_mut)
+                    .find(|tab| tab.note == note)
+                {
+                    tab.reading = false;
+                    tab.editor_mode = if this.live_preview {
+                        EditorMode::LivePreview
+                    } else {
+                        EditorMode::Source
+                    };
+                    if let Some(editor) = &tab.editor {
+                        editor.update(cx, |editor, cx| {
+                            editor.reveal_line(line);
+                            cx.notify();
+                        });
+                    }
+                }
+                this.focus_active_editor(window, cx);
+                this.save_session_state(cx);
+                cx.notify();
+            },
+        );
     }
 
     pub(super) fn render_resume(&self, brief: &ResumeBrief, cx: &mut Context<Self>) -> AnyElement {

@@ -96,11 +96,34 @@ impl Focusable for NoteEditor {
     }
 }
 
+/// UI-independent preparation for opening a note on a worker.
+pub(super) struct PreparedEditor {
+    buffer: NoteBuffer,
+    highlighted: HighlightCache,
+}
+
+impl PreparedEditor {
+    pub(super) fn new(text: String) -> Self {
+        let buffer = NoteBuffer::new(text);
+        let highlighted = HighlightCache::new(buffer.text());
+        Self {
+            buffer,
+            highlighted,
+        }
+    }
+}
+
 impl NoteEditor {
     pub fn new(text: impl Into<String>, cx: &mut Context<Self>) -> Self {
-        let mut buffer = NoteBuffer::new(text);
+        Self::from_prepared(PreparedEditor::new(text.into()), cx)
+    }
+
+    pub(super) fn from_prepared(prepared: PreparedEditor, cx: &mut Context<Self>) -> Self {
+        let PreparedEditor {
+            mut buffer,
+            highlighted,
+        } = prepared;
         let changes = buffer.take_changes();
-        let highlighted = HighlightCache::new(buffer.text());
         let line_offsets = highlighted.offsets().clone();
         let measurements = vec![None; highlighted.len()];
         let content_height = buffer.line_count() as f32
@@ -413,6 +436,10 @@ impl NoteEditor {
 
     pub fn mark_saved(&mut self) {
         self.buffer.mark_saved();
+    }
+
+    pub(super) fn mark_saved_if_revision(&mut self, revision: u64) -> bool {
+        !self.is_composing() && self.buffer.mark_saved_if_revision(revision)
     }
 
     pub fn reading_document(&self) -> Rc<crate::markdown::reading::ReadingDocument> {

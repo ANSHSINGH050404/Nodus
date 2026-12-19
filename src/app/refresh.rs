@@ -15,6 +15,12 @@ fn spin_settle_time(elapsed: Duration) -> Duration {
 impl NodusRoot {
     /// Rebuild on the executor; only the latest snapshot of this workspace may apply.
     pub fn refresh_workspace_sync(&mut self, cx: &mut Context<Self>) {
+        // A scan that overlaps a write must not publish the pre-save disk view.
+        if self.pending_save.is_some() {
+            self.refresh_after_save = true;
+            return;
+        }
+        let save_generation = self.save_generation;
         let Some(runtime) = &self.runtime else {
             return;
         };
@@ -53,7 +59,8 @@ impl NodusRoot {
                     }
                     return;
                 }
-                if this.runtime.as_ref().is_some_and(|r| r.index.links_revision() != revision) {
+                if this.save_generation != save_generation || this.pending_save.is_some()
+                    || this.runtime.as_ref().is_some_and(|r| r.index.links_revision() != revision) {
                     this.refresh_workspace_sync(cx);
                     return;
                 }

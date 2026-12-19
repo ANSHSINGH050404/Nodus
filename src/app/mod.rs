@@ -15,6 +15,7 @@ mod journal;
 mod link_discovery;
 pub mod math;
 mod menus;
+mod opening;
 mod outline;
 mod plugins;
 mod properties_view;
@@ -24,6 +25,7 @@ mod recovery_view;
 mod refresh;
 mod rename_view;
 mod resume_view;
+mod saving;
 pub mod search_panel;
 mod settings_view;
 pub mod sidebar;
@@ -149,6 +151,8 @@ pub struct NodusRoot {
     backup_result: Option<PathBuf>,
     pub scanning: bool,
     load_request: u64,
+    note_open_request: u64,
+    prepared_note: Option<(NoteId, opening::LoadedNote)>,
     refresh_request: u64,
     repository_request: u64,
     refresh_in_flight: bool,
@@ -268,6 +272,9 @@ pub struct NodusRoot {
     toast_last_tick: Instant,
     toast_heights: Rc<RefCell<HashMap<u64, f32>>>,
     pub autosave_pending: HashSet<NoteId>,
+    pending_save: Option<saving::PendingSave>,
+    save_generation: u64,
+    refresh_after_save: bool,
     pub syncing: bool,
     pub vault_health_report: Option<VaultHealthReport>,
     pub project_board: Option<ProjectBoard>,
@@ -440,6 +447,8 @@ impl NodusRoot {
             backup_result: None,
             scanning: false,
             load_request: 0,
+            note_open_request: 0,
+            prepared_note: None,
             refresh_request: 0,
             repository_request: 0,
             refresh_in_flight: false,
@@ -552,6 +561,9 @@ impl NodusRoot {
             toast_last_tick: Instant::now(),
             toast_heights: Rc::new(RefCell::new(HashMap::new())),
             autosave_pending: HashSet::new(),
+            pending_save: None,
+            save_generation: 0,
+            refresh_after_save: false,
             syncing: false,
             vault_health_report: None,
             project_board: None,
@@ -593,8 +605,14 @@ impl NodusRoot {
                 if !this.save_all_for_backup(cx) {
                     return false;
                 }
-                this.capture_editor_positions(cx);
-                this.save_session_state(cx);
+                if let Err(error) = this.try_save_session_state(cx) {
+                    this.push_toast(
+                        ToastKind::Error,
+                        format!("Could not save workspace session: {error}"),
+                        cx,
+                    );
+                    return false;
+                }
                 true
             })
         });
@@ -607,8 +625,13 @@ impl NodusRoot {
             for note in notes {
                 this.save_note(&note, cx);
             }
-            this.capture_editor_positions(cx);
-            this.save_session_state(cx);
+            if let Err(error) = this.try_save_session_state(cx) {
+                this.push_toast(
+                    ToastKind::Error,
+                    format!("Could not save workspace session: {error}"),
+                    cx,
+                );
+            }
             async {}
         })
         .detach();
@@ -1488,16 +1511,42 @@ impl NodusRoot {
     }
 
     pub fn save_session_state(&mut self, cx: &mut Context<Self>) {
-        if let Err(error) = self.try_save_session_state(cx) {
-            self.push_toast(
+        let result = self
+            .capture_session_state(cx)
+            .and_then(|()| self.persisted.lock().unwrap().save_background());
+        match result {
+            Ok(reply) => {
+                cx.spawn(async move |weak, cx| {
+                    let result = reply
+                        .recv()
+                        .await
+                        .unwrap_or_else(|_| Err("Session writer stopped".into()));
+                    if let Err(error) = result {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.push_toast(
+                                ToastKind::Error,
+                                format!("Could not save the workspace session. {error}"),
+                                cx,
+                            );
+                        });
+                    }
+                })
+                .detach();
+            }
+            Err(error) => self.push_toast(
                 ToastKind::Error,
                 format!("Could not save the workspace session. {error}"),
                 cx,
-            );
+            ),
         }
     }
 
     fn try_save_session_state(&mut self, cx: &mut App) -> anyhow::Result<()> {
+        self.capture_session_state(cx)?;
+        self.persisted.lock().unwrap().save()
+    }
+
+    fn capture_session_state(&mut self, cx: &mut App) -> anyhow::Result<()> {
         self.capture_editor_positions(cx);
         let Some(runtime) = &self.runtime else {
             return Ok(());
@@ -1553,7 +1602,7 @@ impl NodusRoot {
         };
         let mut persisted = self.persisted.lock().unwrap();
         persisted.set_session(root_path, session);
-        persisted.save()
+        Ok(())
     }
 
     // Follow GPUI's tab order, wrapping inside a visible dialog. The visited
@@ -1599,18 +1648,11 @@ impl NodusRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if record_history {
-            self.remember_navigation_position(cx);
-        }
-        self.hide_sidebar_overlay();
-        let default_reading = self
+        let reading = self
             .active_tab_item()
             .and_then(|t| t.note())
             .is_some_and(|n| n.reading);
-        self.open_note_internal(note, default_reading, record_history, cx);
-        self.focus_active_editor(window, cx);
-        self.save_session_state(cx);
-        cx.notify();
+        self.open_note_then(note, reading, record_history, window, cx, |_, _, _| {});
     }
 
     fn open_note_internal(
@@ -1620,12 +1662,16 @@ impl NodusRoot {
         record_history: bool,
         cx: &mut Context<Self>,
     ) {
+        self.note_open_request = self.note_open_request.wrapping_add(1);
         self.plugins.leave_market();
         let key = TabKey::Note(note.clone());
+        let mut expanded = false;
         for folder in ancestor_folders(note.as_path()) {
-            self.expanded_folders.insert(folder);
+            expanded |= self.expanded_folders.insert(folder);
         }
-        self.rebuild_tree_rows();
+        if expanded || !self.open_tabs.iter().any(|tab| tab.key() == key) {
+            self.rebuild_tree_rows();
+        }
         self.selected_entry = Some(note.as_path().to_path_buf());
 
         if self.open_tabs.iter().any(|t| t.key() == key) {
@@ -1640,14 +1686,19 @@ impl NodusRoot {
             return;
         };
         let abs = runtime.workspace.note_path(&note);
-        let read_started = Instant::now();
-        match read_note(&abs) {
-            Ok(text) => {
-                crate::diagnostics::record_timing("note_read", read_started.elapsed(), None);
-                let mtime = modified_time(&abs);
-                let disk_revision = content_revision(&text);
+        let loaded = match self.prepared_note.take() {
+            Some((prepared_note, loaded)) if prepared_note == note => Ok(loaded),
+            _ => opening::LoadedNote::read(&abs),
+        };
+        match loaded {
+            Ok(loaded) => {
+                let opening::LoadedNote {
+                    prepared,
+                    mtime,
+                    revision: disk_revision,
+                } = loaded;
                 let editor = cx.new(|cx| {
-                    let mut editor = NoteEditor::new(text, cx);
+                    let mut editor = NoteEditor::from_prepared(prepared, cx);
                     editor.set_live_preview(self.live_preview, cx);
                     editor.set_font_size(self.preferences.font_size, cx);
                     editor.set_line_height(self.preferences.line_height, cx);
@@ -1703,6 +1754,7 @@ impl NodusRoot {
     }
 
     fn open_image_internal(&mut self, relative: &Path) -> bool {
+        self.note_open_request = self.note_open_request.wrapping_add(1);
         self.plugins.leave_market();
         let Some(runtime) = &self.runtime else {
             return false;
@@ -1779,6 +1831,7 @@ impl NodusRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.note_open_request = self.note_open_request.wrapping_add(1);
         if !self.pane_tabs.tabs(pane).contains(key) {
             return;
         }
@@ -2341,6 +2394,9 @@ impl NodusRoot {
                         }) {
                             return true;
                         }
+                        if this.pending_save.is_some() {
+                            return true;
+                        }
                         this.autosave_pending.remove(&note);
                         // Missing notes already have a rolling draft. Only explicit saves
                         // and close should retain an independent copy.
@@ -2350,7 +2406,7 @@ impl NodusRoot {
                             .filter_map(TabItem::note)
                             .any(|tab| tab.note == note && tab.disk_missing)
                         {
-                            this.save_note(&note, cx);
+                            this.start_autosave(&note, cx);
                         }
                         false
                     })
@@ -2364,6 +2420,11 @@ impl NodusRoot {
     }
 
     fn save_note(&mut self, note: &NoteId, cx: &mut Context<Self>) -> bool {
+        // Explicit durability barriers join the worker before inspecting disk.
+        // The worker never waits for a foreground callback.
+        if !self.finish_pending_save(true, cx) {
+            return false;
+        }
         if self.syncing {
             self.push_toast(ToastKind::Info, "Saving is paused until Git sync finishes. Edits remain in the editor and recovery drafts.", cx);
             return false;
@@ -2419,10 +2480,10 @@ impl NodusRoot {
                 }
             };
         }
-        let text = editor.read(cx).text().to_string();
         if !editor.read(cx).is_dirty() {
             return true;
         }
+        let text = editor.read(cx).text().to_string();
         if let Some(conflict) = conflict {
             self.modal = Some(ModalKind::ExternalConflict {
                 note: note.clone(),
@@ -2507,6 +2568,9 @@ impl NodusRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.finish_pending_save(true, cx) {
+            return;
+        }
         let Some(editor) = self
             .open_tabs
             .iter()
@@ -2766,6 +2830,7 @@ impl NodusRoot {
     }
 
     pub fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_open_request = self.note_open_request.wrapping_add(1);
         if self.plugins.market {
             self.close_plugins(window, cx);
         }
@@ -2781,6 +2846,7 @@ impl NodusRoot {
     }
 
     pub fn prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_open_request = self.note_open_request.wrapping_add(1);
         if self.plugins.market {
             self.close_plugins(window, cx);
         }
@@ -2846,15 +2912,20 @@ impl NodusRoot {
         cx: &mut Context<Self>,
     ) {
         let position = self.history.current_position();
-        self.open_note(note.clone(), false, window, cx);
-        if let Some(position) = position
-            && self.active_note() == Some(&note)
-        {
-            self.restore_editor_positions([(note, position)].into_iter().collect(), cx);
-            self.focus_active_editor(window, cx);
-            self.save_session_state(cx);
-        }
-        cx.notify();
+        self.open_note_then(
+            note.clone(),
+            false,
+            false,
+            window,
+            cx,
+            move |this, window, cx| {
+                if let Some(position) = position {
+                    this.restore_editor_positions([(note, position)].into_iter().collect(), cx);
+                    this.focus_active_editor(window, cx);
+                    this.save_session_state(cx);
+                }
+            },
+        );
     }
 
     pub fn toggle_sidebar(
@@ -3662,6 +3733,9 @@ impl NodusRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.finish_pending_save(true, cx) {
+            return;
+        }
         if self
             .open_tabs
             .iter()
@@ -5210,6 +5284,7 @@ impl NodusRoot {
                 this.graph_open = false;
                 this.plugins.leave_market();
                 this.hide_sidebar_overlay();
+                this.note_open_request = this.note_open_request.wrapping_add(1);
                 this.pane_tabs.select_in_pane(pane, &select_key);
                 if let Some(note) = select_key.note() {
                     this.selected_entry = Some(note.as_path().to_path_buf());

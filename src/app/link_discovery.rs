@@ -195,16 +195,24 @@ impl NodusRoot {
     ) {
         self.dismiss_modal(window, cx);
         self.graph_open = false;
-        self.open_note(source.clone(), true, window, cx);
-        if let Some(editor) = self.open_tabs.iter().find_map(|tab| match tab {
-            TabItem::Note(tab) if tab.note == source => tab.editor.clone(),
-            _ => None,
-        }) {
-            editor.update(cx, |editor, cx| {
-                editor.scroll_to_line(line);
-                cx.notify();
-            });
-        }
+        self.open_note_then(
+            source.clone(),
+            false,
+            true,
+            window,
+            cx,
+            move |this, _, cx| {
+                if let Some(editor) = this.open_tabs.iter().find_map(|tab| match tab {
+                    TabItem::Note(tab) if tab.note == source => tab.editor.clone(),
+                    _ => None,
+                }) {
+                    editor.update(cx, |editor, cx| {
+                        editor.scroll_to_line(line);
+                        cx.notify();
+                    });
+                }
+            },
+        );
     }
 
     pub(super) fn render_mention_destination(

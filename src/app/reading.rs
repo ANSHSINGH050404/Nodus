@@ -1319,30 +1319,34 @@ impl NodusRoot {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_note(note.clone(), true, window, cx);
-        if self.active_note() != Some(&note) {
-            return;
-        }
-        let Some(tab) = self.active_tab_item_mut().and_then(|tab| tab.note_mut()) else {
-            return;
-        };
-        tab.reading = true;
-        let editor = tab.editor.clone();
-        if let (Some(heading), Some(editor)) = (heading, editor) {
-            let editor = editor.read(cx);
-            let index = editor.reading_heading(heading);
-            if let Some(index) = index {
-                tab.reading_scroll.scroll_to_top_of_item(index);
-            } else {
-                self.push_toast(
-                    ToastKind::Info,
-                    format!("Heading not found in the preview: {heading}"),
-                    cx,
-                );
+        let heading = heading.map(str::to_owned);
+        self.open_note_then(note.clone(), true, true, window, cx, move |this, _, cx| {
+            let heading = heading.as_deref();
+
+            if this.active_note() != Some(&note) {
+                return;
             }
-        }
-        self.save_session_state(cx);
-        cx.notify();
+            let Some(tab) = this.active_tab_item_mut().and_then(|tab| tab.note_mut()) else {
+                return;
+            };
+            tab.reading = true;
+            let editor = tab.editor.clone();
+            if let (Some(heading), Some(editor)) = (heading, editor) {
+                let editor = editor.read(cx);
+                let index = editor.reading_heading(heading);
+                if let Some(index) = index {
+                    tab.reading_scroll.scroll_to_top_of_item(index);
+                } else {
+                    this.push_toast(
+                        ToastKind::Info,
+                        format!("Heading not found in the preview: {heading}"),
+                        cx,
+                    );
+                }
+            }
+            this.save_session_state(cx);
+            cx.notify();
+        });
     }
 
     pub(super) fn render_wiki_link_picker(
