@@ -2912,9 +2912,13 @@ impl NodusRoot {
         cx: &mut Context<Self>,
     ) {
         let position = self.history.current_position();
+        let reading = self
+            .active_tab_item()
+            .and_then(|tab| tab.note())
+            .is_some_and(|tab| tab.reading);
         self.open_note_then(
             note.clone(),
-            false,
+            reading,
             false,
             window,
             cx,

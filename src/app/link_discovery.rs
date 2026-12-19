@@ -195,9 +195,13 @@ impl NodusRoot {
     ) {
         self.dismiss_modal(window, cx);
         self.graph_open = false;
+        let reading = self
+            .active_tab_item()
+            .and_then(|tab| tab.note())
+            .is_some_and(|tab| tab.reading);
         self.open_note_then(
             source.clone(),
-            false,
+            reading,
             true,
             window,
             cx,
