@@ -1,20 +1,21 @@
 import { expect, test } from '@playwright/test'
+import { downloads } from '../../app/release'
 
 const visitors = [
   {
     platform: 'Windows',
     userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-    url: 'https://github.com/ANSHSINGH050404/Nodus/releases/download/v0.4.5/Nodus-Setup-0.4.5.exe',
+    url: downloads.find(({ platform }) => platform === 'Windows')!.url,
   },
   {
     platform: 'macOS',
     userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-    url: 'https://github.com/ANSHSINGH050404/Nodus/releases/download/v0.4.5/Nodus-0.4.5-macOS-universal.dmg',
+    url: downloads.find(({ platform }) => platform === 'macOS')!.url,
   },
   {
     platform: 'Linux',
     userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-    url: 'https://github.com/ANSHSINGH050404/Nodus/releases/download/v0.4.5/Nodus-0.4.5-Linux-x86_64.tar.gz',
+    url: downloads.find(({ platform }) => platform === 'Linux')!.url,
   },
   {
     platform: 'mobile',

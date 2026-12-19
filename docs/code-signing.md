@@ -4,7 +4,7 @@ Nodus ships Windows installers and macOS bundles from
 [GitHub Releases](https://github.com/ANSHSINGH050404/Nodus/releases/latest).
 Tagged release workflows require signing credentials and validate the
 signatures before uploading release assets, except for explicitly maintainer-approved
-unsigned tags listed in the release workflows, including `v0.4.6`. Previously published builds may also be unsigned.
+unsigned tags listed in the release workflows, including `v0.4.6` and `v0.4.7`. Previously published builds may also be unsigned.
 A signature identifies the publisher and detects changes made to the package
 after signing.
 

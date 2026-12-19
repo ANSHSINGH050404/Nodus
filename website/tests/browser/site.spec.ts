@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import AxeBuilder from '@axe-core/playwright'
+import { INSTALLER_URL } from '../../app/release'
 
 for (const path of ['/', '/download', '/guide', '/support', '/privacy', '/changelog']) {
   test(`${path} is reachable and has no serious accessibility violations`, async ({ page }, testInfo) => {
@@ -39,7 +40,7 @@ test('help links lead to useful pages and downloads stay external', async ({ pag
   await expect(page.getByRole('heading', { name: 'Get help with Nodus.' })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Open a bug report on GitHub' })).toHaveAttribute('href', /github.com.*issues\/new/)
   await page.getByRole('link', { name: 'Downloads', exact: true }).click()
-  await expect(page.getByRole('link', { name: 'Download installer for Windows' })).toHaveAttribute('href', 'https://github.com/ANSHSINGH050404/Nodus/releases/download/v0.4.5/Nodus-Setup-0.4.5.exe')
+  await expect(page.getByRole('link', { name: 'Download installer for Windows' })).toHaveAttribute('href', INSTALLER_URL)
   await expect(page.getByRole('link', { name: 'Download unsigned Windows preview', exact: true })).toHaveCount(0)
 })
 
