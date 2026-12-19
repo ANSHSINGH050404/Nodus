@@ -11,6 +11,17 @@ export default function ChangelogPage() {
       <article>
         <h2>Version {RELEASE_VERSION}</h2>
         <section className="download-row">
+          <h3>A clearer place to resume writing</h3>
+          <ul>
+            <li>The empty workspace is centered, with New note, Open a note, and Templates together and up to four recent notes beneath.</li>
+            <li>Unused document controls stay hidden until a note is open, while note counts and command hints stay at the bottom.</li>
+            <li>Actions wrap and the empty view scrolls in smaller windows. Folder labels and active-note text are easier to distinguish.</li>
+            <li>The empty Templates panel offers direct actions to create or open a note.</li>
+          </ul>
+          <p>Windows is unsigned. The universal macOS app is ad-hoc signed without Apple notarization. Linux requires glibc 2.35 or newer. See the <Link href="/guide">installation guide</Link> and verify the SHA-256 checksum for your download.</p>
+        </section>
+        <h2>Version 0.4.7</h2>
+        <section className="download-row">
           <h3>Smoother writing and recent-note navigation</h3>
           <ul>
             <li>Ordinary autosave and note loading run in the background. Closing notes and quitting still wait for saved changes.</li>
