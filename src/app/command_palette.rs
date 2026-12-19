@@ -10,6 +10,8 @@ use gpui::{AnyElement, Context, KeyDownEvent, Window, div, prelude::*, px};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Command {
+    LoadMoreReading,
+    Tags,
     Marketplace,
     Resume,
     Settings,
@@ -60,15 +62,17 @@ pub(super) enum Command {
 }
 
 impl Command {
-    pub(super) const ALL: [Command; 47] = [
+    pub(super) const ALL: [Command; 49] = [
         Command::NewNote,
         Command::SearchWorkspace,
         Command::Outline,
         Command::DailyNote,
         Command::QuickCapture,
         Command::ToggleGraph,
+        Command::Tags,
         Command::ToggleGraphSound,
         Command::ToggleReading,
+        Command::LoadMoreReading,
         Command::ToggleLivePreview,
         Command::Resume,
         Command::Settings,
@@ -127,6 +131,8 @@ impl Command {
             Command::LinkDiscovery => "Backlinks and unlinked mentions",
             Command::DailyNote => "Open today's daily note",
             Command::SearchWorkspace => "Search workspace",
+            Command::Tags => "Browse tags",
+            Command::LoadMoreReading => "Load more reading content",
             Command::Outline => "Note heading outline",
             Command::WorkspaceHealth => "Check workspace health",
             Command::ProjectBoard => "Open project board",
@@ -179,6 +185,8 @@ impl Command {
             Command::LinkDiscovery => "link",
             Command::DailyNote => "calendar",
             Command::SearchWorkspace => "search",
+            Command::Tags => "tag",
+            Command::LoadMoreReading => "chevron-down",
             Command::Outline => "list",
             Command::WorkspaceHealth => "check",
             Command::ProjectBoard => "list",
@@ -298,6 +306,8 @@ impl Command {
             Command::LinkDiscovery => "mentions unlinked incoming links",
             Command::DailyNote => "today journal calendar",
             Command::SearchWorkspace => "find grep text contents",
+            Command::Tags => "labels hashtags browse filter",
+            Command::LoadMoreReading => "preview chunk lines continue",
             Command::Outline => "headings sections navigate toc copy link",
             Command::WorkspaceHealth => "orphans unresolved missing attachments check",
             Command::ProjectBoard => "kanban status board frontmatter cards",
@@ -585,6 +595,23 @@ impl NodusRoot {
             }
             Command::DailyNote => self.open_daily_note(&DailyNote, window, cx),
             Command::SearchWorkspace => self.open_search_panel(&FindInWorkspace, window, cx),
+            Command::LoadMoreReading => {
+                let note = self
+                    .active_tab_item()
+                    .and_then(|tab| tab.note())
+                    .filter(|tab| tab.reading)
+                    .map(|tab| tab.note.clone());
+                if let Some(note) = note {
+                    self.load_more_reading(note, cx);
+                } else {
+                    self.push_toast(
+                        ToastKind::Info,
+                        "Open a note in Reading mode to load more content",
+                        cx,
+                    );
+                }
+            }
+            Command::Tags => self.show_tags(window, cx),
             Command::Outline => self.show_outline(window, cx),
             Command::WorkspaceHealth => self.open_vault_health(&OpenVaultHealth, window, cx),
             Command::ProjectBoard => self.open_project_board(&OpenProjectBoard, window, cx),
@@ -646,6 +673,7 @@ mod tests {
 
     #[test]
     fn filters_by_keywords() {
+        assert!(matching_commands("load more").contains(&Command::LoadMoreReading));
         assert!(matching_commands("kanban").contains(&Command::ProjectBoard));
         assert_eq!(
             matching_commands("focus mode"),

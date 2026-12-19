@@ -13,6 +13,9 @@ use crate::notes::NoteId;
 
 #[path = "reading/find_cache.rs"]
 mod find_cache;
+#[path = "reading/layout.rs"]
+mod layout;
+pub(crate) use layout::math_prefixes;
 
 /// Maximum number of nested note embeds rendered below the host note.
 pub const MAX_EMBED_DEPTH: usize = 8;

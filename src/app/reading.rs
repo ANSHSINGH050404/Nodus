@@ -22,28 +22,29 @@ use crate::notes::NoteId;
 
 pub struct ReadingView<'a> {
     pub note: &'a NoteId,
-    pub document: &'a ReadingDocument,
-    pub links: &'a LinkIndex,
+    pub document: std::rc::Rc<ReadingDocument>,
+    pub index: crate::index::SharedNoteIndex,
     pub root: &'a Path,
     pub theme: Theme,
     pub revision: u64,
-    pub scroll: &'a gpui::ScrollHandle,
-    pub callouts: &'a std::collections::HashMap<(NoteId, u64, usize), bool>,
+    pub scroll: &'a super::reading_scroll::ReadingScroll,
+    pub callouts: &'a std::collections::HashMap<(NoteId, u64, usize, usize), bool>,
     pub font_size: f32,
     pub line_height: f32,
     pub max_width: f32,
     pub pane_width: gpui::Pixels,
     /// Distinguishes element IDs when two panes render reading views at once.
     pub instance: usize,
-    pub find_matches: &'a [ReadingMatch],
+    pub find_matches: std::rc::Rc<Vec<ReadingMatch>>,
     pub active_match: Option<usize>,
 }
 
 pub fn render(view: ReadingView<'_>, cx: &mut Context<NodusRoot>) -> AnyElement {
+    use std::hash::{Hash, Hasher};
     let ReadingView {
         note,
         document,
-        links,
+        index,
         root,
         theme,
         revision,
@@ -58,83 +59,82 @@ pub fn render(view: ReadingView<'_>, cx: &mut Context<NodusRoot>) -> AnyElement 
         active_match,
     } = view;
     let prose = Metrics::prose(font_size, line_height);
-    let root_entity = cx.entity();
-    let mut renderer = ReadingRenderer {
-        note: note.clone(),
-        stack: vec![note.clone()],
-        links,
-        root,
-        theme,
-        revision,
-        next_id: instance.saturating_mul(100_000),
-        math_count: 0,
-        root_entity,
-        callouts,
-        prose,
-        find_matches,
-        find_active: active_match,
-        find_cursor: 0,
-        find_block_end: 0,
-        find_offset: 0,
-        text_align: None,
-        cx,
-    };
-    let mut block_match_starts = Vec::with_capacity(document.blocks.len() + 1);
-    let mut match_cursor = 0;
-    for block_index in 0..document.blocks.len() {
-        block_match_starts.push(match_cursor);
-        while match_cursor < find_matches.len() && find_matches[match_cursor].block == block_index {
-            match_cursor += 1;
-        }
-    }
-    block_match_starts.push(match_cursor);
-    // Each block is a direct scroll item so links to headings can target its
-    // index. Use the actual column width during measurement as well as paint.
-    let padding = px(24.0);
+    let padding = px(super::theme::SPACE_6);
     let column = (pane_width - padding * 2.0).clamp(px(1.0), px(max_width));
-    let blocks: Vec<_> = document
-        .blocks
-        .iter()
-        .enumerate()
-        .map(|(index, block)| {
-            renderer.find_offset = 0;
-            renderer.find_cursor = block_match_starts[index];
-            renderer.find_block_end = block_match_starts[index + 1];
-            div()
-                .w(column)
-                .max_w_full()
-                .flex_shrink_0()
-                .when(matches!(block, Block::Code { .. }), |el| el.pb(px(12.0)))
-                .child(renderer.block(block))
-                .into_any_element()
-        })
-        .collect();
-    let load_more_note = note.clone();
-    div()
-        .id(("markdown-preview-scroll", instance))
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .track_scroll(scroll)
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(12.0))
-        .p(padding)
-        .font_family(typography::UI_FONT)
-        .font_weight(prose.weight)
-        .text_size(px(prose.size))
-        .line_height(px(prose.height))
-        .children(blocks)
-        .when(document.truncated, |el| {
-            el.child(
+    let mut folds = std::collections::hash_map::DefaultHasher::new();
+    for (key, value) in callouts {
+        key.hash(&mut folds);
+        value.hash(&mut folds);
+    }
+    let math_starts = scroll.synchronize(
+        super::reading_scroll::LayoutKey {
+            revision,
+            width: f32::from(column).to_bits(),
+            font: font_size.to_bits(),
+            line_height: line_height.to_bits(),
+            index: index.revision_token(),
+            folds: folds.finish(),
+        },
+        document.blocks.len(),
+        document.truncated,
+        || {
+            crate::markdown::reading::math_prefixes(
+                &document,
+                index.links(),
+                note,
+                super::math::MAX_DOCUMENT_EXPRESSIONS,
+            )
+        },
+    );
+    let note = note.clone();
+    let root = root.to_path_buf();
+    let viewport = scroll.clone();
+    let entity = cx.entity();
+    let document = std::rc::Rc::downgrade(&document);
+    let rows = gpui::list(scroll.list(), move |block_index, _, cx| {
+        let Some(document) = document.upgrade() else {
+            return div().into_any_element();
+        };
+        viewport.built_row();
+        entity.update(cx, |app, cx| {
+            // Frame closures retain neither the corpus nor a full parsed AST.
+            // Borrow the current corpus only while constructing this row.
+            let Some(runtime) = app.runtime.as_ref() else {
+                return div().into_any_element();
+            };
+            let content = if let Some(block) = document.blocks.get(block_index) {
+                let start = find_matches.partition_point(|hit| hit.block < block_index);
+                let end = find_matches.partition_point(|hit| hit.block <= block_index);
+                let mut renderer = ReadingRenderer {
+                    note: note.clone(),
+                    stack: vec![note.clone()],
+                    links: runtime.index.links(),
+                    root: &root,
+                    theme,
+                    revision,
+                    next_id: 0,
+                    block_index,
+                    math_count: math_starts[block_index],
+                    root_entity: entity.clone(),
+                    callouts: &app.reading_callouts,
+                    prose,
+                    find_matches: &find_matches,
+                    find_active: active_match,
+                    find_cursor: start,
+                    find_block_end: end,
+                    find_offset: 0,
+                    text_align: None,
+                    cx,
+                };
+                let block = renderer.block(block);
+                div().child(block).into_any_element()
+            } else {
+                let load_note = note.clone();
                 div()
-                    .w(column)
-                    .max_w_full()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(12.0))
+                    .gap(px(super::theme::SPACE_3))
                     .text_xs()
                     .text_color(theme.muted)
                     .child(format!(
@@ -144,11 +144,54 @@ pub fn render(view: ReadingView<'_>, cx: &mut Context<NodusRoot>) -> AnyElement 
                     .child(
                         secondary_button(("reading-load-more", instance), "Load more", theme)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.load_more_reading(load_more_note.clone(), cx);
+                                this.load_more_reading(load_note.clone(), cx)
                             })),
-                    ),
-            )
+                    )
+                    .into_any_element()
+            };
+            let measured = viewport.clone();
+            let extra = if document
+                .blocks
+                .get(block_index)
+                .is_some_and(|block| matches!(block, Block::Code { .. }))
+            {
+                super::theme::SPACE_3
+            } else {
+                0.0
+            };
+            div()
+                .on_children_prepainted(move |bounds, _, _| {
+                    if let Some(bounds) = bounds.first() {
+                        measured.measured(block_index, f32::from(bounds.size.height));
+                    }
+                })
+                .id(("reading-row", block_index))
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .w(column)
+                        .max_w_full()
+                        .flex_shrink_0()
+                        .when(block_index == 0, |el| el.pt(padding))
+                        .pb(px(super::theme::SPACE_3 + extra))
+                        .child(content),
+                )
+                .into_any_element()
         })
+    })
+    .size_full();
+    div()
+        .id(("markdown-preview-scroll", instance))
+        .flex_1()
+        .min_h_0()
+        .overflow_hidden()
+        .font_family(typography::UI_FONT)
+        .font_weight(prose.weight)
+        .text_size(px(prose.size))
+        .line_height(px(prose.height))
+        .child(rows)
         .into_any_element()
 }
 
@@ -160,9 +203,10 @@ struct ReadingRenderer<'a, 'b, 'c> {
     theme: Theme,
     revision: u64,
     next_id: usize,
+    block_index: usize,
     math_count: usize,
     root_entity: gpui::Entity<NodusRoot>,
-    callouts: &'a std::collections::HashMap<(NoteId, u64, usize), bool>,
+    callouts: &'a std::collections::HashMap<(NoteId, u64, usize, usize), bool>,
     prose: Metrics,
     find_matches: &'a [ReadingMatch],
     find_active: Option<usize>,
@@ -178,7 +222,7 @@ impl ReadingRenderer<'_, '_, '_> {
         self.math_count += 1;
         if self.math_count > super::math::MAX_DOCUMENT_EXPRESSIONS {
             return div().text_xs().text_color(self.theme.muted)
-                .child("Math preview limit reached (64 expressions). View the remaining formulas in Source mode.").into_any_element();
+                .child("Math preview limit reached for this document. View additional formulas in Source mode.").into_any_element();
         }
         super::math::render_math(source, display, self.theme, self.cx)
     }
@@ -254,7 +298,7 @@ impl ReadingRenderer<'_, '_, '_> {
                 blocks,
             } => {
                 let id = self.id();
-                let key = (self.note.clone(), self.revision, id);
+                let key = (self.note.clone(), self.revision, self.block_index, id);
                 let folded = self
                     .callouts
                     .get(&key)
@@ -314,7 +358,7 @@ impl ReadingRenderer<'_, '_, '_> {
                                         .on_click(move |_, _, cx| {
                                             root_entity.update(cx, |root, cx| {
                                                 root.reading_callouts.retain(
-                                                    |(note, revision, _), _| {
+                                                    |(note, revision, _, _), _| {
                                                         note != &key.0 || *revision == key.1
                                                     },
                                                 );
@@ -1259,13 +1303,14 @@ impl NodusRoot {
             let folds: Vec<_> = self
                 .reading_callouts
                 .iter()
-                .filter(|((path, old_revision, _), _)| path == note && *old_revision == revision)
-                .map(|((_, _, id), folded)| (*id, *folded))
+                .filter(|((path, old_revision, _, _), _)| path == note && *old_revision == revision)
+                .map(|((_, _, block, id), folded)| ((*block, *id), *folded))
                 .collect();
-            self.reading_callouts.retain(|(path, _, _), _| path != note);
-            for (id, folded) in folds {
+            self.reading_callouts
+                .retain(|(path, _, _, _), _| path != note);
+            for ((block, id), folded) in folds {
                 self.reading_callouts
-                    .insert((note.clone(), next_revision, id), folded);
+                    .insert((note.clone(), next_revision, block, id), folded);
             }
         }
         cx.notify();

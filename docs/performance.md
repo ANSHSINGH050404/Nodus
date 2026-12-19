@@ -213,3 +213,47 @@ The release native typing probe ran 30 seconds per mode, with 271 Source inputs
 and 272 Live Preview inputs. Dispatch p95 was 0.297 ms and 0.328 ms. Both modes
 remeasured one line per edit at p95. This covers dispatch and layout reuse;
 frame presentation timing remains unmeasured.
+
+### Reading viewport and quick switcher sample
+
+Reading mode constructs variable-height rows for the viewport and overscan,
+rather than eagerly constructing every loaded top-level block. A local Windows
+GNU debug build (the development profile uses optimization level 1) constructed
+14 rows for a loaded 4,005-block note in `reading_navigation_smoke`. A previous
+run constructed 21 rows; the count depends on viewport/layout state. The old
+renderer eagerly mapped all 4,005 blocks. These are element-construction counts,
+not presented frame times or an overall app speedup. A single enormous code
+block, paragraph, or table can still be expensive.
+
+New sessions persist a block anchor and in-block offset, so restoring a distant
+position does not require measuring its entire prefix. Legacy pixel-only
+positions may measure the prefix once during migration. The command palette's
+`Load more reading content` action keeps incremental loading keyboard-accessible
+before the footer is mounted.
+
+The switcher caches its bounded results by query and index revision; render,
+hover, arrow navigation, and submit share them. Empty queries also include the
+recent-note order in the cache key. One in-memory timing sample measured:
+
+| Notes | Cold ranking | 200 cached reads (total) |
+| --- | --- | --- |
+| 10,000 | 14.474 ms | 14.7 microseconds |
+| 50,000 | 68.717 ms | 13.8 microseconds |
+
+These debug-profile samples exclude painting and input dispatch and do not
+establish the release budget. Reproduce with:
+
+```text
+cargo test --locked --test switcher_bench -- --ignored --nocapture
+cargo run --locked --example reading_navigation_smoke
+cargo run --locked --example reading_state_smoke -- prepare
+cargo run --locked --example reading_state_smoke -- restore
+```
+
+The native probes use disposable notes and separate session files. The new
+probe checks keyboard incremental loading, bounded row construction, distant
+jumps, width changes, recent-note Enter navigation, and persisted anchors.
+Set `NODUS_CAPTURE=1` to hold the first frame for 30 seconds, open Tools, and
+choose Browse tags using Home then Enter. Screenshots in
+`docs/assets/reading-quiet.png` and `docs/assets/reading-tools.png` show the
+synthetic fixture. They establish layout and access, not measured human task time.

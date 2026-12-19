@@ -143,6 +143,18 @@ Rules:
   never moves.
 - A layout change must not shift the caret or scroll position of the note.
 
+### Default writing surface
+
+Files and Search share one sidebar navigation row. The labelled Tools popup
+contains Tags, Graph, Bookmarks, and Plugins; Settings stays directly visible.
+The popup supports arrow keys, Home/End, Enter, and Escape, and Browse tags is
+also available in the command palette. When Tags or Graph is active, the Tools
+label names that view.
+
+New workspace sessions start with backlinks closed. An explicitly saved open
+or closed preference is restored unchanged. Focus mode keeps its existing
+whole-window behavior.
+
 ## Iconography
 
 Icons are embedded 16x16 SVGs drawn with `currentColor`, 1.4–1.5 px strokes,

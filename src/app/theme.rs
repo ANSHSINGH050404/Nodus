@@ -653,6 +653,10 @@ pub fn set_active(theme: Theme) {
     ACTIVE_THEME.with(|active| active.set(theme));
 }
 
+/// Estimated height used only by legacy reading-position consumers.
+pub const READING_ESTIMATED_ROW_HEIGHT: f32 = 36.0;
+pub const READING_OVERDRAW: f32 = 240.0;
+
 #[cfg(test)]
 mod tests {
     use super::*;

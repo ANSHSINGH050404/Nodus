@@ -1,5 +1,8 @@
 //! Bounded navigation history, including positions for jumps within a note.
 
+#[path = "navigation/switcher.rs"]
+pub mod switcher;
+
 use crate::{notes::NoteId, persistence::NotePosition};
 
 #[derive(Clone, Debug, PartialEq)]

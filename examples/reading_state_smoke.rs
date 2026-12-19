@@ -80,6 +80,8 @@ fn main() {
     let state = AppState::load_from(&config);
     let expected_scroll =
         state.session(&workspace).unwrap().positions[&id("Long.md")].reading_scroll_y;
+    let expected_anchor =
+        state.session(&workspace).unwrap().positions[&id("Long.md")].reading_anchor;
     Application::new().with_assets(NodusAssets).run(move |cx| {
         let handle = cx
             .open_window(WindowOptions::default(), move |window, cx| {
@@ -140,11 +142,20 @@ fn main() {
                             -f32::from(tab.reading_scroll.offset().y) > 400.0,
                             "reading position restores"
                         );
-                        assert!(
-                            (-f32::from(tab.reading_scroll.offset().y) - expected_scroll).abs()
-                                < 24.0,
-                            "reading anchor restores near the saved task"
-                        );
+                        if let Some(expected) = expected_anchor {
+                            let actual = tab.reading_scroll.anchor().unwrap();
+                            assert_eq!(actual.block, expected.block);
+                            assert!(
+                                (actual.offset - expected.offset).abs() < 24.0,
+                                "logical reading anchor restores near the saved task"
+                            );
+                        } else {
+                            assert!(
+                                (-f32::from(tab.reading_scroll.offset().y) - expected_scroll).abs()
+                                    < 24.0,
+                                "legacy pixel position restores"
+                            );
+                        }
                     }
                 })
                 .unwrap();
