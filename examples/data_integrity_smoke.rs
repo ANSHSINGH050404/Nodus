@@ -32,10 +32,18 @@ fn main() {
                 }
                 Timer::after(Duration::from_millis(50)).await;
             }
+            handle.update(cx, |root, _, cx| root.save_session_state(cx)).unwrap();
+            let mut warned = false;
+            for _ in 0..100 {
+                warned = handle.update(cx, |root, _, _| {
+                    root.toasts.iter().any(|t| t.message.contains("Could not save the workspace session"))
+                }).unwrap();
+                if warned { break; }
+                Timer::after(Duration::from_millis(50)).await;
+            }
+            assert!(warned, "background session failures surface in the UI");
             handle.update(cx, |root, window, cx| {
                 assert_eq!(root.active_note(), Some(&note));
-                root.save_session_state(cx);
-                assert!(root.toasts.iter().any(|t| t.message.contains("Could not save the workspace session")));
                 let editor = root.active_tab_item().unwrap().note().unwrap().editor.clone().unwrap();
                 editor.update(cx, |editor, cx| {
                     editor.set_find_query("original", cx);

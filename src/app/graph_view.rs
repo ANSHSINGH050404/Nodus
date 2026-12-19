@@ -93,18 +93,6 @@ impl NodusRoot {
         self.graph_hovered = None;
         self.graph_open = false;
         self.open_note(note, true, window, cx);
-        if self
-            .active_tab_item()
-            .and_then(|tab| tab.note())
-            .is_some_and(|tab| tab.reading)
-        {
-            window.focus(&self.focus_handle);
-        } else if let Some(editor) = self
-            .active_tab_key()
-            .and_then(|key| self.editor_for_tab_key(key))
-        {
-            window.focus(&editor.read(cx).focus_handle(cx));
-        }
     }
 
     fn graph_camera(&self) -> Camera {

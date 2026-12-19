@@ -7,6 +7,7 @@
 mod fs;
 pub(crate) mod import;
 mod lease;
+pub(crate) mod save;
 pub use lease::WorkspaceLease;
 
 pub use fs::{

@@ -102,6 +102,15 @@ impl NoteBuffer {
         self.saved_revision = self.revision;
     }
 
+    /// A background save only acknowledges the revision it actually wrote.
+    pub fn mark_saved_if_revision(&mut self, revision: u64) -> bool {
+        if self.revision != revision {
+            return false;
+        }
+        self.mark_saved();
+        true
+    }
+
     pub fn cursor(&self) -> usize {
         if self.reversed {
             self.selection.start

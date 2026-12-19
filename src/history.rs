@@ -28,6 +28,11 @@ pub struct HistoryStore {
 }
 
 impl HistoryStore {
+    #[cfg(test)]
+    pub(crate) fn at(root: PathBuf) -> Self {
+        Self { root }
+    }
+
     /// Open the history area associated with an absolute workspace path.
     pub fn for_workspace(workspace: &Path) -> Result<Self> {
         let absolute = std::path::absolute(workspace)

@@ -168,6 +168,25 @@ incremental editor caches and recovery patches.
 
 ## Typing and scrolling
 
+### Background storage smoke probe
+
+`cargo run --locked --example background_io_probe` opens a native GPUI window
+against disposable notes and a separate session file. It checks that the latest
+of two overlapping note opens wins, switches repeatedly between loaded notes,
+edits through the native input handler, waits for autosave and index publication,
+and verifies durable note close and session flush on quit. It does not measure
+presented frame times. Recovery and history still use the normal local-data
+directory, keyed to the disposable workspace.
+
+Ordinary autosave performs guarded storage writes and aggregate index updates
+on the background executor. Completion acknowledges only the editor revision
+that was saved; newer edits retain their recovery draft. Refresh waits for an
+in-flight save and discards scans that overlap a save. Session writes share a
+serialized worker with synchronous settings writes and coalesce waiting state
+snapshots. Explicit close, quit, backup, update, and workspace-switch operations
+remain durability barriers and can wait for storage. Session restoration still
+constructs its reopened editors synchronously after the workspace scan.
+
 There is no automated UI timing harness yet. A release check uses the reference
 machine and the 1 MB note:
 

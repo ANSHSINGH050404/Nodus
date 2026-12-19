@@ -12,6 +12,7 @@ use crate::notes::NoteId;
 use crate::workspace::atomic_write;
 
 mod panes;
+mod writer;
 pub use panes::{PaneLayout, PaneTabs, SplitPane, TabKey};
 
 pub const APP_DIR: &str = "Nodus";
@@ -85,6 +86,8 @@ pub struct AppState {
     pub plugins: crate::plugins::Plugins,
     #[serde(skip)]
     storage_path: Option<PathBuf>,
+    #[serde(skip)]
+    writer: std::sync::Arc<std::sync::OnceLock<Result<writer::Writer<AppState>, String>>>,
     // Loading defaults after an I/O error must not authorize overwriting the original.
     #[serde(skip)]
     load_error: Option<String>,
@@ -151,7 +154,32 @@ impl AppState {
         Ok(Self::default())
     }
 
+    /// Queue the latest complete state. Clones share the writer, so a later
+    /// synchronous settings save cannot be overwritten by an older session.
+    pub fn save_background(&self) -> Result<async_channel::Receiver<Result<(), String>>> {
+        let writer = self
+            .writer
+            .get_or_init(|| {
+                writer::Writer::start(|state: AppState| {
+                    state.save_direct().map_err(|error| format!("{error:#}"))
+                })
+            })
+            .as_ref()
+            .map_err(|error| anyhow::anyhow!(error.clone()))?;
+        let mut snapshot = self.clone();
+        // A waiting snapshot must not retain its own writer channel.
+        snapshot.writer = Default::default();
+        writer.submit(snapshot).map_err(anyhow::Error::msg)
+    }
+
     pub fn save(&self) -> Result<()> {
+        self.save_background()?
+            .recv_blocking()
+            .context("Session writer stopped before saving")?
+            .map_err(anyhow::Error::msg)
+    }
+
+    fn save_direct(&self) -> Result<()> {
         let path = self
             .storage_path
             .clone()

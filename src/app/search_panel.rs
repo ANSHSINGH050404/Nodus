@@ -547,31 +547,39 @@ impl NodusRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.remember_navigation_position(cx);
-        self.hide_sidebar_overlay();
-        self.open_note_internal(hit.note.clone(), false, true, cx);
-        if self.active_note() != Some(&hit.note) {
-            return;
-        }
-        let mut revealed = false;
-        if let Some(tab) = self.active_tab_item_mut().and_then(|item| item.note_mut())
-            && let Some(editor) = &tab.editor
-        {
-            revealed = editor.update(cx, |editor, cx| editor.reveal_search_match(query, cx));
-            if revealed {
-                tab.reading = false;
-                tab.editor_mode = crate::persistence::EditorMode::Source;
-            }
-        }
-        if !revealed && hit.matches > 0 {
-            self.push_toast(
-                crate::app::state::ToastKind::Info,
-                "Search text no longer occurs in this note",
-                cx,
-            );
-        }
-        self.focus_active_editor(window, cx);
-        self.save_session_state(cx);
-        cx.notify();
+        let query = query.to_owned();
+        self.open_note_then(
+            hit.note.clone(),
+            false,
+            true,
+            window,
+            cx,
+            move |this, window, cx| {
+                if this.active_note() != Some(&hit.note) {
+                    return;
+                }
+                let mut revealed = false;
+                if let Some(tab) = this.active_tab_item_mut().and_then(|item| item.note_mut())
+                    && let Some(editor) = &tab.editor
+                {
+                    revealed =
+                        editor.update(cx, |editor, cx| editor.reveal_search_match(&query, cx));
+                    if revealed {
+                        tab.reading = false;
+                        tab.editor_mode = crate::persistence::EditorMode::Source;
+                    }
+                }
+                if !revealed && hit.matches > 0 {
+                    this.push_toast(
+                        crate::app::state::ToastKind::Info,
+                        "Search text no longer occurs in this note",
+                        cx,
+                    );
+                }
+                this.focus_active_editor(window, cx);
+                this.save_session_state(cx);
+                cx.notify();
+            },
+        );
     }
 }
