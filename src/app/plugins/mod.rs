@@ -263,6 +263,15 @@ impl NodusRoot {
         cx.notify();
     }
 
+    // Reading note text does not grant permission to edit it. The active tab
+    // follows the focused pane, including when two panes show different notes.
+    fn plugin_note_editor(&self) -> Option<Entity<NoteEditor>> {
+        if self.graph_open || self.scanning || self.syncing {
+            return None;
+        }
+        self.active_tab_item()?.note()?.editor.clone()
+    }
+
     fn plugin_editor(&self) -> Option<Entity<NoteEditor>> {
         if self.graph_open || self.pane_tabs.is_split() || self.scanning || self.syncing {
             return None;
@@ -278,7 +287,15 @@ impl NodusRoot {
         let current = self.plugins.current;
         let needs_editor = !self.plugins.market
             && (current.is_some_and(Kind::reads_note) || self.enabled(Kind::Word));
-        let editor = needs_editor.then(|| self.plugin_editor()).flatten();
+        let editor = needs_editor
+            .then(|| {
+                self.plugin_editor().or_else(|| {
+                    self.enabled(Kind::Word)
+                        .then(|| self.plugin_note_editor())
+                        .flatten()
+                })
+            })
+            .flatten();
         let id = editor.as_ref().map(|ed| ed.entity_id());
         if self.plugins.observed.as_ref().map(|pair| pair.0) != id {
             self.plugins.invalidate(cx);
@@ -287,7 +304,7 @@ impl NodusRoot {
                 .map(|ed| (ed.entity_id(), cx.observe(ed, |_, _, cx| cx.notify())));
         }
         let Some(editor) = editor else { return };
-        if !matches!(current, Some(Kind::Tasks | Kind::Board)) {
+        if !matches!(current, Some(Kind::Tasks | Kind::Board)) || self.plugin_editor().is_none() {
             return;
         }
         let buffer = editor.read(cx);
