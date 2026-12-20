@@ -665,7 +665,7 @@ impl NodusRoot {
                     .map_or(content, |data| self.board(stamp, data, width, cx)),
             };
         }
-        if self.active_tab_item().is_none() {
+        if kind.reads_note() && self.active_tab_item().is_none() {
             content = column()
                 .child(note("Create or open a note to use this tool."))
                 .child(
@@ -854,7 +854,7 @@ fn production_plugin_smoke() {
                 })
                 .unwrap();
             cx.spawn(async move |cx| {
-                let mut step = 0;
+                let mut step = -2;
                 for _ in 0..120 {
                     cx.background_executor()
                         .timer(Duration::from_millis(150))
@@ -867,6 +867,31 @@ fn production_plugin_smoke() {
                             // Drive projections even when the test window is occluded.
                             this.sync_plugins(cx);
                             match step {
+                                -2 => {
+                                    // Calendar can create the first note without an editor.
+                                    assert!(this.active_tab_item().is_none());
+                                    this.change_plugin(Kind::Calendar, Change::Install, window, cx);
+                                    this.change_plugin(Kind::Calendar, Change::Enable, window, cx);
+                                    this.show_panel(Some(Kind::Calendar), window, cx);
+                                    let stamp = this.stamp(cx).expect("calendar needs no editor");
+                                    this.open_day(stamp, window, cx);
+                                }
+                                -1 => {
+                                    let id = this
+                                        .daily_preferences
+                                        .note_for_date(this.plugins.date)
+                                        .unwrap();
+                                    if this.active_note() != Some(&id) {
+                                        return;
+                                    }
+                                    assert!(root.join(id.as_path()).is_file());
+                                    this.change_plugin(
+                                        Kind::Calendar,
+                                        Change::Uninstall,
+                                        window,
+                                        cx,
+                                    );
+                                }
                                 0 => {
                                     this.open_note(
                                         NoteId::parse("Sample.md").unwrap(),
