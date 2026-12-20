@@ -91,12 +91,6 @@ impl NodusRoot {
                     .hover(|s| s.bg(t.surface_hover))
                     .child(swatches(t))
                     .child(div().flex_1().truncate().child(current.name.clone()))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(t.muted)
-                            .child(current.collection()),
-                    )
                     .child(icon("chevron-down", 14.0, t.muted))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.open_theme_picker(window, cx)),
@@ -215,10 +209,10 @@ impl NodusRoot {
         let rows = results.iter().enumerate().map(|(index, &entry)| {
             let candidate = theme::resolve(&entry.id, &self.preferences, self.system_is_light);
             let saved = self.preferences.theme_id == entry.id;
-            let group = match entry.fixed_scheme() {
-                Some(ColorScheme::Light) => "Classic · Light",
-                Some(_) => "Classic · Dark",
-                None => "Rune",
+            let fixed_scheme = match entry.fixed_scheme() {
+                Some(ColorScheme::Light) => Some("Fixed · Light"),
+                Some(_) => Some("Fixed · Dark"),
+                None => None,
             };
             div()
                 .id(("theme-row", index))
@@ -243,7 +237,9 @@ impl NodusRoot {
                         .child(entry.name.clone()),
                 )
                 .when(saved, |el| el.child(icon("check", 14.0, t.accent)))
-                .child(div().text_xs().text_color(t.muted).child(group))
+                .when_some(fixed_scheme, |el, label| {
+                    el.child(div().text_xs().text_color(t.muted).child(label))
+                })
                 .on_mouse_move(cx.listener(move |this, _, _, cx| {
                     if let Some(ModalKind::ThemePicker { selected, .. }) = &mut this.modal {
                         if *selected != index {
@@ -290,6 +286,12 @@ impl NodusRoot {
                     .when(results.is_empty(), |el| {
                         el.child(div().p_2().text_sm().child("No matching themes"))
                     }),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(t.muted)
+                    .child("Theme collections: Rune and Classic"),
             )
             .child(
                 div()
