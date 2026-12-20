@@ -50,7 +50,7 @@ impl NodusRoot {
             revision: 0,
             start: 0,
             end: 0,
-            date: self.plugins.date,
+            date: self.plugins.calendar.date,
         };
         if kind.reads_note() {
             let entity = self.plugin_editor()?;
@@ -174,7 +174,7 @@ impl NodusRoot {
             return;
         }
         if let Some((range, body)) = model.move_card(text, card.from, card.index, to) {
-            self.plugins.card_page = 0;
+            self.plugins.board.page = 0;
             self.edit(card.stamp, range, &body, window, cx);
         } else {
             self.push_toast(ToastKind::Error,"Move skipped. Use a plain bullet and leave a blank line before any column description.",cx);
@@ -202,7 +202,7 @@ impl NodusRoot {
     }
     fn calendar(&self, stamp: Stamp, cx: &mut Context<Self>) -> Div {
         let t = theme::active();
-        let date = self.plugins.date;
+        let date = self.plugins.calendar.date;
         let today = today();
         let mut controls = row().justify_between();
         for (dir, label) in [(-1, "Previous"), (0, "Today"), (1, "Next")] {
@@ -215,7 +215,7 @@ impl NodusRoot {
             if let Some(next) = next {
                 controls = controls.child(secondary_button(label, label, t).on_click(cx.listener(
                     move |this, _, _, cx| {
-                        this.plugins.date = next;
+                        this.plugins.calendar.date = next;
                         cx.notify();
                     },
                 )));
@@ -261,7 +261,7 @@ impl NodusRoot {
                             .when(day == today, |d| d.text_color(t.accent))
                             .when(day == date, |d| d.bg(t.button_bg).text_color(t.accent_fg))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.plugins.date = day;
+                                this.plugins.calendar.date = day;
                                 cx.notify();
                             })),
                     );
@@ -299,9 +299,9 @@ impl NodusRoot {
                 bar = bar.child(secondary_button(label, label, t).on_click(cx.listener(
                     move |this, _, _, cx| {
                         if board {
-                            this.plugins.card_page = next;
+                            this.plugins.board.page = next;
                         } else {
-                            this.plugins.page = next;
+                            this.plugins.tasks.page = next;
                         }
                         cx.notify();
                     },
@@ -319,8 +319,8 @@ impl NodusRoot {
         for (i, task) in model.tasks.iter().enumerate() {
             let checked = task.marker.checked;
             completed += usize::from(checked);
-            if self.plugins.tasks == FilterTasks::All
-                || checked == (self.plugins.tasks == FilterTasks::Done)
+            if self.plugins.tasks.filter == FilterTasks::All
+                || checked == (self.plugins.tasks.filter == FilterTasks::Done)
             {
                 matched.push(i);
             }
@@ -332,18 +332,18 @@ impl NodusRoot {
         ] {
             filters = filters.child(
                 secondary_button(label, label, t)
-                    .when(filter == self.plugins.tasks, |b| {
+                    .when(filter == self.plugins.tasks.filter, |b| {
                         b.bg(t.accent_soft).text_color(t.accent)
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.plugins.tasks = filter;
-                        this.plugins.page = 0;
+                        this.plugins.tasks.filter = filter;
+                        this.plugins.tasks.page = 0;
                         cx.notify();
                     })),
             );
         }
         let pages = matched.len().div_ceil(PAGE);
-        let page = self.plugins.page.min(pages.saturating_sub(1));
+        let page = self.plugins.tasks.page.min(pages.saturating_sub(1));
         let mut list = column().child(
             row()
                 .justify_between()
@@ -426,7 +426,7 @@ impl NodusRoot {
         } else {
             1
         };
-        let start = self.plugins.board_start.min(n.saturating_sub(visible));
+        let start = self.plugins.board.start.min(n.saturating_sub(visible));
         let end = (start + visible).min(n);
         let mut bar = row().justify_between();
         for (label, step) in [("Earlier", -1isize), ("Later", 1)] {
@@ -439,8 +439,8 @@ impl NodusRoot {
             {
                 bar = bar.child(secondary_button(label, label, t).on_click(cx.listener(
                     move |this, _, _, cx| {
-                        this.plugins.board_start = next;
-                        this.plugins.card_page = 0;
+                        this.plugins.board.start = next;
+                        this.plugins.board.page = 0;
                         cx.notify();
                     },
                 )));
@@ -451,7 +451,7 @@ impl NodusRoot {
             .map(|c| c.cards.len().div_ceil(PAGE))
             .max()
             .unwrap_or(0);
-        let page = self.plugins.card_page.min(pages.saturating_sub(1));
+        let page = self.plugins.board.page.min(pages.saturating_sub(1));
         let mut board = div().flex().gap_2();
         for (i, col) in model.columns.iter().enumerate().take(end).skip(start) {
             let mut lane = column()
@@ -548,7 +548,7 @@ impl NodusRoot {
         let editor = entity.read(cx);
         let selection = editor.selection();
         let sample = selection.is_empty();
-        let name = self.plugins.name.read(cx).text();
+        let name = self.plugins.template.name.read(cx).text();
         let source = if sample {
             SAMPLE
         } else {
@@ -560,13 +560,13 @@ impl NodusRoot {
                 "Select text in the note or try the sample below. Dates use UTC.",
             ))
             .child(note("{{name}}   {{date}}   {{year}}   {{time}}").text_xs())
-            .child(self.plugins.name.clone());
+            .child(self.plugins.template.name.clone());
         if source.len() > 4096 || name.len() > 128 {
             return panel.child(note(
                 "Use a selection up to 4 KiB and a name up to 128 bytes.",
             ));
         }
-        let output = expand(source, name, self.plugins.clock);
+        let output = expand(source, name, self.plugins.template.clock);
         let can_apply = !output.is_empty() && output != source && output.len() <= MAX_NOTE_BYTES;
         panel = panel
             .child(title(if sample {
@@ -864,6 +864,8 @@ fn production_plugin_smoke() {
                             if this.scanning {
                                 return;
                             }
+                            // Drive projections even when the test window is occluded.
+                            this.sync_plugins(cx);
                             match step {
                                 0 => {
                                     this.open_note(
@@ -872,9 +874,16 @@ fn production_plugin_smoke() {
                                         window,
                                         cx,
                                     );
-                                    this.toggle_market(window, cx);
                                 }
                                 1 => {
+                                    // Opening a note is asynchronous. Wait before opening
+                                    // the marketplace, which cancels pending navigation.
+                                    if this.active_note()
+                                        != Some(&NoteId::parse("Sample.md").unwrap())
+                                    {
+                                        return;
+                                    }
+                                    this.toggle_market(window, cx);
                                     assert!(this.plugins.market);
                                     this.plugins.detail = Some(Kind::Word);
                                     this.plugins.review = Some((Kind::Word, Change::Install));
@@ -936,6 +945,19 @@ fn production_plugin_smoke() {
                                     this.show_panel(Some(Kind::Template), window, cx);
                                 }
                                 6 => {
+                                    this.plugins.template.name.update(cx, |field, cx| {
+                                        field.set_text("Keep me", false, cx)
+                                    });
+                                    this.plugins.tasks.page = 2;
+                                    this.plugins.invalidate();
+                                    assert_eq!(
+                                        this.plugins.template.name.read(cx).text(),
+                                        "Keep me"
+                                    );
+                                    assert_eq!(this.plugins.tasks.page, 2);
+                                    this.plugins.reset_note_tools(cx);
+                                    assert_eq!(this.plugins.template.name.read(cx).text(), "");
+                                    assert_eq!(this.plugins.tasks.page, 0);
                                     let stamp = this.stamp(cx).unwrap();
                                     this.plugins.editing = true;
                                     this.edit(stamp, stamp.start..stamp.end, "Sample", window, cx);
@@ -953,9 +975,15 @@ fn production_plugin_smoke() {
                                     }
                                     let stamp = this.stamp(cx).unwrap();
                                     this.open_day(stamp, window, cx);
-                                    let id =
-                                        this.daily_preferences.note_for_date(stamp.date).unwrap();
-                                    assert_eq!(this.active_note(), Some(&id));
+                                }
+                                8 => {
+                                    let id = this
+                                        .daily_preferences
+                                        .note_for_date(this.plugins.calendar.date)
+                                        .unwrap();
+                                    if this.active_note() != Some(&id) {
+                                        return;
+                                    }
                                     assert!(root.join(id.as_path()).is_file());
                                     this.change_plugin(Kind::Calendar, Change::Disable, window, cx);
                                     assert!(this.plugins.current.is_none());

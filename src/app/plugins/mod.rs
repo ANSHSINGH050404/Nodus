@@ -42,6 +42,23 @@ enum FilterTasks {
     Done,
 }
 
+struct CalendarState {
+    date: DailyDate,
+}
+struct TemplateState {
+    name: Entity<TextField>,
+    clock: Clock,
+}
+struct TasksState {
+    filter: FilterTasks,
+    page: usize,
+}
+#[derive(Default)]
+struct BoardState {
+    start: usize,
+    page: usize,
+}
+
 pub(super) struct State {
     pub(super) market: bool,
     settings: Plugins,
@@ -49,19 +66,17 @@ pub(super) struct State {
     review: Option<(Kind, Change)>,
     filter: Filter,
     search: Entity<TextField>,
-    name: Entity<TextField>,
+    template: TemplateState,
     _subscriptions: [Subscription; 2],
     close: FocusHandle,
     current: Option<Kind>,
     editing: bool,
     epoch: u64,
-    date: DailyDate,
-    clock: Clock,
-    tasks: FilterTasks,
-    page: usize,
-    board_start: usize,
-    card_page: usize,
+    calendar: CalendarState,
+    tasks: TasksState,
+    board: BoardState,
     prompt: usize,
+    note: Option<NoteId>,
     observed: Option<(EntityId, Subscription)>,
     projection: Option<(EntityId, u64)>,
     pending: Option<gpui::Task<()>>,
@@ -89,7 +104,10 @@ impl State {
         Self {
             settings,
             search,
-            name,
+            template: TemplateState {
+                name,
+                clock: Clock::now(),
+            },
             _subscriptions: subscriptions,
             close: cx.focus_handle(),
             market: false,
@@ -99,13 +117,14 @@ impl State {
             current: None,
             editing: false,
             epoch: 0,
-            date: today(),
-            clock: Clock::now(),
-            tasks: FilterTasks::All,
-            page: 0,
-            board_start: 0,
-            card_page: 0,
+            calendar: CalendarState { date: today() },
+            tasks: TasksState {
+                filter: FilterTasks::All,
+                page: 0,
+            },
+            board: BoardState::default(),
             prompt: 0,
+            note: None,
             observed: None,
             projection: None,
             pending: None,
@@ -121,30 +140,33 @@ impl State {
         self.detail = None;
         self.review = None;
     }
-    fn invalidate(&mut self, cx: &mut Context<NodusRoot>) {
+    fn invalidate(&mut self) {
         self.epoch += 1;
         self.editing = false;
         self.projection = None;
         self.pending = None;
         self.outline = None;
-        self.clock = Clock::now();
-        self.page = 0;
-        self.board_start = 0;
-        self.card_page = 0;
-        self.name
+    }
+    fn reset_note_tools(&mut self, cx: &mut Context<NodusRoot>) {
+        self.tasks.page = 0;
+        self.board = BoardState::default();
+        self.template
+            .name
             .update(cx, |field, cx| field.set_text("", false, cx));
     }
     pub(super) fn reset_workspace(&mut self, cx: &mut Context<NodusRoot>) {
         self.leave_market();
         self.current = None;
         self.prompt = 0;
+        self.note = None;
         self.observed = None;
-        self.date = today();
+        self.calendar.date = today();
         self.filter = Filter::All;
-        self.tasks = FilterTasks::All;
+        self.tasks.filter = FilterTasks::All;
         self.search
             .update(cx, |field, cx| field.set_text("", false, cx));
-        self.invalidate(cx);
+        self.invalidate();
+        self.reset_note_tools(cx);
     }
 }
 
@@ -191,7 +213,7 @@ impl NodusRoot {
         self.plugins.settings = next;
         self.plugins.review = None;
         self.plugins.detail = Some(kind);
-        self.plugins.invalidate(cx);
+        self.plugins.invalidate();
         if kind == Kind::Prompt {
             self.plugins.prompt = 0;
         }
@@ -208,7 +230,7 @@ impl NodusRoot {
             return;
         }
         self.popup_menu = None;
-        self.plugins.invalidate(cx);
+        self.plugins.invalidate();
         self.plugins.current = None;
         self.plugins.market = true;
         self.plugins.search.read(cx).focus(window);
@@ -217,7 +239,7 @@ impl NodusRoot {
     pub(super) fn close_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.plugins.leave_market();
         self.plugins.current = None;
-        self.plugins.invalidate(cx);
+        self.plugins.invalidate();
         if self.graph_open {
             self.graph_focus.focus(window);
         } else {
@@ -253,8 +275,11 @@ impl NodusRoot {
             return;
         }
         self.plugins.leave_market();
-        self.plugins.invalidate(cx);
+        self.plugins.invalidate();
         self.plugins.current = Some(kind);
+        if kind == Kind::Template {
+            self.plugins.template.clock = Clock::now();
+        }
         self.plugins.close.focus(window);
         if self.graph_open {
             self.graph_open = false;
@@ -275,13 +300,19 @@ impl NodusRoot {
     }
 
     pub(super) fn sync_plugins(&mut self, cx: &mut Context<Self>) {
+        let note = self.active_note().cloned();
+        if self.plugins.note != note {
+            self.plugins.invalidate();
+            self.plugins.reset_note_tools(cx);
+            self.plugins.note = note;
+        }
         let current = self.plugins.current;
         let needs_editor = !self.plugins.market
             && (current.is_some_and(Kind::reads_note) || self.enabled(Kind::Word));
         let editor = needs_editor.then(|| self.plugin_editor()).flatten();
         let id = editor.as_ref().map(|ed| ed.entity_id());
         if self.plugins.observed.as_ref().map(|pair| pair.0) != id {
-            self.plugins.invalidate(cx);
+            self.plugins.invalidate();
             self.plugins.observed = editor
                 .as_ref()
                 .map(|ed| (ed.entity_id(), cx.observe(ed, |_, _, cx| cx.notify())));
