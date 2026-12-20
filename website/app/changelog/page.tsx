@@ -11,6 +11,17 @@ export default function ChangelogPage() {
       <article>
         <h2>Version {RELEASE_VERSION}</h2>
         <section className="download-row">
+          <h3>Built-in plugins with clearer settings</h3>
+          <ul>
+            <li>Calendar works with no note open, including creating the first daily note in a workspace.</li>
+            <li>Configure character counts and the writing-prompt rotation directly, replacing simulated plugin updates, rollback, and version pinning. Existing display preferences and workspace access settings are preserved.</li>
+            <li>Template input and task/board pagination persist when the plugin marketplace opens or closes. Note-specific inputs reset when switching notes, while editing still requires explicit permission.</li>
+            <li>Word Count works in reading mode and for the focused note in split mode, counting the whole note rather than an invisible source-mode selection.</li>
+          </ul>
+          <p>Windows is unsigned. The universal macOS app is ad-hoc signed without Apple notarization. Linux requires glibc 2.35 or newer. See the <Link href="/guide">installation guide</Link> and verify the SHA-256 checksum for your download.</p>
+        </section>
+        <h2>Version 0.4.8</h2>
+        <section className="download-row">
           <h3>A clearer place to resume writing</h3>
           <ul>
             <li>The empty workspace is centered, with New note, Open a note, and Templates together and up to four recent notes beneath.</li>
