@@ -144,7 +144,8 @@ For Tasks, Kanban and Advanced Templates, choose **Enable edits here** to
 change the active note. Changes use normal undo, recovery and autosave.
 Editing tools support editable notes up to 80 KiB outside split mode. Word Count
 also reads notes in reading mode and the focused pane in split mode. Word Count
-and Writing Prompt include optional local updates with pin and rollback controls.
+and Writing Prompt offer display options in their plugin details: character counts
+and a rotation of three or six prompts.
 
 ### Markdown template extensions
 

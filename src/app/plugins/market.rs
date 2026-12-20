@@ -12,11 +12,6 @@ impl NodusRoot {
             Kind::Template => "file-text",
         };
         let item = self.plugins.settings.entry(kind);
-        let version = if !kind.has_update() || item.is_some_and(|i| i.updated) {
-            "1.1.0"
-        } else {
-            "1.0.0"
-        };
         let status = if self.enabled(kind) {
             "Enabled here"
         } else if item.is_some() {
@@ -36,10 +31,6 @@ impl NodusRoot {
                 },
                 t.surface_2,
             ))
-            .child(note(format!("v{version}")).text_xs())
-            .when(item.is_some_and(|i| i.pinned), |el| {
-                el.child(note("Pinned").text_xs())
-            })
     }
 
     fn plugin_details(&self, kind: Kind, cx: &mut Context<Self>) -> Div {
@@ -57,13 +48,6 @@ impl NodusRoot {
                 "Available for editable notes up to 80 KiB outside split mode."
             }));
         }
-        if kind.has_update() {
-            view = view.child(note(if kind == Kind::Word {
-                "Version 1.1 adds a character count."
-            } else {
-                "Version 1.1 expands the rotation from three prompts to six."
-            }));
-        }
         if let Some((_, change)) = self.plugins.review {
             let (label, effect) = match change {
                 Change::Install => (
@@ -77,14 +61,6 @@ impl NodusRoot {
                 Change::Uninstall => (
                     "Uninstall",
                     "Remove this plugin and its settings for every workspace on this device. Your notes will stay in place.",
-                ),
-                Change::Update(true) => (
-                    "Update to 1.1.0",
-                    "Use version 1.1.0 in all enabled workspaces on this device.",
-                ),
-                Change::Update(false) => (
-                    "Restore 1.0.0",
-                    "Use version 1.0.0 in all enabled workspaces on this device.",
                 ),
                 _ => return view,
             };
@@ -117,7 +93,7 @@ impl NodusRoot {
                 if this.plugins.detail != Some(kind) {
                     return;
                 }
-                if matches!(change, Change::Disable | Change::Pin(_)) {
+                if matches!(change, Change::Disable | Change::Configure(_)) {
                     this.change_plugin(kind, change, window, cx);
                 } else {
                     this.plugins.review = Some((kind, change));
@@ -158,28 +134,16 @@ impl NodusRoot {
             } else {
                 buttons = buttons.child(note("Open a workspace to enable this plugin."));
             }
-            if kind.has_update() {
-                if !item.pinned {
-                    buttons = buttons.child(
-                        secondary_button(
-                            "update-plugin",
-                            if item.updated {
-                                "Restore 1.0.0"
-                            } else {
-                                "Update to 1.1.0"
-                            },
-                            t,
-                        )
-                        .on_click(action(Change::Update(!item.updated))),
-                    );
-                }
+            if kind.configurable() {
+                let label = match (kind, item.expanded) {
+                    (Kind::Word, false) => "Show character count",
+                    (Kind::Word, true) => "Hide character count",
+                    (_, false) => "Use all six prompts",
+                    (_, true) => "Use three prompts",
+                };
                 buttons = buttons.child(
-                    secondary_button(
-                        "pin-plugin",
-                        if item.pinned { "Unpin" } else { "Pin version" },
-                        t,
-                    )
-                    .on_click(action(Change::Pin(!item.pinned))),
+                    secondary_button("configure-plugin", label, t)
+                        .on_click(action(Change::Configure(!item.expanded))),
                 );
             }
             buttons = buttons.child(
@@ -205,7 +169,6 @@ impl NodusRoot {
             ("Planning", Filter::Planning),
             ("Statistics", Filter::Statistics),
             ("Installed", Filter::Installed),
-            ("Updates", Filter::Updates),
         ] {
             filters = filters.child(
                 secondary_button(label, label, t)
@@ -228,9 +191,6 @@ impl NodusRoot {
             let show = match self.plugins.filter {
                 Filter::All => true,
                 Filter::Installed => item.is_some(),
-                Filter::Updates => {
-                    kind.has_update() && item.is_some_and(|i| !i.updated && !i.pinned)
-                }
                 Filter::Writing => kind.category() == "Writing",
                 Filter::Statistics => kind.category() == "Statistics",
                 Filter::Planning => kind.category() == "Planning",
