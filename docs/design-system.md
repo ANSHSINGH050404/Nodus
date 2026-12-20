@@ -46,6 +46,10 @@ original fixed palettes, including Classic Nodus and its historical amber
 accent. The branded Rune Nodus theme is the current default; it is not a
 recolour of an imported theme.
 
+The theme picker shows collection attribution once beneath the results, rather
+than repeating it on every row or the selected-theme control. Rows retain fixed
+Light/Dark hints when the theme controls its own colour scheme.
+
 Semantic status colours are not brand colours. Danger stays red, success stays
 green and warning stays amber in every theme, and each is paired with a word,
 icon or shape when it carries meaning. Blue must not appear as a chrome accent
