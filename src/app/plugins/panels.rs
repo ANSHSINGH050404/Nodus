@@ -785,15 +785,25 @@ impl NodusRoot {
                 .settings
                 .entry(Kind::Word)
                 .is_some_and(|i| i.expanded);
-            let status = if let Some(editor) = self.plugin_editor() {
+            let status = if let Some(editor) = self.plugin_note_editor() {
                 let ed = editor.read(cx);
                 if ed.text().len() <= MAX_NOTE_BYTES && !ed.is_composing() {
-                    word_status(ed.text(), ed.selection(), detailed)
+                    // Source-mode selections are hidden in reading mode.
+                    let selection = if self
+                        .active_tab_item()
+                        .and_then(TabItem::note)
+                        .is_some_and(|tab| tab.reading)
+                    {
+                        0..0
+                    } else {
+                        ed.selection()
+                    };
+                    word_status(ed.text(), selection, detailed)
                 } else {
                     "Word Count paused".to_owned()
                 }
             } else {
-                "Word Count · no editable note".to_owned()
+                "Word Count · no note".to_owned()
             };
             tools = tools.child(note(status).text_xs());
         }
@@ -839,6 +849,7 @@ fn production_plugin_smoke() {
     let file = root.join("Sample.md");
     const SOURCE: &str = "# Start 🌏\n- [ ] Task\n# Done\n";
     atomic_write(&file, SOURCE).unwrap();
+    atomic_write(&root.join("Second.md"), "Second pane").unwrap();
     let settings = temp.path().join("state.json");
     let mut state = PersistedState::load_from(&settings);
     state.remember_workspace(&root);
@@ -893,6 +904,12 @@ fn production_plugin_smoke() {
                                     );
                                 }
                                 0 => {
+                                    let second = NoteId::parse("Second.md").unwrap();
+                                    this.prepared_note = Some((
+                                        second.clone(),
+                                        opening::LoadedNote::read(&root.join("Second.md")).unwrap(),
+                                    ));
+                                    this.open_note_internal(second, false, false, cx);
                                     this.open_note(
                                         NoteId::parse("Sample.md").unwrap(),
                                         true,
@@ -923,6 +940,38 @@ fn production_plugin_smoke() {
                                     assert_eq!(
                                         PersistedState::load_from(&settings).plugins,
                                         this.plugins.settings
+                                    );
+                                    let editor_id = this.plugin_note_editor().unwrap().entity_id();
+                                    this.active_tab_item_mut()
+                                        .unwrap()
+                                        .note_mut()
+                                        .unwrap()
+                                        .reading = true;
+                                    assert_eq!(
+                                        this.plugin_note_editor().unwrap().entity_id(),
+                                        editor_id
+                                    );
+                                    assert!(this.plugin_editor().is_none());
+                                    this.active_tab_item_mut()
+                                        .unwrap()
+                                        .note_mut()
+                                        .unwrap()
+                                        .reading = false;
+                                    let first = this.active_tab_key().unwrap().clone();
+                                    let second = TabKey::Note(NoteId::parse("Second.md").unwrap());
+                                    assert!(this.pane_tabs.begin_split(first, second));
+                                    this.pane_tabs.focus_pane(SplitPane::Secondary);
+                                    assert_eq!(
+                                        this.plugin_note_editor().unwrap().read(cx).text(),
+                                        "Second pane"
+                                    );
+                                    assert!(this.plugin_editor().is_none());
+                                    this.pane_tabs.unsplit();
+                                    this.open_note(
+                                        NoteId::parse("Sample.md").unwrap(),
+                                        true,
+                                        window,
+                                        cx,
                                     );
                                     this.show_panel(Some(Kind::Tasks), window, cx);
                                 }

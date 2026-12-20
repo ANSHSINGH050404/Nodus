@@ -42,9 +42,11 @@ impl NodusRoot {
             .child(title("Workspace access").mt_3())
             .child(note(kind.access()));
         if kind.reads_note() {
-            view = view.child(note(
-                "Available for editable notes up to 80 KiB outside split mode.",
-            ));
+            view = view.child(note(if kind == Kind::Word {
+                "Available for notes up to 80 KiB, including reading and split modes."
+            } else {
+                "Available for editable notes up to 80 KiB outside split mode."
+            }));
         }
         if let Some((_, change)) = self.plugins.review {
             let (label, effect) = match change {
