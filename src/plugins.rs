@@ -1,4 +1,4 @@
-﻿//! Built-in plugin settings and Markdown projections. No runtime code loading.
+//! Built-in plugin settings and Markdown projections. No runtime code loading.
 use crate::{daily_notes::DailyDate, markdown::reading::TaskMarker};
 use pulldown_cmark::{Event, Options, Parser, Tag};
 
@@ -56,8 +56,8 @@ impl Kind {
     pub fn panel(self) -> bool {
         !matches!(self, Self::Word | Self::Prompt)
     }
-    pub fn has_update(self) -> bool {
-        !self.panel()
+    pub fn configurable(self) -> bool {
+        matches!(self, Self::Word | Self::Prompt)
     }
     pub fn description(self) -> &'static str {
         match self {
@@ -112,8 +112,8 @@ impl Kind {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Installation {
-    pub updated: bool,
-    pub pinned: bool,
+    #[serde(alias = "updated")]
+    pub expanded: bool,
     // Preserve exact path spelling on case-sensitive filesystems. The app supplies
     // only the canonical workspace root, never a note or a workspace-owned ID.
     pub workspaces: BTreeSet<String>,
@@ -129,8 +129,7 @@ pub enum Change {
     Enable,
     Disable,
     Uninstall,
-    Pin(bool),
-    Update(bool),
+    Configure(bool),
 }
 
 impl Plugins {
@@ -166,16 +165,9 @@ impl Plugins {
             Change::Uninstall => {
                 self.0.remove(id);
             }
-            Change::Pin(value) => {
-                ensure!(kind.has_update(), "Only one version available");
-                item.pinned = value;
-            }
-            Change::Update(value) => {
-                ensure!(
-                    kind.has_update() && !item.pinned && item.updated != value,
-                    "Unpin or review this version again"
-                );
-                item.updated = value;
+            Change::Configure(value) => {
+                ensure!(kind.configurable(), "This plugin has no display options");
+                item.expanded = value;
             }
         }
         Ok(())
@@ -437,29 +429,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn grants_and_versions_survive_restart_and_uninstall_forgets_every_workspace() {
+    fn settings_preserve_legacy_preferences_and_workspace_grants() {
         use Change::*;
-        let mut state = Plugins::default();
-        let kind = Kind::Word;
-        assert!(state.apply(kind, Enable, Some("A")).is_err());
-        state.apply(kind, Install, None).unwrap();
-        assert!(state.apply(kind, Enable, None).is_err());
-        state.apply(kind, Enable, Some("/Notes")).unwrap();
-        state.apply(kind, Update(true), None).unwrap();
-        state.apply(kind, Pin(true), None).unwrap();
-        let mut state: Plugins =
-            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
-        assert!(state.enabled(kind, Some("/Notes")));
-        assert!(!state.enabled(kind, Some("/notes")));
-        assert!(state.apply(kind, Update(false), None).is_err());
-        state.apply(kind, Pin(false), None).unwrap();
-        state.apply(kind, Disable, Some("/Notes")).unwrap();
-        state.apply(kind, Update(false), None).unwrap();
-        assert!(!state.enabled(kind, Some("/Notes")));
-        state.apply(kind, Enable, Some("B")).unwrap();
-        state.apply(kind, Uninstall, None).unwrap();
-        state.apply(kind, Install, None).unwrap();
-        assert!(!state.enabled(kind, Some("B")));
+        let mut state: Plugins = serde_json::from_str(
+            r#"{"nodus.word-count":{"updated":true,"pinned":true,"workspaces":["/Notes"]}}"#,
+        )
+        .unwrap();
+        assert!(state.entry(Kind::Word).unwrap().expanded);
+        assert!(state.enabled(Kind::Word, Some("/Notes")));
+        assert!(!state.enabled(Kind::Word, Some("/notes")));
+        state.apply(Kind::Word, Configure(false), None).unwrap();
+        let serialized = serde_json::to_string(&state).unwrap();
+        assert!(!serialized.contains("updated"));
+        assert!(!serialized.contains("pinned"));
+        let mut state: Plugins = serde_json::from_str(&serialized).unwrap();
+        assert!(!state.entry(Kind::Word).unwrap().expanded);
+        assert!(state.enabled(Kind::Word, Some("/Notes")));
+        state.apply(Kind::Word, Uninstall, None).unwrap();
+        state.apply(Kind::Word, Install, None).unwrap();
+        assert!(!state.enabled(Kind::Word, Some("/Notes")));
+        assert!(state.apply(Kind::Tasks, Configure(true), None).is_err());
+        state.apply(Kind::Tasks, Install, None).unwrap();
+        assert!(state.apply(Kind::Tasks, Configure(true), None).is_err());
+        assert!(state.apply(Kind::Tasks, Enable, None).is_err());
+        state.apply(Kind::Tasks, Enable, Some("B")).unwrap();
+        state.apply(Kind::Tasks, Disable, Some("B")).unwrap();
+        assert!(!state.enabled(Kind::Tasks, Some("B")));
     }
 
     #[test]
