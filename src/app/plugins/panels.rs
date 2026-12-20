@@ -784,7 +784,7 @@ impl NodusRoot {
                 .plugins
                 .settings
                 .entry(Kind::Word)
-                .is_some_and(|i| i.updated);
+                .is_some_and(|i| i.expanded);
             let status = if let Some(editor) = self.plugin_editor() {
                 let ed = editor.read(cx);
                 if ed.text().len() <= MAX_NOTE_BYTES && !ed.is_composing() {
@@ -802,7 +802,7 @@ impl NodusRoot {
                 .plugins
                 .settings
                 .entry(Kind::Prompt)
-                .is_some_and(|i| i.updated)
+                .is_some_and(|i| i.expanded)
             {
                 IDEAS.len()
             } else {
@@ -864,6 +864,8 @@ fn production_plugin_smoke() {
                             if this.scanning {
                                 return;
                             }
+                            // Drive projections even when the test window is occluded.
+                            this.sync_plugins(cx);
                             match step {
                                 0 => {
                                     this.open_note(
@@ -872,9 +874,16 @@ fn production_plugin_smoke() {
                                         window,
                                         cx,
                                     );
-                                    this.toggle_market(window, cx);
                                 }
                                 1 => {
+                                    // Opening a note is asynchronous. Wait before opening
+                                    // the marketplace, which cancels pending navigation.
+                                    if this.active_note()
+                                        != Some(&NoteId::parse("Sample.md").unwrap())
+                                    {
+                                        return;
+                                    }
+                                    this.toggle_market(window, cx);
                                     assert!(this.plugins.market);
                                     this.plugins.detail = Some(Kind::Word);
                                     this.plugins.review = Some((Kind::Word, Change::Install));
@@ -953,9 +962,15 @@ fn production_plugin_smoke() {
                                     }
                                     let stamp = this.stamp(cx).unwrap();
                                     this.open_day(stamp, window, cx);
-                                    let id =
-                                        this.daily_preferences.note_for_date(stamp.date).unwrap();
-                                    assert_eq!(this.active_note(), Some(&id));
+                                }
+                                8 => {
+                                    let id = this
+                                        .daily_preferences
+                                        .note_for_date(this.plugins.date)
+                                        .unwrap();
+                                    if this.active_note() != Some(&id) {
+                                        return;
+                                    }
                                     assert!(root.join(id.as_path()).is_file());
                                     this.change_plugin(Kind::Calendar, Change::Disable, window, cx);
                                     assert!(this.plugins.current.is_none());

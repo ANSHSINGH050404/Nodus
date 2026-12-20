@@ -33,7 +33,6 @@ enum Filter {
     Planning,
     Statistics,
     Installed,
-    Updates,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FilterTasks {

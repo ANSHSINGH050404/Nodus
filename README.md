@@ -143,7 +143,8 @@ The six bundled plugins work offline. Nodus does not load third-party code.
 For Tasks, Kanban and Advanced Templates, choose **Enable edits here** to
 change the active note. Changes use normal undo, recovery and autosave.
 Note tools support editable notes up to 80 KiB outside split mode. Word Count
-and Writing Prompt include optional local updates with pin and rollback controls.
+and Writing Prompt offer display options in their plugin details: character counts
+and a rotation of three or six prompts.
 
 ### Markdown template extensions
 
