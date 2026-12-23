@@ -4,6 +4,8 @@
 //! and produces an immutable tree plus the list of Markdown notes. Nothing in
 //! this module writes to the workspace.
 
+pub mod attachments;
+pub mod capture;
 mod fs;
 pub(crate) mod import;
 mod lease;

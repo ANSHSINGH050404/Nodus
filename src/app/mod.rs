@@ -2,8 +2,11 @@
 
 pub mod actions;
 pub mod assets;
+mod attachments;
 mod backup_view;
 mod bookmarks_view;
+#[cfg(windows)]
+mod clipboard;
 mod command_palette;
 pub mod components;
 mod daily_view;
@@ -37,6 +40,7 @@ pub mod text_field;
 pub mod theme;
 mod theme_picker;
 mod typography;
+mod writing;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -171,6 +175,9 @@ pub struct NodusRoot {
     pub open_tabs: Vec<TabItem>,
     pub pane_tabs: PaneTabs,
     pub history: NavigationHistory,
+    closed_tabs: Vec<writing::ClosedTab>,
+    writing_job: Option<u64>,
+    writing_barriers: Vec<async_channel::Receiver<()>>,
     pub reading_callouts: HashMap<(NoteId, u64, usize, usize), bool>,
     pub reading_find_active: Option<usize>,
     pub live_preview: bool,
@@ -467,6 +474,9 @@ impl NodusRoot {
             open_tabs: Vec::new(),
             pane_tabs: PaneTabs::new(),
             history: NavigationHistory::new(),
+            closed_tabs: Vec::new(),
+            writing_job: None,
+            writing_barriers: Vec::new(),
             reading_callouts: HashMap::new(),
             reading_find_active: None,
             live_preview: false,
@@ -608,6 +618,18 @@ impl NodusRoot {
         let close_handle = cx.entity();
         window.on_window_should_close(cx, move |_, cx| {
             close_handle.update(cx, |this, cx| {
+                if this
+                    .writing_barriers
+                    .iter()
+                    .any(|barrier| !barrier.is_closed())
+                {
+                    this.push_toast(
+                        ToastKind::Info,
+                        "Finishing a file operation. Try closing again in a moment.",
+                        cx,
+                    );
+                    return false;
+                }
                 if !this.save_all_for_backup(cx) {
                     return false;
                 }
@@ -623,6 +645,11 @@ impl NodusRoot {
             })
         });
         cx.on_app_quit(|this, cx| {
+            // GPUI gives quit futures only 100 ms. Drain already-posted disk
+            // workers here so accepted captures finish before process exit.
+            for barrier in this.writing_barriers.drain(..) {
+                let _ = barrier.recv_blocking();
+            }
             let notes: Vec<_> = this
                 .open_tabs
                 .iter()
@@ -1728,10 +1755,8 @@ impl NodusRoot {
                 });
                 let edited_note = note.clone();
                 let editor_subscription =
-                    cx.subscribe(&editor, move |this, _, event: &EditorEvent, cx| {
-                        if matches!(event, EditorEvent::Edited) {
-                            this.schedule_autosave(edited_note.clone(), cx);
-                        }
+                    cx.subscribe(&editor, move |this, editor, event: &EditorEvent, cx| {
+                        this.handle_editor_event(&edited_note, &editor, event, cx);
                     });
                 let note_tab = NoteTab {
                     note: note.clone(),
@@ -1867,6 +1892,38 @@ impl NodusRoot {
         if self.pane_tabs.contains(key).is_none()
             && let Some(idx) = self.open_tabs.iter().position(|t| &t.key() == key)
         {
+            let note = self.open_tabs[idx].note();
+            let position = note.and_then(|tab| {
+                tab.editor.as_ref().map(|entity| {
+                    let editor = entity.read(cx);
+                    crate::persistence::NotePosition {
+                        cursor: editor.cursor(),
+                        scroll_y: editor.scroll_position(),
+                        reading_scroll_y: -f32::from(tab.reading_scroll.offset().y),
+                        reading_anchor: tab.reading_scroll.anchor(),
+                        mode: Some(if tab.reading {
+                            EditorMode::Reading
+                        } else if editor.is_live_preview() {
+                            EditorMode::LivePreview
+                        } else {
+                            EditorMode::Source
+                        }),
+                        reading_lines: editor.reading_lines(),
+                    }
+                })
+            });
+            let live_preview = note
+                .and_then(|tab| tab.editor.as_ref())
+                .is_some_and(|editor| editor.read(cx).is_live_preview());
+            self.closed_tabs.push(writing::ClosedTab {
+                load: self.load_request,
+                key: key.clone(),
+                position,
+                live_preview,
+            });
+            if self.closed_tabs.len() > 20 {
+                self.closed_tabs.remove(0);
+            }
             self.open_tabs.remove(idx);
             if let Some(note) = key.note()
                 && let Some(runtime) = &self.runtime
@@ -2035,39 +2092,21 @@ impl NodusRoot {
             self.capture_code_range(value.trim(), window, cx);
             return;
         }
+        if let ModalKind::InsertLink { selection } = modal {
+            self.submit_insert_link(selection, value.trim(), window, cx);
+            return;
+        }
+        if let ModalKind::ExtractNote { selection } = modal {
+            self.submit_extract_note(selection, value.trim(), window, cx);
+            return;
+        }
         if matches!(modal, ModalKind::QuickCapture) {
-            let body = value.trim();
-            if body.is_empty() {
+            let body = value.as_str();
+            if body.trim().is_empty() {
                 self.push_toast(ToastKind::Error, "Capture text cannot be empty", cx);
                 return;
             }
-            let Some(runtime) = &mut self.runtime else {
-                return;
-            };
-            let root = runtime.workspace.root().to_path_buf();
-            let inbox = root.join("Inbox");
-            let contents = format!("# Capture\n\n{body}\n");
-            let result = std::fs::create_dir_all(&inbox)
-                .map_err(anyhow::Error::from)
-                .and_then(|_| {
-                    create_note_with_contents(&root, Path::new("Inbox"), "Capture", &contents)
-                });
-            match result {
-                Ok(note) => {
-                    runtime.add_note(note.clone(), &contents);
-                    if let Ok(workspace) = runtime.workspace.refresh() {
-                        runtime.workspace = workspace;
-                    }
-                    self.dismiss_modal(window, cx);
-                    self.open_note(note, true, window, cx);
-                    self.push_toast(ToastKind::Success, "Captured to Inbox", cx);
-                }
-                Err(error) => self.push_toast(
-                    ToastKind::Error,
-                    format!("Could not capture note: {error}"),
-                    cx,
-                ),
-            }
+            self.submit_quick_capture(body.to_owned(), window, cx);
             return;
         }
         if let ModalKind::CreateWorkspaceName { parent } = modal {
@@ -3079,6 +3118,24 @@ impl NodusRoot {
         };
         let root = runtime.workspace.root().to_owned();
         let paths = paths.paths().to_vec();
+        if !paths.is_empty()
+            && paths
+                .iter()
+                .all(|path| crate::workspace::attachments::is_supported_image(path))
+        {
+            if let Some(note) = self.active_note().cloned()
+                && let Some(editor) = self.editor_for_tab_key(&TabKey::Note(note.clone()))
+            {
+                self.attach_images(&note, &editor, paths, None, cx);
+            } else {
+                self.push_toast(
+                    ToastKind::Info,
+                    "Open an editable note to attach images",
+                    cx,
+                );
+            }
+            return;
+        }
         self.drop_request = self.drop_request.wrapping_add(1);
         let request = self.drop_request;
         cx.spawn(async move |weak, cx| {
@@ -3229,10 +3286,8 @@ impl NodusRoot {
                         if let Some(editor) = &tab.editor {
                             tab.editor_subscription = Some(cx.subscribe(
                                 editor,
-                                move |this, _, event: &EditorEvent, cx| {
-                                    if matches!(event, EditorEvent::Edited) {
-                                        this.schedule_autosave(note.clone(), cx);
-                                    }
+                                move |this, editor, event: &EditorEvent, cx| {
+                                    this.handle_editor_event(&note, &editor, event, cx);
                                 },
                             ));
                         }
@@ -3391,17 +3446,22 @@ impl NodusRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(tab) = self.active_tab_item_mut()
-            && let Some(note_tab) = tab.note_mut()
+        let Some(tab) = self.active_tab_item().and_then(TabItem::note) else {
+            return;
+        };
+        let view = if !tab.reading {
+            EditorMode::Reading
+        } else if preserve_live_preview
+            && tab
+                .editor
+                .as_ref()
+                .is_some_and(|editor| editor.read(cx).is_live_preview())
         {
-            note_tab.reading = !note_tab.reading;
-            if !note_tab.reading && !preserve_live_preview {
-                self.apply_live_preview(false, cx);
-            }
-            self.focus_active_editor(window, cx);
-            self.save_session_state(cx);
-            cx.notify();
-        }
+            EditorMode::LivePreview
+        } else {
+            EditorMode::Source
+        };
+        self.select_document_view(view, window, cx);
     }
 
     fn apply_live_preview(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -3421,21 +3481,20 @@ impl NodusRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(tab) = self.active_tab_item_mut().and_then(|tab| tab.note_mut()) else {
+        let Some(tab) = self.active_tab_item().and_then(TabItem::note) else {
             return;
         };
-        let enabled = tab.reading
+        let view = if tab.reading
             || !tab
                 .editor
                 .as_ref()
-                .is_some_and(|editor| editor.read(cx).is_live_preview());
-        if let Some(tab) = self.active_tab_item_mut().and_then(|tab| tab.note_mut()) {
-            tab.reading = false;
-        }
-        self.apply_live_preview(enabled, cx);
-        self.focus_active_editor(window, cx);
-        self.save_session_state(cx);
-        cx.notify();
+                .is_some_and(|editor| editor.read(cx).is_live_preview())
+        {
+            EditorMode::LivePreview
+        } else {
+            EditorMode::Source
+        };
+        self.select_document_view(view, window, cx);
     }
 
     pub fn open_daily_note(&mut self, _: &DailyNote, window: &mut Window, cx: &mut Context<Self>) {
@@ -4088,6 +4147,9 @@ impl Render for NodusRoot {
         {
             window.focus(&self.focus_handle);
         }
+        if self.popup_menu.is_some() && !self.popup_focus.is_focused(window) {
+            window.focus(&self.popup_focus);
+        }
         if self.modal.is_some()
             && self.modal_field.is_none()
             && !self.modal_focus.contains_focused(window, cx)
@@ -4135,6 +4197,11 @@ impl Render for NodusRoot {
             .on_action(cx.listener(Self::create_workspace_action))
             .on_action(cx.listener(Self::refresh_workspace))
             .on_action(cx.listener(Self::open_new_note_modal))
+            .on_action(cx.listener(Self::insert_link_action))
+            .on_action(cx.listener(Self::attach_image_action))
+            .on_action(cx.listener(Self::insert_template_action))
+            .on_action(cx.listener(Self::extract_selection_action))
+            .on_action(cx.listener(Self::reopen_closed_tab))
             .on_action(cx.listener(Self::open_quick_switcher))
             .on_action(cx.listener(Self::open_search_panel))
             .on_action(cx.listener(Self::open_quick_capture))
@@ -4605,7 +4672,7 @@ impl NodusRoot {
                                                             self.theme.muted
                                                         },
                                                     ))
-                                                    .when(active && !compact, |el| el.child(label))
+                                                    .when(!compact, |el| el.child(label))
                                                     .on_click(cx.listener(
                                                         move |this, _, window, cx| {
                                                             if let Some(pane) = pane {
@@ -5577,6 +5644,7 @@ impl NodusRoot {
         let Some(editor) = note_tab.editor.as_ref() else {
             return std::rc::Rc::new(crate::markdown::reading::ReadingDocument {
                 blocks: Vec::new(),
+                source_offsets: Vec::new(),
                 truncated: false,
                 next_line: 0,
             });
@@ -5932,7 +6000,7 @@ impl NodusRoot {
                 "Missing on disk - text retained in Recovery and Trash".into()
             }
             Some(TabItem::Note(nt)) if nt.reading => {
-                "Reading mode · read-only · Esc or Ctrl/Cmd+E to edit".into()
+                "Reading mode · Esc or Ctrl/Cmd+E to edit text".into()
             }
             Some(TabItem::Note(nt)) => {
                 let editor = nt.editor.as_ref().map(|e| e.read(cx));
@@ -6037,6 +6105,10 @@ impl NodusRoot {
             match modal {
                 ModalKind::Backups => self.render_backups(cx),
                 ModalKind::BackupPreview { source, name, files, bytes, comparison } => self.render_backup_preview(source, name, files, bytes, comparison, cx),
+                ModalKind::InsertLink { .. } => self.render_prompt_dialog(
+                    "Insert link", "Link the selected text to a URL or local Markdown path.".into(), "Insert", cx),
+                ModalKind::ExtractNote { .. } => self.render_prompt_dialog(
+                    "Extract into note", "Create a note in the same folder and replace the selection with a WikiLink. Undo keeps the new note.".into(), "Extract", cx),
                 ModalKind::NewNote { parent } => self.render_prompt_dialog(
                     "New Note",
                     format!(
@@ -6171,7 +6243,7 @@ impl NodusRoot {
                     contents,
                     expected_current,
                 } => self.render_history_preview(note, snapshot, contents, expected_current, cx),
-                ModalKind::TemplatePicker => self.render_template_picker(cx),
+                ModalKind::TemplatePicker | ModalKind::InsertTemplate { .. } => self.render_template_picker(cx),
                 ModalKind::DeveloperWorkspace => self.render_developer_workspace(cx),
                 ModalKind::CodeCapture => self.render_prompt_dialog(
                     "Capture Code Range",
@@ -6715,7 +6787,11 @@ impl NodusRoot {
                     self.theme,
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.create_from_template(template.clone(), window, cx);
+                    if let Some(ModalKind::InsertTemplate { selection }) = this.modal.clone() {
+                        this.insert_selected_template(selection, &template, window, cx);
+                    } else {
+                        this.create_from_template(template.clone(), window, cx);
+                    }
                 })),
             );
         }
@@ -7063,6 +7139,15 @@ impl NodusRoot {
                 "Find & edit",
                 &[
                     ("Ctrl/Cmd + F", "Find in note or Reading view"),
+                    ("Ctrl/Cmd + K", "Insert a Markdown link"),
+                    ("Shift + F10", "Open editor menu"),
+                    ("Shift + arrows / Home / End", "Extend the selection"),
+                    ("[[", "Complete a WikiLink or heading"),
+                    (
+                        "/ on an empty line",
+                        "Insert a Markdown structure or template",
+                    ),
+                    ("Ctrl/Cmd + Shift + T", "Reopen a closed tab"),
                     (replace, "Find and replace in note (not Reading view)"),
                     ("Ctrl/Cmd + Z / Shift + Z", "Undo / redo"),
                     ("Ctrl/Cmd + Backspace", "Delete previous word"),
@@ -7324,6 +7409,11 @@ pub fn run() {
     let persisted = PersistedState::load();
     crate::diagnostics::record_timing("state_load", load_started.elapsed(), None);
 
+    run_with_state(persisted);
+}
+
+/// Launch with an explicit state file, for development with disposable workspaces.
+pub fn run_with_state(persisted: PersistedState) {
     let app = gpui::Application::new().with_assets(NodusAssets);
     app.run(move |cx: &mut App| {
         bind_default_keys(cx);
@@ -7348,6 +7438,8 @@ fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("secondary-,", OpenSettings, None),
         KeyBinding::new("secondary-shift-m", OpenBookmarks, None),
         KeyBinding::new("secondary-n", NewNote, None),
+        KeyBinding::new("secondary-k", InsertLink, Some("NodusEditor")),
+        KeyBinding::new("secondary-shift-t", ReopenClosedTab, None),
         KeyBinding::new("secondary-shift-n", NewFolder, None),
         KeyBinding::new("secondary-s", Save, None),
         KeyBinding::new("secondary-shift-c", QuickCapture, None),
@@ -7386,6 +7478,9 @@ fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("secondary-1", FocusPrimary, None),
         KeyBinding::new("secondary-2", FocusSecondary, None),
         // Source editor bindings (active when the editor has focus).
+        KeyBinding::new("shift-f10", EditorContextMenu, Some("NodusEditor")),
+        KeyBinding::new("tab", EditorAcceptSuggestion, Some("NodusEditor")),
+        KeyBinding::new("escape", EditorDismissSuggestion, Some("NodusEditor")),
         KeyBinding::new("secondary-z", EditorUndo, Some("NodusEditor")),
         KeyBinding::new("secondary-z", EditorUndo, Some("NodusRoot")),
         KeyBinding::new("secondary-shift-z", EditorRedo, Some("NodusRoot")),
@@ -7404,6 +7499,12 @@ fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("down", EditorMoveDown, Some("NodusEditor")),
         KeyBinding::new("home", EditorMoveHome, Some("NodusEditor")),
         KeyBinding::new("end", EditorMoveEnd, Some("NodusEditor")),
+        KeyBinding::new("shift-left", EditorSelectLeft, Some("NodusEditor")),
+        KeyBinding::new("shift-right", EditorSelectRight, Some("NodusEditor")),
+        KeyBinding::new("shift-up", EditorSelectUp, Some("NodusEditor")),
+        KeyBinding::new("shift-down", EditorSelectDown, Some("NodusEditor")),
+        KeyBinding::new("shift-home", EditorSelectHome, Some("NodusEditor")),
+        KeyBinding::new("shift-end", EditorSelectEnd, Some("NodusEditor")),
         KeyBinding::new("secondary-a", EditorSelectAll, Some("NodusEditor")),
         KeyBinding::new("backspace", EditorBackspace, Some("NodusEditor")),
         KeyBinding::new(
@@ -7440,6 +7541,32 @@ fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("secondary-h", ReplaceInNote, None),
         KeyBinding::new("secondary-g", ToggleGraph, None),
         KeyBinding::new("secondary-t", SetTheme, None),
+        KeyBinding::new(
+            "secondary-shift-left",
+            EditorSelectWordLeft,
+            Some("NodusEditor"),
+        ),
+        KeyBinding::new(
+            "secondary-shift-right",
+            EditorSelectWordRight,
+            Some("NodusEditor"),
+        ),
+        KeyBinding::new(
+            "secondary-home",
+            EditorMoveDocumentStart,
+            Some("NodusEditor"),
+        ),
+        KeyBinding::new("secondary-end", EditorMoveDocumentEnd, Some("NodusEditor")),
+        KeyBinding::new(
+            "secondary-shift-home",
+            EditorSelectDocumentStart,
+            Some("NodusEditor"),
+        ),
+        KeyBinding::new(
+            "secondary-shift-end",
+            EditorSelectDocumentEnd,
+            Some("NodusEditor"),
+        ),
         KeyBinding::new("secondary-left", EditorMoveWordLeft, Some("NodusEditor")),
         KeyBinding::new("secondary-right", EditorMoveWordRight, Some("NodusEditor")),
     ]);
@@ -7451,8 +7578,36 @@ fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("secondary-alt-f", ReplaceInNote, None),
         KeyBinding::new("secondary-alt-g", ToggleGraph, None),
         KeyBinding::new("secondary-alt-t", SetTheme, None),
+        KeyBinding::new("alt-shift-left", EditorSelectWordLeft, Some("NodusEditor")),
+        KeyBinding::new(
+            "alt-shift-right",
+            EditorSelectWordRight,
+            Some("NodusEditor"),
+        ),
         KeyBinding::new("alt-left", EditorMoveWordLeft, Some("NodusEditor")),
         KeyBinding::new("alt-right", EditorMoveWordRight, Some("NodusEditor")),
+        KeyBinding::new("secondary-up", EditorMoveDocumentStart, Some("NodusEditor")),
+        KeyBinding::new("secondary-down", EditorMoveDocumentEnd, Some("NodusEditor")),
+        KeyBinding::new(
+            "secondary-shift-up",
+            EditorSelectDocumentStart,
+            Some("NodusEditor"),
+        ),
+        KeyBinding::new(
+            "secondary-shift-down",
+            EditorSelectDocumentEnd,
+            Some("NodusEditor"),
+        ),
+        KeyBinding::new(
+            "secondary-shift-left",
+            EditorSelectHome,
+            Some("NodusEditor"),
+        ),
+        KeyBinding::new(
+            "secondary-shift-right",
+            EditorSelectEnd,
+            Some("NodusEditor"),
+        ),
         KeyBinding::new("secondary-left", EditorMoveHome, Some("NodusEditor")),
         KeyBinding::new("secondary-right", EditorMoveEnd, Some("NodusEditor")),
     ]);

@@ -6,7 +6,7 @@ use super::{HighlightedLine, State};
 use crate::notes::lines::LineOffsets;
 
 struct CachedLine {
-    source: String,
+    source: Arc<String>,
     highlighted: HighlightedLine,
     after: State,
 }
@@ -15,7 +15,7 @@ impl CachedLine {
     fn parse(source: &str, index: usize, state: &mut State) -> Self {
         let highlighted = state.line(source.strip_suffix('\r').unwrap_or(source), index);
         Self {
-            source: source.into(),
+            source: Arc::new(source.into()),
             highlighted,
             after: state.clone(),
         }
@@ -68,6 +68,12 @@ impl HighlightCache {
         self.reparsed
     }
 
+    /// Share immutable source lines with background readers. A later edit
+    /// copies only the changed line while a reader still holds it.
+    pub fn source_snapshot(&self) -> Vec<Arc<String>> {
+        self.lines.iter().map(|line| line.source.clone()).collect()
+    }
+
     /// Source comparison scans borrowed line slices. Only changed or
     /// state-dependent lines allocate source strings and highlighted spans.
     pub fn update(&mut self, source: &str) -> LineChange {
@@ -76,7 +82,7 @@ impl HighlightCache {
             .lines
             .iter()
             .zip(&incoming)
-            .take_while(|(old, new)| old.source == **new)
+            .take_while(|(old, new)| old.source.as_str() == **new)
             .count();
         self.reparsed = 0;
         if prefix == self.lines.len() && prefix == incoming.len() {
@@ -89,7 +95,7 @@ impl HighlightCache {
             .iter()
             .rev()
             .zip(incoming[prefix..].iter().rev())
-            .take_while(|(old, new)| old.source == **new)
+            .take_while(|(old, new)| old.source.as_str() == **new)
             .count();
         let old_tail = self.lines.len() - suffix;
         let new_tail = incoming.len() - suffix;
@@ -156,7 +162,7 @@ impl HighlightCache {
         let new_tail;
         if first == last && !inserted.contains('\n') {
             let line = &mut self.lines[first];
-            line.source.replace_range(local_start..local_end, inserted);
+            Arc::make_mut(&mut line.source).replace_range(local_start..local_end, inserted);
             line.highlighted = state.line(
                 line.source.strip_suffix('\r').unwrap_or(&line.source),
                 first,
@@ -203,6 +209,32 @@ impl HighlightCache {
 mod tests {
     use super::*;
     use crate::markdown::highlight::highlight_document;
+
+    #[test]
+    fn background_readers_keep_their_source_after_subsequent_edits() {
+        let source = "# Heading\r\nA café 🙂\r\n\r\nLast line";
+        let mut cache = HighlightCache::new(source);
+        let snapshot = cache.source_snapshot();
+        let at = source.find("café").unwrap();
+        cache.apply_edit(at..at + "café".len(), "new text");
+        assert_eq!(
+            snapshot
+                .iter()
+                .map(|line| line.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            source
+        );
+        let updated = cache.source_snapshot();
+        assert_eq!(
+            updated
+                .iter()
+                .map(|line| line.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            "# Heading\r\nA new text 🙂\r\n\r\nLast line"
+        );
+    }
 
     fn same_as_full(cache: &HighlightCache, source: &str) {
         let full = highlight_document(source);

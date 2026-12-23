@@ -4,6 +4,7 @@ use gpui::{ClipboardItem, KeyDownEvent, Pixels, Point, anchored, deferred};
 #[derive(Clone)]
 pub(super) enum MenuTarget {
     Entry { path: PathBuf, kind: FileKind },
+    Editor { note: NoteId },
     App,
     Tools,
 }
@@ -15,8 +16,29 @@ pub(super) struct PopupMenu {
     selected: usize,
 }
 
+impl PopupMenu {
+    pub(super) fn editor(note: NoteId, position: Point<Pixels>) -> Self {
+        Self {
+            target: MenuTarget::Editor { note },
+            position,
+            selected: 0,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum MenuAction {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    Bold,
+    Italic,
+    InlineCode,
+    InsertLink,
+    ExtractSelection,
+    AttachImage,
     Tags,
     Graph,
     Bookmarks,
@@ -37,6 +59,23 @@ enum MenuAction {
 impl MenuTarget {
     fn actions(&self) -> Vec<(MenuAction, &'static str, &'static str)> {
         match self {
+            Self::Editor { .. } => vec![
+                (MenuAction::Undo, "refresh", "Undo"),
+                (MenuAction::Redo, "refresh", "Redo"),
+                (MenuAction::Cut, "edit", "Cut"),
+                (MenuAction::Copy, "copy", "Copy"),
+                (MenuAction::Paste, "clipboard-copy", "Paste"),
+                (MenuAction::Bold, "edit", "Bold"),
+                (MenuAction::Italic, "edit", "Italic"),
+                (MenuAction::InlineCode, "code", "Inline code"),
+                (MenuAction::InsertLink, "link", "Insert link…"),
+                (
+                    MenuAction::ExtractSelection,
+                    "file-text",
+                    "Extract into note…",
+                ),
+                (MenuAction::AttachImage, "file-text", "Attach image…"),
+            ],
             Self::Entry { kind, .. } => {
                 let mut actions = Vec::new();
                 if *kind == FileKind::Folder {
@@ -86,15 +125,41 @@ impl NodusRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(note) = self.active_tab_item_mut().and_then(|tab| tab.note_mut()) else {
+        let Some(note) = self.active_tab_item_mut().and_then(TabItem::note_mut) else {
             return;
         };
+        let entering_reading = !note.reading && view == EditorMode::Reading;
+        let leaving_reading = note.reading && view != EditorMode::Reading;
+        if let Some(editor) = note.editor.clone() {
+            if entering_reading {
+                let editor = editor.read(cx);
+                let block = editor.reading_block_for_offset(editor.cursor());
+                note.reading_scroll.scroll_to_top_of_item(block);
+            } else if leaving_reading {
+                let top = note.reading_scroll.top_item();
+                editor.update(cx, |editor, cx| {
+                    let current = editor.reading_block_for_offset(editor.cursor());
+                    if current != top {
+                        let offset = editor
+                            .reading_document()
+                            .source_offsets
+                            .get(top)
+                            .copied()
+                            .unwrap_or(0);
+                        editor.reveal_source_offset(offset, cx);
+                    }
+                });
+            }
+        }
         note.reading = view == EditorMode::Reading;
-        self.apply_live_preview(view == EditorMode::LivePreview, cx);
+        if view != EditorMode::Reading {
+            self.apply_live_preview(view == EditorMode::LivePreview, cx);
+        }
         self.focus_active_editor(window, cx);
         self.save_session_state(cx);
         cx.notify();
     }
+
     pub(super) fn open_popup_menu(
         &mut self,
         target: MenuTarget,
@@ -230,6 +295,15 @@ impl NodusRoot {
                                     .child(div().flex_1().min_w_0().child(label))
                                     .when_some(
                                         match action {
+                                            MenuAction::Undo => Some("Ctrl/Cmd+Z"),
+                                            MenuAction::Redo => Some("Ctrl/Cmd+Shift+Z"),
+                                            MenuAction::Cut => Some("Ctrl/Cmd+X"),
+                                            MenuAction::Copy => Some("Ctrl/Cmd+C"),
+                                            MenuAction::Paste => Some("Ctrl/Cmd+V"),
+                                            MenuAction::Bold => Some("Ctrl/Cmd+B"),
+                                            MenuAction::Italic => Some("Ctrl/Cmd+I"),
+                                            MenuAction::InlineCode => Some("Ctrl/Cmd+`"),
+                                            MenuAction::InsertLink => Some("Ctrl/Cmd+K"),
                                             MenuAction::Commands => Some("Ctrl/Cmd+Shift+P"),
                                             MenuAction::Theme => {
                                                 Some(if cfg!(target_os = "macos") {
@@ -281,6 +355,12 @@ impl NodusRoot {
         if self.modal.is_some() || self.scanning {
             return;
         }
+        if let MenuTarget::Editor { note } = &menu.target {
+            if !self.editor_can_write(note) {
+                return;
+            }
+            self.pane_tabs.focus_key(&TabKey::Note(note.clone()));
+        }
         self.focus_active_editor(window, cx);
         if let MenuTarget::Entry { path, .. } = menu.target {
             if !self
@@ -294,6 +374,19 @@ impl NodusRoot {
             self.selected_entry = Some(path);
         }
         match action {
+            MenuAction::Undo => window.dispatch_action(Box::new(EditorUndo), cx),
+            MenuAction::Redo => window.dispatch_action(Box::new(EditorRedo), cx),
+            MenuAction::Cut => window.dispatch_action(Box::new(EditorCut), cx),
+            MenuAction::Copy => window.dispatch_action(Box::new(EditorCopy), cx),
+            MenuAction::Paste => window.dispatch_action(Box::new(EditorPaste), cx),
+            MenuAction::Bold => window.dispatch_action(Box::new(EditorToggleBold), cx),
+            MenuAction::Italic => window.dispatch_action(Box::new(EditorToggleItalic), cx),
+            MenuAction::InlineCode => window.dispatch_action(Box::new(EditorToggleCode), cx),
+            MenuAction::InsertLink => self.insert_link_action(&InsertLink, window, cx),
+            MenuAction::ExtractSelection => {
+                self.extract_selection_action(&ExtractSelection, window, cx)
+            }
+            MenuAction::AttachImage => self.attach_image_action(&AttachImage, window, cx),
             MenuAction::Tags => self.show_tags(window, cx),
             MenuAction::Graph => self.toggle_graph(&ToggleGraph, window, cx),
             MenuAction::Bookmarks => self.show_bookmarks(window, cx),

@@ -5,6 +5,9 @@
 //! (undo, redo, indent, toggles) are bound as actions. Every mutation emits
 //! [`EditorEvent::Edited`] so the shell can autosave and re-index.
 
+#[path = "editor_writing.rs"]
+mod writing;
+
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -30,6 +33,14 @@ use gpui::{
 #[derive(Clone, Debug)]
 pub enum EditorEvent {
     Edited,
+    Suggest(crate::notes::writing::Request),
+    CreateLinkedNote {
+        title: String,
+        request: crate::notes::writing::Request,
+        revision: u64,
+    },
+    PasteImage(gpui::Image),
+    ContextMenu(Point<Pixels>),
 }
 
 impl EventEmitter<EditorEvent> for NoteEditor {}
@@ -88,6 +99,7 @@ pub struct NoteEditor {
     find_matches: Arc<Vec<Range<usize>>>,
     find_cache: crate::search::find::FindCache,
     find_active: Option<usize>,
+    writing: writing::State,
 }
 
 impl Focusable for NoteEditor {
@@ -166,6 +178,7 @@ impl NoteEditor {
             find_matches: Arc::default(),
             find_cache: Default::default(),
             find_active: None,
+            writing: Default::default(),
         }
     }
 
@@ -398,6 +411,10 @@ impl NoteEditor {
         self.buffer.text()
     }
 
+    pub(crate) fn source_snapshot(&self) -> Vec<Arc<String>> {
+        self.highlighted.source_snapshot()
+    }
+
     pub fn is_live_preview(&self) -> bool {
         self.live_preview
     }
@@ -440,6 +457,18 @@ impl NoteEditor {
 
     pub(super) fn mark_saved_if_revision(&mut self, revision: u64) -> bool {
         !self.is_composing() && self.buffer.mark_saved_if_revision(revision)
+    }
+
+    pub(crate) fn reading_block_for_offset(&self, offset: usize) -> usize {
+        self.reading_cache
+            .block_for_offset(self.text(), self.revision(), offset)
+    }
+
+    pub(crate) fn reveal_source_offset(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.buffer.set_cursor(offset);
+        self.scroll_target = Some(ScrollTarget::Line(self.buffer.line_col(self.cursor()).0));
+        self.dismiss_writing(cx);
+        cx.notify();
     }
 
     pub fn reading_document(&self) -> Rc<crate::markdown::reading::ReadingDocument> {
@@ -908,6 +937,7 @@ impl NoteEditor {
         }
         cx.notify();
         cx.emit(EditorEvent::Edited);
+        self.update_writing_request(cx);
     }
 
     fn invalidate_measurements(&mut self, change: LineChange) {
@@ -970,9 +1000,12 @@ impl NoteEditor {
     fn insert_newline(
         &mut self,
         _: &EditorInsertNewline,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.accept_writing(window, cx) {
+            return;
+        }
         self.buffer.insert_newline();
         self.note_edited(cx);
     }
@@ -1008,20 +1041,28 @@ impl NoteEditor {
     }
 
     fn move_left(&mut self, _: &EditorMoveLeft, _window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_writing(cx);
         self.buffer.move_left();
         cx.notify();
     }
 
     fn move_right(&mut self, _: &EditorMoveRight, _window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_writing(cx);
         self.buffer.move_right();
         cx.notify();
     }
 
     fn move_up(&mut self, _: &EditorMoveUp, window: &mut Window, cx: &mut Context<Self>) {
+        if self.move_writing_selection(false, cx) {
+            return;
+        }
         self.move_vertical(false, window, cx);
     }
 
     fn move_down(&mut self, _: &EditorMoveDown, window: &mut Window, cx: &mut Context<Self>) {
+        if self.move_writing_selection(true, cx) {
+            return;
+        }
         self.move_vertical(true, window, cx);
     }
 
@@ -1044,6 +1085,7 @@ impl NoteEditor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_writing(cx);
         self.buffer.move_word_left();
         cx.notify();
     }
@@ -1054,17 +1096,87 @@ impl NoteEditor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_writing(cx);
         self.buffer.move_word_right();
         cx.notify();
     }
 
     fn move_home(&mut self, _: &EditorMoveHome, _window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_writing(cx);
         self.buffer.move_home();
         cx.notify();
     }
 
     fn move_end(&mut self, _: &EditorMoveEnd, _window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_writing(cx);
         self.buffer.move_end();
+        cx.notify();
+    }
+
+    fn extend_selection(&mut self, movement: impl FnOnce(&mut Self)) {
+        let selection = self.buffer.selection();
+        let anchor = if self.buffer.selection_reversed() {
+            selection.end
+        } else {
+            selection.start
+        };
+        self.buffer.set_cursor(self.buffer.cursor());
+        movement(self);
+        self.buffer.select(anchor, self.buffer.cursor());
+    }
+
+    fn select_left(&mut self, _: &EditorSelectLeft, _window: &mut Window, cx: &mut Context<Self>) {
+        self.extend_selection(|this| this.buffer.move_left());
+        cx.notify();
+    }
+
+    fn select_right(
+        &mut self,
+        _: &EditorSelectRight,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.extend_selection(|this| this.buffer.move_right());
+        cx.notify();
+    }
+
+    fn select_up(&mut self, _: &EditorSelectUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.extend_selection(|this| this.move_vertical(false, window, cx));
+        cx.notify();
+    }
+
+    fn select_down(&mut self, _: &EditorSelectDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.extend_selection(|this| this.move_vertical(true, window, cx));
+        cx.notify();
+    }
+
+    fn select_home(&mut self, _: &EditorSelectHome, _window: &mut Window, cx: &mut Context<Self>) {
+        self.extend_selection(|this| this.buffer.move_home());
+        cx.notify();
+    }
+
+    fn select_end(&mut self, _: &EditorSelectEnd, _window: &mut Window, cx: &mut Context<Self>) {
+        self.extend_selection(|this| this.buffer.move_end());
+        cx.notify();
+    }
+
+    fn select_word_left(
+        &mut self,
+        _: &EditorSelectWordLeft,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.extend_selection(|this| this.buffer.move_word_left());
+        cx.notify();
+    }
+
+    fn select_word_right(
+        &mut self,
+        _: &EditorSelectWordRight,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.extend_selection(|this| this.buffer.move_word_right());
         cx.notify();
     }
 
@@ -1102,9 +1214,23 @@ impl NoteEditor {
     }
 
     fn paste(&mut self, _: &EditorPaste, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.buffer.insert_text(&text);
-            self.note_edited(cx);
+        if let Some(item) = cx.read_from_clipboard() {
+            if let Some(image) = item.entries().iter().find_map(|entry| match entry {
+                gpui::ClipboardEntry::Image(image) => Some(image.clone()),
+                _ => None,
+            }) {
+                cx.emit(EditorEvent::PasteImage(image));
+                return;
+            }
+            if let Some(text) = item.text() {
+                self.buffer.insert_text(&text);
+                self.note_edited(cx);
+                return;
+            }
+        }
+        #[cfg(windows)]
+        if let Some(image) = crate::app::clipboard::bitmap_image() {
+            cx.emit(EditorEvent::PasteImage(image));
         }
     }
 
@@ -1162,17 +1288,27 @@ impl NoteEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_writing(cx);
         self.composition.clear();
         window.focus(&self.focus_handle);
         let byte = self.byte_for_point(window, event.position);
-        if event.modifiers.shift {
-            let anchor = self.drag_start.unwrap_or(self.buffer.cursor());
+        if event.click_count >= 3 {
+            self.buffer.select_line_at(byte);
+        } else if event.click_count == 2 {
+            self.buffer.select_word_at(byte);
+        } else if event.modifiers.shift {
+            let selection = self.buffer.selection();
+            let anchor = if self.buffer.selection_reversed() {
+                selection.end
+            } else {
+                selection.start
+            };
             self.buffer.select(anchor, byte);
         } else {
             self.drag_start = Some(byte);
             self.buffer.set_cursor(byte);
         }
-        self.drag_selecting = true;
+        self.drag_selecting = event.click_count == 1;
         cx.notify();
     }
 
@@ -1596,7 +1732,9 @@ impl Element for EditorTextElement {
 }
 
 impl Render for NoteEditor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let suggestions = self.render_writing_suggestions(window, cx);
+        let toolbar = self.render_selection_toolbar(window, cx);
         div()
             .id("note-editor")
             .w_full()
@@ -1607,6 +1745,26 @@ impl Render for NoteEditor {
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
             .overflow_hidden()
+            .on_action(cx.listener(|this, _: &EditorOpenWritingMenu, _, cx| {
+                let start = this.buffer.line_start(this.cursor());
+                let end = this.buffer.line_end(this.cursor());
+                let prefix = if this.text()[start..end].trim().is_empty() {
+                    "/"
+                } else if this.text().contains("\r\n") {
+                    "\r\n/"
+                } else {
+                    "\n/"
+                };
+                this.buffer.insert_text(prefix);
+                this.note_edited(cx);
+            }))
+            .on_action(cx.listener(|this, _: &EditorContextMenu, window, cx| {
+                let (position, height) = this.offset_position(this.cursor(), window);
+                cx.emit(EditorEvent::ContextMenu(point(
+                    position.x,
+                    position.y + height,
+                )));
+            }))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::insert_newline))
@@ -1621,8 +1779,36 @@ impl Render for NoteEditor {
             .on_action(cx.listener(Self::move_down))
             .on_action(cx.listener(Self::move_word_left))
             .on_action(cx.listener(Self::move_word_right))
+            .on_action(cx.listener(|this, _: &EditorMoveDocumentStart, _, cx| {
+                this.dismiss_writing(cx);
+                this.buffer.set_cursor(0);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &EditorMoveDocumentEnd, _, cx| {
+                this.dismiss_writing(cx);
+                this.buffer.set_cursor(this.buffer.len());
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &EditorSelectDocumentStart, _, cx| {
+                this.dismiss_writing(cx);
+                this.extend_selection(|this| this.buffer.set_cursor(0));
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &EditorSelectDocumentEnd, _, cx| {
+                this.dismiss_writing(cx);
+                this.extend_selection(|this| this.buffer.set_cursor(this.buffer.len()));
+                cx.notify();
+            }))
             .on_action(cx.listener(Self::move_home))
             .on_action(cx.listener(Self::move_end))
+            .on_action(cx.listener(Self::select_left))
+            .on_action(cx.listener(Self::select_right))
+            .on_action(cx.listener(Self::select_up))
+            .on_action(cx.listener(Self::select_down))
+            .on_action(cx.listener(Self::select_home))
+            .on_action(cx.listener(Self::select_end))
+            .on_action(cx.listener(Self::select_word_left))
+            .on_action(cx.listener(Self::select_word_right))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete_word_backward))
@@ -1630,6 +1816,24 @@ impl Render for NoteEditor {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
+            .on_action(cx.listener(|this, _: &EditorAcceptSuggestion, window, cx| {
+                if !this.accept_writing(window, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &EditorDismissSuggestion, _, cx| {
+                if !this.dismiss_writing(cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.dismiss_writing(cx);
+                    cx.emit(EditorEvent::ContextMenu(event.position));
+                    cx.stop_propagation();
+                }),
+            )
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -1662,6 +1866,8 @@ impl Render for NoteEditor {
                             }),
                     ),
             )
+            .children(toolbar)
+            .children(suggestions)
             .into_any_element()
     }
 }

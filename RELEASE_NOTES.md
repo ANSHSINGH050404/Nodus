@@ -1,3 +1,20 @@
+# Nodus 0.4.13
+
+This release combines the 0.4.11 editor, 0.4.12 linking and 0.4.13 capture milestones.
+
+- Native text selection, a selection toolbar, an editor menu, Markdown link insertion and reopening closed tabs.
+- Paragraph positioning across Reading and editing modes, with double-click-to-edit in Reading.
+- WikiLink and heading completion, linked note creation and extracting selected text into a note.
+- Image paste, image drop and a keyboard-accessible attachment picker.
+- Slash commands for Markdown structures and local templates.
+- Background Quick Capture with descriptive filenames and focus returned to the current note.
+
+Notes and attachments remain ordinary files. Undoing extraction preserves the created note. Late file-operation results preserve newer source edits.
+
+See [0.4.11](docs/releases/v0.4.11.md), [0.4.12](docs/releases/v0.4.12.md) and [0.4.13](docs/releases/v0.4.13.md) for the milestone details.
+
+The Windows installer is unsigned. The macOS app is ad-hoc signed without Apple notarization. Windows may show an unknown-publisher warning; macOS may block first launch. Verify downloads against their published SHA-256 checksums.
+
 # Nodus 0.4.5
 
 This release expands Reading view and makes split workspaces easier to organize.

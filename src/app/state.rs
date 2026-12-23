@@ -419,6 +419,12 @@ pub enum ModalKind {
     CreateWorkspaceName {
         parent: PathBuf,
     },
+    InsertLink {
+        selection: super::writing::Selection,
+    },
+    ExtractNote {
+        selection: super::writing::Selection,
+    },
     NewNote {
         parent: PathBuf,
     },
@@ -470,6 +476,9 @@ pub enum ModalKind {
         local_text: String,
     },
     TemplatePicker,
+    InsertTemplate {
+        selection: super::writing::Selection,
+    },
     DeveloperWorkspace,
     CodeCapture,
     ConfirmDropImport {

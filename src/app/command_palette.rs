@@ -10,6 +10,17 @@ use gpui::{AnyElement, Context, KeyDownEvent, Window, div, prelude::*, px};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Command {
+    InsertTemplate,
+    EditorMenu,
+    InsertLink,
+    ExtractSelection,
+    AttachImage,
+    ReopenClosedTab,
+    Bold,
+    Italic,
+    InlineCode,
+    InsertStructure,
+
     LoadMoreReading,
     Tags,
     Marketplace,
@@ -62,12 +73,22 @@ pub(super) enum Command {
 }
 
 impl Command {
-    pub(super) const ALL: [Command; 49] = [
+    pub(super) const ALL: [Command; 59] = [
         Command::NewNote,
         Command::SearchWorkspace,
         Command::Outline,
         Command::DailyNote,
         Command::QuickCapture,
+        Command::InsertTemplate,
+        Command::EditorMenu,
+        Command::InsertLink,
+        Command::ExtractSelection,
+        Command::AttachImage,
+        Command::ReopenClosedTab,
+        Command::Bold,
+        Command::Italic,
+        Command::InlineCode,
+        Command::InsertStructure,
         Command::ToggleGraph,
         Command::Tags,
         Command::ToggleGraphSound,
@@ -116,6 +137,18 @@ impl Command {
 
     pub(super) fn label(self) -> &'static str {
         match self {
+            Command::InsertTemplate => "Insert template into note",
+            Command::EditorMenu => "Open editor menu",
+
+            Command::InsertLink => "Insert link",
+            Command::ExtractSelection => "Extract selection into note",
+            Command::AttachImage => "Attach image",
+            Command::ReopenClosedTab => "Reopen closed tab",
+            Command::Bold => "Bold selection",
+            Command::Italic => "Italic selection",
+            Command::InlineCode => "Inline code selection",
+            Command::InsertStructure => "Insert Markdown structure",
+
             Command::Resume => "Resume my thinking",
             Command::Settings => "Settings",
             Command::Marketplace => "Plugin marketplace",
@@ -170,6 +203,18 @@ impl Command {
 
     pub(super) fn icon(self) -> &'static str {
         match self {
+            Command::InsertTemplate => "file-text",
+            Command::EditorMenu => "list",
+
+            Command::InsertLink => "link",
+            Command::ExtractSelection => "file-text",
+            Command::AttachImage => "file-text",
+            Command::ReopenClosedTab => "refresh",
+            Command::Bold => "edit",
+            Command::Italic => "edit",
+            Command::InlineCode => "code",
+            Command::InsertStructure => "plus",
+
             Command::Resume => "clock",
             Command::Settings => "settings",
             Command::Marketplace => "plugins",
@@ -226,6 +271,13 @@ impl Command {
     /// commands that are only reachable from the palette (or menus).
     pub(super) fn shortcut(self) -> Option<&'static str> {
         Some(match self {
+            Command::EditorMenu => "Shift+F10",
+            Command::InsertLink => "Ctrl/Cmd+K",
+            Command::ReopenClosedTab => "Ctrl/Cmd+Shift+T",
+            Command::Bold => "Ctrl/Cmd+B",
+            Command::Italic => "Ctrl/Cmd+I",
+            Command::InlineCode => "Ctrl/Cmd+`",
+
             Command::OpenWorkspace => "Ctrl/Cmd+O",
             Command::Settings => "Ctrl/Cmd+,",
             Command::Bookmarks => "Ctrl/Cmd+Shift+M",
@@ -291,6 +343,18 @@ impl Command {
     /// "preferences", "kanban", or "inbox" find the right command.
     fn keywords(self) -> &'static str {
         match self {
+            Command::InsertTemplate => "markdown snippet insert extension",
+            Command::EditorMenu => "context format cut copy paste right click",
+
+            Command::InsertLink => "url hyperlink markdown destination",
+            Command::ExtractSelection => "split selected paragraph new linked note",
+            Command::AttachImage => "paste screenshot picture attachment image",
+            Command::ReopenClosedTab => "restore recently closed note",
+            Command::Bold => "format strong markdown",
+            Command::Italic => "format emphasis markdown",
+            Command::InlineCode => "format monospace markdown",
+            Command::InsertStructure => "slash heading table callout code checklist template",
+
             Command::Resume => "session decisions context thinking",
             Command::Settings => "preferences options appearance font",
             Command::Marketplace => "extensions install enable manage plugins",
@@ -548,6 +612,27 @@ impl NodusRoot {
 
         self.dismiss_modal(window, cx);
         match command {
+            Command::InsertTemplate => self.insert_template_action(&InsertTemplate, window, cx),
+            Command::EditorMenu => {
+                self.dispatch_writing_action(Box::new(EditorContextMenu), window, cx)
+            }
+            Command::InsertLink => self.insert_link_action(&InsertLink, window, cx),
+            Command::ExtractSelection => {
+                self.extract_selection_action(&ExtractSelection, window, cx)
+            }
+            Command::AttachImage => self.attach_image_action(&AttachImage, window, cx),
+            Command::ReopenClosedTab => self.reopen_closed_tab(&ReopenClosedTab, window, cx),
+            Command::Bold => self.dispatch_writing_action(Box::new(EditorToggleBold), window, cx),
+            Command::Italic => {
+                self.dispatch_writing_action(Box::new(EditorToggleItalic), window, cx)
+            }
+            Command::InlineCode => {
+                self.dispatch_writing_action(Box::new(EditorToggleCode), window, cx)
+            }
+            Command::InsertStructure => {
+                self.dispatch_writing_action(Box::new(EditorOpenWritingMenu), window, cx)
+            }
+
             Command::Resume => self.open_resume(&OpenResume, window, cx),
             Command::Settings => self.show_settings(window, cx),
             Command::Marketplace => self.toggle_market(window, cx),

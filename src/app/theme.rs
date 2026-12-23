@@ -657,6 +657,10 @@ pub fn set_active(theme: Theme) {
 pub const READING_ESTIMATED_ROW_HEIGHT: f32 = 36.0;
 pub const READING_OVERDRAW: f32 = 240.0;
 
+/// Bounds for the transient editor suggestion menu.
+pub const WRITING_SUGGESTIONS_WIDTH: f32 = 360.0;
+pub const WRITING_SUGGESTIONS_HEIGHT: f32 = 280.0;
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -93,6 +93,37 @@ vault changes for desktop sync.
 
 ## Capture, recovery, and project views
 
+### Writing improvements in 0.4.13
+
+Version 0.4.13 combines the 0.4.11–0.4.13 writing milestones. Published downloads
+use the verified packages listed on the website.
+
+Type `[[` in Source or Live Preview to complete note names and paths. Add `#`
+to choose a heading. Use Up/Down and Enter or Tab to insert a suggestion, or
+Escape to dismiss. Duplicate titles show their paths. A create action makes a
+new note, including in an existing workspace folder, and inserts its WikiLink.
+
+Select text and choose **Extract selection into note** from the command palette,
+editor menu or selection toolbar. The extracted note stays in the same folder.
+Undo restores the selected text and keeps the new note. Ctrl/Cmd+K opens a
+Markdown link dialog. Shift+F10 opens the editor menu.
+
+Paste a screenshot or drop image files into an editable note. **Attach image**
+in the command palette opens a file picker. Nodus saves images up to 32 MiB each
+in `Attachments`, preserves existing files and inserts relative Markdown embeds.
+If the note or selection changes during import, the images remain available in
+`Attachments` and the note is left intact.
+
+On an otherwise empty source line, type `/` to choose a Markdown structure or
+insert a local template. Indentation and line endings are preserved. Templates
+can also be inserted with **Insert template into note** in the command palette.
+
+Double-click selects a word, triple-click selects a line, and Shift plus movement
+keys extends the selection. Ctrl/Cmd+Shift+T reopens a closed tab with its mode
+and position. Double-click a Reading block to edit that part of the source.
+
+### Existing capture and recovery workflows
+
 - `Ctrl/Cmd+Shift+C` opens Quick Capture and creates a Markdown note in `Inbox`.
 - `Ctrl/Cmd+S` saves the current note. Edited notes also autosave after typing
   pauses. Nodus preserves the previous version before replacing a file.

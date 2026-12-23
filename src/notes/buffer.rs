@@ -135,6 +135,20 @@ impl NoteBuffer {
         &self.text[self.selection.clone()]
     }
 
+    /// Apply an asynchronous command only to the selection it was started for.
+    pub fn replace_selection_if_current(
+        &mut self,
+        revision: u64,
+        selection: Range<usize>,
+        replacement: &str,
+    ) -> bool {
+        if self.revision != revision || self.selection != selection {
+            return false;
+        }
+        self.replace_range(selection, replacement, EditKind::Replace);
+        true
+    }
+
     pub fn set_cursor(&mut self, offset: usize) {
         let offset = self.clamp_boundary(offset);
         self.selection = offset..offset;

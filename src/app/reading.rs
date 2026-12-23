@@ -166,6 +166,21 @@ pub fn render(view: ReadingView<'_>, cx: &mut Context<NodusRoot>) -> AnyElement 
                     }
                 })
                 .id(("reading-row", block_index))
+                .on_click(cx.listener({
+                    let note = note.clone();
+                    move |this, event: &gpui::ClickEvent, window, cx| {
+                        if event.click_count() == 2 {
+                            this.edit_reading_block(
+                                &note,
+                                block_index,
+                                instance,
+                                revision,
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                }))
                 .w_full()
                 .flex()
                 .justify_center()
@@ -1339,7 +1354,20 @@ impl NodusRoot {
                 self.finish_reading_navigation(note, heading, window, cx)
             }
             crate::backlinks::LinkResolution::Missing => {
-                self.push_toast(ToastKind::Error, format!("Note not found: {target}"), cx)
+                if let Some((parent, title)) =
+                    crate::notes::link_completion::new_destination(target)
+                {
+                    self.open_text_modal(
+                        super::state::ModalKind::NewNote { parent },
+                        "Create linked note...",
+                        &title,
+                        false,
+                        window,
+                        cx,
+                    );
+                } else {
+                    self.push_toast(ToastKind::Error, format!("Note not found: {target}"), cx);
+                }
             }
             crate::backlinks::LinkResolution::Ambiguous(candidates) => {
                 self.wiki_link_selected = 0;

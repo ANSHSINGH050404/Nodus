@@ -27,6 +27,8 @@ pub const PREVIEW_LINE_LIMIT: usize = 500;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadingDocument {
     pub blocks: Vec<Block>,
+    /// Source byte offset for each top-level block.
+    pub source_offsets: Vec<usize>,
     pub truncated: bool,
     /// Zero-based source line where the next chunk starts when truncated, or
     /// the total line count when the document is complete.
@@ -64,6 +66,20 @@ impl ReadingCache {
         let result = operation(document);
         self.loaded_lines.set(document.next_line);
         result
+    }
+
+    pub fn block_for_offset(&self, source: &str, revision: u64, offset: usize) -> usize {
+        self.with_cache(source, revision, |document| {
+            while document.truncated && byte_offset_for_line(source, document.next_line) <= offset {
+                if !Rc::make_mut(document).append_from(source) {
+                    break;
+                }
+            }
+            document
+                .source_offsets
+                .partition_point(|start| *start <= offset)
+                .saturating_sub(1)
+        })
     }
 
     pub fn document(&self, source: &str, revision: u64) -> Rc<ReadingDocument> {
@@ -111,6 +127,7 @@ impl ReadingDocument {
             && matches!((self.blocks.last(), next.blocks.first()),
             (Some(Block::Table { alignments: a, head: h, .. }), Some(Block::Table { alignments: b, head: k, .. })) if a == b && h == k);
         if merge {
+            next.source_offsets.remove(0);
             let Block::Table { rows, .. } = next.blocks.remove(0) else {
                 unreachable!()
             };
@@ -119,6 +136,7 @@ impl ReadingDocument {
             }
         }
         self.blocks.extend(next.blocks);
+        self.source_offsets.extend(next.source_offsets);
         self.truncated = next.truncated;
         self.next_line = next.next_line;
         true
@@ -299,12 +317,23 @@ pub fn parse_from(markdown: &str, first_line: usize) -> ReadingDocument {
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_WIKILINKS
         | Options::ENABLE_MATH;
-    let nodes = collect_nodes(
-        &mut Parser::new_ext(source, options).into_offset_iter(),
-        source,
-        source_offset,
-        0,
-    );
+    let mut starts = Vec::new();
+    let mut event_depth = 0usize;
+    let mut events =
+        Parser::new_ext(source, options)
+            .into_offset_iter()
+            .inspect(|(event, range)| {
+                if event_depth == 0 && !matches!(event, Event::End(_)) {
+                    starts
+                        .push((range.start as isize + source_offset).max(start as isize) as usize);
+                }
+                match event {
+                    Event::Start(_) => event_depth += 1,
+                    Event::End(_) => event_depth = event_depth.saturating_sub(1),
+                    _ => {}
+                }
+            });
+    let nodes = collect_nodes(&mut events, source, source_offset, 0);
     let next_line = if truncated {
         first_line
             + markdown[start..end]
@@ -314,8 +343,16 @@ pub fn parse_from(markdown: &str, first_line: usize) -> ReadingDocument {
     } else {
         line_count(markdown)
     };
+    let mut parsed_blocks = Vec::new();
+    let mut source_offsets = Vec::new();
+    for (node, start) in nodes.iter().zip(starts) {
+        let mut parsed = blocks(std::slice::from_ref(node));
+        source_offsets.extend(std::iter::repeat_n(start, parsed.len()));
+        parsed_blocks.append(&mut parsed);
+    }
     ReadingDocument {
-        blocks: blocks(&nodes),
+        blocks: parsed_blocks,
+        source_offsets,
         truncated,
         next_line,
     }
@@ -689,6 +726,7 @@ pub fn heading_section(document: &ReadingDocument, heading: &str) -> Option<Read
         .map_or(document.blocks.len(), |offset| index + 1 + offset);
     Some(ReadingDocument {
         blocks: document.blocks[index..end].to_vec(),
+        source_offsets: document.source_offsets[index..end].to_vec(),
         truncated: document.truncated,
         next_line: document.next_line,
     })

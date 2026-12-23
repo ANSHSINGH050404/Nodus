@@ -4,7 +4,9 @@ mod buffer;
 mod changes;
 pub(crate) mod composition;
 pub(crate) mod lines;
+pub mod link_completion;
 mod metrics;
+pub mod writing;
 
 pub use buffer::{EditKind, NoteBuffer};
 pub use changes::{BufferEpoch, TextChanges, TextPatch};
