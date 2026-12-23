@@ -1225,6 +1225,7 @@ impl NoteEditor {
             if let Some(text) = item.text() {
                 self.buffer.insert_text(&text);
                 self.note_edited(cx);
+                #[cfg(windows)]
                 return;
             }
         }
