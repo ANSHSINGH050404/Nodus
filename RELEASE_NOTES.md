@@ -12,7 +12,7 @@ A calmer workspace, refreshed branding, and a website aligned with the Nodus Fig
 
 Notes and attachments remain ordinary files. No workspace migration is required.
 
-Release preparation only: signing, platform packaging, installation/upgrade checks, and package checksums are pending. No 0.4.14 packages have been published. Confirm and document the actual Windows/macOS signing status before tagging or publishing these notes.
+The Windows installer is unsigned. The macOS app is ad-hoc signed without Apple notarization. Windows may show an unknown-publisher warning; macOS may block first launch. Verify downloads against their published SHA-256 checksums.
 
 # Nodus 0.4.13
 
