@@ -453,7 +453,11 @@ pub fn palette(entry: &ThemeEntry, is_light: bool) -> Theme {
         match_bg: warning.opacity(0.28),
         match_active_bg: warning.opacity(0.52),
         shell,
-        row_active: shell.blend(color("overlay-simple-overlay-pressed")),
+        row_active: if entry.id == "rune:nodus" {
+            color("state-bg-info")
+        } else {
+            shell.blend(color("overlay-simple-overlay-pressed"))
+        },
         code_block_bg: color("background-stronger"),
         syntax: Some(Syntax {
             keyword: color("syntax-keyword"),
@@ -629,7 +633,12 @@ pub const PICKER_WIDTH: f32 = 520.0;
 pub const HEADER_HEIGHT: f32 = 44.0;
 pub const TAB_BAR_HEIGHT: f32 = 36.0;
 pub const STATUS_BAR_HEIGHT: f32 = 24.0;
-pub const INSPECTOR_WIDTH: f32 = 296.0;
+pub const INSPECTOR_WIDTH: f32 = 240.0;
+pub const CONTEXT_MIN_WIDTH: f32 = 860.0;
+pub const CONTEXT_OUTLINE_MAX_HEIGHT: f32 = 320.0;
+pub const SETTINGS_WIDTH: f32 = 920.0;
+pub const SETTINGS_HEIGHT: f32 = 720.0;
+pub const SETTINGS_NAV_WIDTH: f32 = 200.0;
 pub const MIN_CONTENT_WIDTH: f32 = 480.0;
 pub const SIDEBAR_MIN_WIDTH: f32 = 180.0;
 pub const SIDEBAR_MAX_WIDTH: f32 = 480.0;
@@ -752,23 +761,23 @@ mod tests {
     }
 
     #[test]
-    fn default_is_branded_nodus_with_champagne_in_dark() {
+    fn default_is_branded_nodus_with_mint_in_dark() {
         use crate::themes::ColorScheme;
 
         let mut prefs = crate::preferences::Preferences::default();
         assert_eq!(prefs.theme_id, "rune:nodus");
         let dark = resolve(&prefs.theme_id, &prefs, true);
         assert_eq!(dark, resolve(&prefs.theme_id, &prefs, false));
-        assert_eq!(dark.shell, Hsla::from(gpui::rgb(0x0d0c0a)));
-        assert_eq!(dark.bg, Hsla::from(gpui::rgb(0x161513)));
-        assert_eq!(dark.surface, Hsla::from(gpui::rgb(0x1c1a17)));
-        assert_eq!(dark.accent, Hsla::from(gpui::rgb(0xd4b483)));
-        assert_eq!(dark.accent_fg, Hsla::from(gpui::rgb(0x1b1712)));
+        assert_eq!(dark.shell, Hsla::from(gpui::rgb(0x172023)));
+        assert_eq!(dark.bg, Hsla::from(gpui::rgb(0x191f22)));
+        assert_eq!(dark.surface, Hsla::from(gpui::rgb(0x232f33)));
+        assert_eq!(dark.accent, Hsla::from(gpui::rgb(0xa8d5c2)));
+        assert_eq!(dark.accent_fg, Hsla::from(gpui::rgb(0x162a24)));
 
         prefs.color_scheme = ColorScheme::Light;
         let light = resolve(&prefs.theme_id, &prefs, false);
-        assert_eq!(light.bg, Hsla::from(gpui::rgb(0xfaf7f1)));
-        assert_eq!(light.accent, Hsla::from(gpui::rgb(0x7a5a2e)));
+        assert_eq!(light.bg, Hsla::from(gpui::rgb(0xf7f7f0)));
+        assert_eq!(light.accent, Hsla::from(gpui::rgb(0x285d52)));
     }
 
     #[test]
@@ -785,7 +794,7 @@ mod tests {
     }
 
     #[test]
-    fn branded_nodus_keeps_chrome_accents_warm() {
+    fn branded_nodus_keeps_chrome_accents_botanical() {
         let entry = crate::themes::find("rune:nodus").unwrap();
         for light in [true, false] {
             let theme = palette(entry, light);

@@ -10,6 +10,7 @@ impl NodusRoot {
         let formatted = format_font_size(self.preferences.font_size);
         self.settings_font_field
             .update(cx, |field, cx| field.set_text(formatted, false, cx));
+        self.settings_scroll.scroll_to_item(0);
         self.modal = Some(ModalKind::Settings);
         self.modal_field = None;
         window.focus(&self.focus_handle);
@@ -538,7 +539,7 @@ impl NodusRoot {
     }
 
     /// Header for the Settings modal; stays fixed while the body scrolls.
-    fn render_settings_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_settings_header(&self, cx: &mut Context<Self>) -> gpui::Div {
         let theme = self.theme;
 
         div()
@@ -565,7 +566,7 @@ impl NodusRoot {
                         div()
                             .text_xs()
                             .text_color(theme.muted)
-                            .child("Appearance, writing preferences, recovery, and updates"),
+                            .child("Make Nodus feel like yours"),
                     ),
             )
             .child(
@@ -575,61 +576,92 @@ impl NodusRoot {
     }
 
     /// Render the grouped Settings modal covering appearance, writing, recovery, and updates.
-    pub(super) fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_settings(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let appearance_card = self.render_appearance_card(cx);
         let writing_card = self.render_writing_card(cx);
         let recovery_card = self.render_recovery_card(cx);
         let footer = self.render_footer(cx);
         let header = self.render_settings_header(cx);
+        let compact = window.viewport_size().width < px(theme::SETTINGS_WIDTH);
 
         div()
             .id("settings-panel")
-            .w(px(760.0))
-            .max_h(px(640.0))
-            .rounded(px(crate::app::theme::MODAL_RADIUS))
-            .bg(theme.overlay)
+            .w(px(theme::SETTINGS_WIDTH))
+            .max_w_full()
+            .max_h(
+                (window.viewport_size().height - px(theme::SPACE_6 * 2.0))
+                    .min(px(theme::SETTINGS_HEIGHT)),
+            )
+            .rounded(px(theme::PANEL_RADIUS))
+            .bg(theme.bg)
             .border_1()
             .border_color(theme.border_strong)
             .shadow_lg()
             .flex()
-            .flex_col()
             .overflow_hidden()
-            .child(header)
-            .child(settings_divider(theme))
+            .when(!compact, |el| {
+                el.child(
+                    div()
+                        .w(px(theme::SETTINGS_NAV_WIDTH))
+                        .flex_shrink_0()
+                        .p(px(theme::SPACE_4))
+                        .bg(theme.shell)
+                        .flex()
+                        .flex_col()
+                        .gap(px(theme::SPACE_3))
+                        .child(icon("nodus", 32.0, theme.accent))
+                        .child(div().text_lg().child("Nodus"))
+                        .children(
+                            [
+                                "Appearance",
+                                "Writing & workspace",
+                                "Recovery & data",
+                                "About",
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, title)| {
+                                secondary_button(("settings-section", index), title, theme)
+                                    .justify_start()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.settings_scroll.scroll_to_item(index);
+                                        cx.notify();
+                                    }))
+                            }),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            secondary_button("settings-back", "Back to workspace", theme).on_click(
+                                cx.listener(|this, _, window, cx| this.dismiss_modal(window, cx)),
+                            ),
+                        ),
+                )
+            })
             .child(
                 div()
-                    .id("settings-body")
                     .flex_1()
-                    .min_h(px(0.0))
-                    .overflow_y_scroll()
-                    .px(px(20.0))
-                    .py(px(14.0))
+                    .min_w_0()
                     .flex()
-                    .items_start()
-                    .gap(px(14.0))
+                    .flex_col()
+                    .child(header)
                     .child(
                         div()
+                            .id("settings-body")
+                            .track_scroll(&self.settings_scroll)
                             .flex_1()
-                            .min_w(px(0.0))
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .p(px(theme::SPACE_6))
                             .flex()
                             .flex_col()
-                            .gap(px(14.0))
-                            .child(settings_section("Appearance", appearance_card, theme)),
-                    )
-                    .child(
-                        div()
-                            .w(px(288.0))
-                            .flex_shrink_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(14.0))
-                            .child(settings_section("Writing & Workspace", writing_card, theme))
-                            .child(settings_section("Recovery & Data", recovery_card, theme)),
+                            .gap(px(theme::SPACE_5))
+                            .child(settings_section("Appearance", appearance_card, theme))
+                            .child(settings_section("Writing & workspace", writing_card, theme))
+                            .child(settings_section("Recovery & data", recovery_card, theme))
+                            .child(footer),
                     ),
             )
-            .child(settings_divider(theme))
-            .child(div().px(px(20.0)).py(px(11.0)).child(footer))
             .into_any_element()
     }
 }

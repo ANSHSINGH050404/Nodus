@@ -1,12 +1,14 @@
 import type { Metadata, Viewport } from 'next'
-import { Geist, Geist_Mono, Instrument_Serif } from 'next/font/google'
+import { Geist_Mono, Instrument_Serif } from 'next/font/google'
+import localFont from 'next/font/local'
 import { SoundProvider } from './sound'
 import './globals.css'
 import './guide.css'
+import './redesign.css'
 import { SITE_ORIGIN } from './site'
 
-const geist = Geist({
-  subsets: ['latin'],
+const geist = localFont({
+  src: '../public/fonts/InterVariable.ttf',
   variable: '--font-geist',
   display: 'swap',
 })
@@ -52,8 +54,8 @@ export const metadata: Metadata = {
 }
 
 export const viewport: Viewport = {
-  themeColor: '#080807',
-  colorScheme: 'dark',
+  themeColor: '#f7f7f0',
+  colorScheme: 'light',
 }
 
 export default function RootLayout({

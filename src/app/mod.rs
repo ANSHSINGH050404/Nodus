@@ -9,6 +9,7 @@ mod bookmarks_view;
 mod clipboard;
 mod command_palette;
 pub mod components;
+mod context_panel;
 mod daily_view;
 pub mod editor;
 mod empty_workspace;
@@ -277,6 +278,7 @@ pub struct NodusRoot {
     outline_current: Option<String>,
     outline_request: u64,
     outline_scroll: gpui::ScrollHandle,
+    settings_scroll: gpui::ScrollHandle,
     pub search_scroll: gpui::ScrollHandle,
     pub toasts: Vec<Toast>,
     pub next_toast_id: u64,
@@ -571,6 +573,7 @@ impl NodusRoot {
             outline_current: None,
             outline_request: 0,
             outline_scroll: gpui::ScrollHandle::new(),
+            settings_scroll: gpui::ScrollHandle::new(),
             search_scroll: gpui::ScrollHandle::new(),
             toasts: Vec::new(),
             next_toast_id: 1,
@@ -4348,7 +4351,7 @@ impl Render for NodusRoot {
                     }),
             )
             .when_some(self.modal.clone(), |el, modal| {
-                el.child(self.render_modal(modal, cx))
+                el.child(self.render_modal(modal, window, cx))
             })
             .when(self.popup_menu.is_some(), |el| {
                 el.child(self.render_popup_menu(cx))
@@ -4415,7 +4418,7 @@ impl NodusRoot {
                         this.modal_field = None;
                         cx.notify();
                     }))
-                    .child(icon("workspace", 16.0, self.theme.muted))
+                    .child(icon("nodus", 20.0, self.theme.accent))
                     .child(
                         div()
                             .min_w_0()
@@ -5574,7 +5577,9 @@ impl NodusRoot {
                             .map(|_| rt.index.links().backlinks(&note_tab.note).to_vec())
                     })
                     .unwrap_or_default();
-                let show_backlinks = self.backlinks_open && !self.focus_mode;
+                let show_backlinks = self.backlinks_open
+                    && !self.focus_mode
+                    && !(note_tab.reading && width >= px(theme::CONTEXT_MIN_WIDTH));
                 let discovery_note = note_tab.note.clone();
                 div()
                     .flex_1()
@@ -5704,7 +5709,14 @@ impl NodusRoot {
                     runtime.index.clone(),
                 )
             };
-            reading::render(
+            let show_context =
+                self.backlinks_open && !self.focus_mode && width >= px(theme::CONTEXT_MIN_WIDTH);
+            let document_width = if show_context {
+                width - px(theme::INSPECTOR_WIDTH)
+            } else {
+                width
+            };
+            let content = reading::render(
                 reading::ReadingView {
                     note: &note_tab.note,
                     document: document.clone(),
@@ -5717,13 +5729,23 @@ impl NodusRoot {
                     font_size: self.preferences.font_size,
                     line_height: self.preferences.line_height,
                     max_width: self.preferences.editor_width,
-                    pane_width: width,
+                    pane_width: document_width,
                     instance,
                     find_matches: find_matches.clone(),
                     active_match,
                 },
                 cx,
-            )
+            );
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(content)
+                .when(show_context, |el| {
+                    el.child(self.render_note_context(note_tab, cx))
+                })
+                .into_any_element()
         } else {
             editor.clone().into_any_element()
         }
@@ -6100,7 +6122,12 @@ impl NodusRoot {
             )
     }
 
-    fn render_modal(&self, modal: ModalKind, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_modal(
+        &self,
+        modal: ModalKind,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let content: AnyElement =
             match modal {
                 ModalKind::Backups => self.render_backups(cx),
@@ -6208,7 +6235,7 @@ impl NodusRoot {
                 ModalKind::DailyNotes => self.render_daily_notes(cx),
                 ModalKind::LinkDiscovery { note } => self.render_link_discovery(&note, cx),
                 ModalKind::MentionDestination { note, mention } => self.render_mention_destination(&note, &mention, cx),
-                ModalKind::Settings => self.render_settings(cx),
+                ModalKind::Settings => self.render_settings(window, cx),
                 ModalKind::ThemePicker { results, selected, scroll } => self.render_theme_picker(&results, selected, scroll, cx),
                 ModalKind::Bookmarks => self.render_bookmarks(cx),
                 ModalKind::ResumeLoading { .. } => self.panel_shell("Resume my thinking", "Reading your working context…".into(), cx).child(div().text_sm().child("You can close this panel while your notes are being read.")).into_any_element(),

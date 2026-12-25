@@ -7,6 +7,7 @@ use std::{borrow::Cow, ops::Range};
 
 pub const UI_FONT: &str = "Inter";
 pub const MONO_FONT: &str = "OpenMono";
+pub const DISPLAY_FONT: &str = "Lora";
 pub const UI_SIZE: f32 = 13.0;
 pub const UI_LINE_HEIGHT: f32 = 16.0;
 pub const REGULAR: FontWeight = FontWeight(440.0);
@@ -18,6 +19,7 @@ pub fn install(window: &mut Window, cx: &App) {
     window.set_rem_size(px(UI_SIZE / 0.875));
     let faces: Vec<Cow<'static, [u8]>> = vec![
         Cow::Borrowed(include_bytes!("../../assets/fonts/InterVariable.ttf")),
+        Cow::Borrowed(include_bytes!("../../assets/fonts/LoraVariable.ttf")),
         Cow::Borrowed(include_bytes!("../../assets/fonts/OpenMono-Regular.ttf")),
         Cow::Borrowed(include_bytes!("../../assets/fonts/OpenMono-Bold.ttf")),
         Cow::Borrowed(include_bytes!("../../assets/fonts/OpenMono-Italic.ttf")),
@@ -84,6 +86,7 @@ pub struct Metrics {
     pub size: f32,
     pub height: f32,
     pub weight: FontWeight,
+    pub serif: bool,
 }
 
 impl Metrics {
@@ -92,6 +95,7 @@ impl Metrics {
             size,
             height: size * spacing,
             weight: REGULAR,
+            serif: false,
         }
     }
 
@@ -100,6 +104,7 @@ impl Metrics {
             size: size * (self.size / DEFAULT_FONT_SIZE),
             height: height * (self.height / (DEFAULT_FONT_SIZE * DEFAULT_LINE_HEIGHT)),
             weight,
+            serif: false,
         }
     }
 
@@ -109,10 +114,24 @@ impl Metrics {
 
     pub fn heading(self, level: u8) -> Self {
         match level {
-            1 => self.scaled(17.0, 25.5, FontWeight::SEMIBOLD),
-            2 => self.scaled(15.0, 22.5, FontWeight::SEMIBOLD),
+            1 => Self {
+                serif: true,
+                ..self.scaled(54.0, 65.0, FontWeight::NORMAL)
+            },
+            2 => self.scaled(20.0, 30.0, FontWeight::SEMIBOLD),
             3 => self.scaled(14.0, 21.0, STRONG),
             _ => self.scaled(14.0, 21.0, MEDIUM),
+        }
+    }
+
+    pub fn face(self, mono: bool, weight: FontWeight) -> Font {
+        if self.serif && !mono {
+            Font {
+                weight,
+                ..font(DISPLAY_FONT)
+            }
+        } else {
+            face(mono, weight)
         }
     }
 }
@@ -127,11 +146,11 @@ mod tests {
         assert!((defaults.height - 22.4).abs() < 0.001);
         assert_eq!(defaults.code().size, 13.0);
         assert_eq!(defaults.code().height, 20.0);
-        assert_eq!(defaults.heading(1).size, 17.0);
-        assert_eq!(defaults.heading(2).height, 22.5);
+        assert_eq!(defaults.heading(1).size, 54.0);
+        assert_eq!(defaults.heading(2).height, 30.0);
         assert_eq!(defaults.heading(4), defaults.heading(6));
         let large = Metrics::prose(28.0, 1.6);
-        assert_eq!(large.heading(1).size, 34.0);
+        assert_eq!(large.heading(1).size, 108.0);
         assert_eq!(large.code().height, 40.0);
         assert_eq!(Metrics::prose(14.0, 2.0).code().height, 25.0);
     }

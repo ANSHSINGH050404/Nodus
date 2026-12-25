@@ -1032,7 +1032,7 @@ impl ReadingRenderer<'_, '_, '_> {
             } else {
                 metrics.weight
             };
-            let mut text_font = typography::face(style.code, weight);
+            let mut text_font = metrics.face(style.code, weight);
             if style.italic {
                 text_font = text_font.italic();
             }

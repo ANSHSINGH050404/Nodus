@@ -12,21 +12,20 @@ invent them.
 ## Brand and colour
 
 Nodus's branded theme is **Nodus**, in the Rune collection, and it is the
-default for new profiles. It uses warm neutral surfaces and a Champagne Gold
-accent.
+default for new profiles. It follows the Figma workspace redesign: charcoal-green surfaces, Mint selections,
+and warm paper in light mode. The connected-node N mark has a Gold terminal node.
 
 | Role | Dark | Light |
 | --- | --- | --- |
-| Brand accent | `#D4B483` Champagne Gold | `#7A5A2E` Bronze |
-| Accent HSL | 36.3°, 48.5%, 67.3% | 34.7°, 45.2%, 32.9% |
-| Base surface | `#161513` | `#FAF7F1` |
-| Raised surface | `#1C1A17` | `#F4EFE6` |
-| Strong surface | `#23201C` | `#ECE5D9` |
-| Shell | `#0D0C0A` | `#F6F1E9` |
-| Primary text | `#F2EDE4` | `#211C15` |
-| Muted text | `#B5ACA0` | `#5F574B` |
-| Faint text and icons | `#91887C` | `#6B6153` |
-| Text on accent | `#1B1712` | `#FFF9F0` |
+| Brand accent | `#A8D5C2` Mint | `#285D52` Forest |
+| Base surface | `#191F22` | `#F7F7F0` |
+| Raised surface | `#232F33` | `#EDF1E9` |
+| Strong surface | `#29383B` | `#E2EAE1` |
+| Shell | `#172023` | `#EEF2EB` |
+| Primary text | `#F2EDE2` | `#1C2926` |
+| Muted text | `#BAC6C1` | `#4F6259` |
+| Faint text and icons | `#A3B5AC` | `#53665C` |
+| Text on accent | `#162A24` | `#F7F7F0` |
 
 Contrast targets:
 
@@ -37,9 +36,8 @@ Contrast targets:
 - Accent text and focus indicators: at least 4.5:1 where they carry meaning.
 - Text on an accent-filled control: at least 4.5:1.
 
-The Nodus theme's measured pairs are: dark accent on base 9.26:1, dark ink on
-accent 9.05:1, light bronze on paper 5.90:1, light cream on bronze 6.03:1, dark
-faint on raised surface 4.65:1, and light faint on raised surface 5.30:1.
+The branded palette is covered by contrast regression tests for primary, muted,
+faint, accent, and on-accent text in both appearances.
 
 Imported Rune themes keep their exact source colours. Classic themes keep their
 original fixed palettes, including Classic Nodus and its historical amber
@@ -87,8 +85,8 @@ Both are bundled; no network font loading.
 | Interface | 13 px | 16 px | 440 / 530 / 670 |
 | Markdown prose | 14 px (user) | 1.6x (user) | 440 |
 | Source and code | 13 px | 20 px | 440 |
-| H1 | 17 px scaled | 25.5 px scaled | 600 |
-| H2 | 15 px scaled | 22.5 px scaled | 600 |
+| H1 (Lora) | 54 px scaled | 65 px scaled | 400 |
+| H2 | 20 px scaled | 30 px scaled | 600 |
 | H3 | 14 px scaled | 21 px scaled | 670 |
 | H4–H6 | 14 px scaled | 21 px scaled | 530 |
 
@@ -126,7 +124,7 @@ The base rhythm is four logical pixels.
 | `HEADER_HEIGHT` | 44 | Note header |
 | `TAB_BAR_HEIGHT` | 36 | Tab strip |
 | `STATUS_BAR_HEIGHT` | 24 | Status bar |
-| `INSPECTOR_WIDTH` | 296 | Right inspector |
+| `INSPECTOR_WIDTH` | 240 | Reading note context |
 | `SIDEBAR_MIN_WIDTH` | 180 | Sidebar minimum |
 | `SIDEBAR_MAX_WIDTH` | 480 | Sidebar maximum |
 | `MIN_CONTENT_WIDTH` | 480 | Below this, the sidebar overlays |
@@ -298,3 +296,23 @@ the resume surface immediately.
 4. A visual change updates this document when it changes a rule, not when it
    merely uses one.
 5. Run the relevant tests and a manual keyboard pass after shell changes.
+
+
+## Figma workspace redesign
+
+The sidebar identifies the workspace above Search notes and New note. Files and
+full-text Search remain available; Tools retains all existing secondary views.
+The existing backlinks toggle opens a right note-context panel in Reading mode
+when the document area is at least 860 px wide. It combines a clickable outline
+from the cached reading document with up to four backlinks and Discover mentions.
+Smaller windows retain the original bottom strip and searchable outline modal.
+Focus mode hides both presentations, and saved visibility preferences are preserved.
+
+Settings uses a single scrollable column with section navigation on wide windows.
+The navigation disappears in compact windows; all controls remain in reading order.
+Lora is bundled under the SIL OFL alongside Inter and OpenMono. Source text remains
+monospaced; display headings apply only to Reading and Live Preview.
+
+The website uses warm paper, forest actions, a gold secondary download action,
+and the five-node constellation. Existing interactive demos expand on demand.
+Download metadata and help routes retain their existing sources of truth.

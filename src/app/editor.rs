@@ -809,7 +809,7 @@ impl NoteEditor {
 
     fn shape(&self, index: usize, projection: &LineProjection, window: &Window) -> WrappedLine {
         let metrics = self.line_metrics(index);
-        let base_font = typography::face(
+        let base_font = metrics.face(
             !self.live_preview || projection.highlighted.base.role == Role::Code,
             metrics.weight,
         );

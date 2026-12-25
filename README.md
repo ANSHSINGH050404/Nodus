@@ -323,8 +323,8 @@ Click or press Enter to save it, or press Escape to cancel. `Ctrl/Cmd+T`
 cycles through the themes (on macOS, `Cmd+Option+T`).
 
 New profiles start with **Nodus**, our branded theme, and the **Dark** color
-scheme. It uses warm neutral surfaces with a Champagne Gold accent in dark and a
-Bronze accent in light. Choose **System** to follow your desktop or **Light** to
+scheme. It uses charcoal-green surfaces with a Mint accent in dark and a
+Forest accent in light. Choose **System** to follow your desktop or **Light** to
 keep a light appearance.
 Classic themes keep their original colors and fixed appearance. Nodus remembers
 your scheme when you switch back to Rune. **Increase contrast** applies to both

@@ -12,7 +12,7 @@ from pathlib import Path
 import shutil
 import struct
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "resources" / "nodus-continuum.png"
@@ -24,34 +24,37 @@ WEBSITE_SIZES = {
     # iOS applies its own rounded mask, so this one is opaque.
     "apple-touch-icon.png": (180, True),
 }
-BG = "#171819"
-AMBER = "#F5B64C"
-
-# The N is a single round-capped stroke: up the left side, a wide bend into
-# the diagonal, then a bend back up the right side. Keep it in sync with the
-# master artwork.
-MARK_PATH = (
-    "M15.25 47.19V21.19"
-    "a3.76 3.76 0 0 1 6.81-2.28"
-    "l19.88 26.18"
-    "a3.76 3.76 0 0 0 6.81-2.28"
-    "V16.81"
-)
-
-APP_ICON_SVG = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <rect x="1" y="1" width="62" height="62" rx="15.5" fill="{BG}"/>
-  <path d="{MARK_PATH}" stroke="{AMBER}" stroke-width="6" stroke-linecap="round"/>
+BG = "#172023"
+MINT = "#A8D5C2"
+GOLD = "#E7CB8F"
+MARK_PATH = "M14 50V14L46 50V14"
+MARK_CONTENT = f"""<path d="{MARK_PATH}" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <g fill="currentColor"><circle cx="14" cy="14" r="3.5"/><circle cx="14" cy="50" r="3.5"/><circle cx="46" cy="50" r="3.5"/></g>
+  <circle cx="46" cy="14" r="3.5" fill="{GOLD}"/>"""
+APP_ICON_SVG = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" color="{MINT}">
+  <rect width="64" height="64" rx="14" fill="{BG}"/>
+  {MARK_CONTENT}
 </svg>
 """
-
-MARK_SVG = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" color="{AMBER}">
-  <path d="{MARK_PATH}" stroke="currentColor" stroke-width="6" stroke-linecap="round"/>
+MARK_SVG = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" color="{MINT}">
+  {MARK_CONTENT}
 </svg>
 """
-
 
 def load_source() -> Image.Image:
-    return Image.open(SOURCE).convert("RGBA")
+    """Rasterize the geometric Figma mark at 4x for crisp small-size exports."""
+    scale = 64
+    image = Image.new("RGBA", (4096, 4096))
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle((0, 0, 4095, 4095), radius=14*scale, fill=BG)
+    points = [(14*scale, 50*scale), (14*scale, 14*scale), (46*scale, 50*scale), (46*scale, 14*scale)]
+    draw.line(points, fill=MINT, width=round(3.2*scale), joint="curve")
+    for index, (x, y) in enumerate(points):
+        radius = 3.5*scale
+        draw.ellipse((x-radius, y-radius, x+radius, y+radius), fill=GOLD if index == 3 else MINT)
+    source = image.resize((1024, 1024), Image.Resampling.LANCZOS)
+    source.save(SOURCE, optimize=True)
+    return source
 
 
 def resize(image: Image.Image, size: int) -> Image.Image:
@@ -96,6 +99,7 @@ def main() -> None:
     write_icns(ROOT / "resources" / "nodus.icns", source)
 
     website_public = ROOT / "website" / "public"
+    (website_public / "nodus-mark.svg").write_text(MARK_SVG, encoding="utf-8")
     for name, (size, opaque) in WEBSITE_SIZES.items():
         target = website_public / name
         if size == source.width:

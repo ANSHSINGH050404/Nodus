@@ -1,0 +1,101 @@
+/* Figma: Nodus — Workspace redesign / Nodus components. */
+:root {
+  --bg: #f7f7f0; --bg-soft: #edf1e9; --panel: #e6ece4; --panel-raised: #dce6dd;
+  --ink: #1c2926; --ink-soft: #344d43; --muted: #4f6259; --faint: #53665c;
+  --line: #d2ddd4; --line-soft: #e2e8df; --line-strong: #b5c8bc;
+  --amber: #285d52; --amber-bright: #204c43; --amber-soft: #285d52; --green: #285d52;
+  --radius: 8px; color-scheme: light;
+}
+body { background: var(--bg); }
+body::after { display: none; }
+.button-primary { background: #285d52; color: #f7f7f0; border-color: #285d52; box-shadow: none; }
+.button-primary:hover { background: #204c43; color: #f7f7f0; box-shadow: none; transform: none; }
+:focus-visible { outline-color: #285d52; }
+.guide-page p, .guide-page li { color: var(--muted); }
+.guide-page a, .help-nav a { color: #285d52; }
+.concept-width { width: min(1080px, calc(100% - 64px)); margin-inline: auto; }
+.redesign-home { font-family: var(--sans); }
+.redesign-home .site-header { position: relative; height: 104px; }
+.redesign-home .header-inner { max-width: 1144px; padding-inline: 32px; gap: 24px; }
+.redesign-home .site-header.is-scrolled { background: transparent; border: 0; backdrop-filter: none; }
+.redesign-home .brand-name { font-size: 21px; text-transform: capitalize; letter-spacing: -.03em; }
+.redesign-home .brand-note, .redesign-home .header-download, .redesign-home .scroll-progress { display: none; }
+.redesign-home .main-nav { margin-left: auto; gap: 22px; }
+.redesign-home .main-nav a, .redesign-home .header-github { color: var(--ink); font-size: 13px; }
+.redesign-home .header-actions { margin-left: 0; }
+.redesign-home .sound-toggle { color: var(--muted); }
+.concept-hero { display: grid; grid-template-columns: 1fr 440px; align-items: center; gap: 56px; padding-block: 70px 96px; }
+.concept-hero h1 { font: 500 clamp(34px, 4.1vw, 52px)/1.14 var(--sans); letter-spacing: -.045em; margin: 0 0 26px; }
+.concept-hero p { font-size: 16px; line-height: 1.5; margin-bottom: 28px; }
+.constellation { width: 100%; background: #18332f; border-radius: 18px; }
+.concept-button { display: inline-flex; align-items: center; justify-content: center; gap: 12px; min-height: 44px; padding: 11px 20px; border-radius: 6px; background: #285d52; color: #f7f7f0; font-size: 13px; font-weight: 500; }
+.concept-button:hover { background: #204c43; }
+.concept-section { padding-block: 28px 36px; scroll-margin-top: 32px; }
+.concept-label { font-size: 11px; margin-bottom: 20px; text-transform: uppercase; }
+.concept-heading { display: grid; grid-template-columns: 1fr 44%; gap: 48px; align-items: start; margin-bottom: 34px; }
+.concept-section h2 { font: 500 clamp(23px, 2.5vw, 32px)/1.25 var(--sans); letter-spacing: -.025em; margin-bottom: 28px; }
+.concept-heading h2 { margin: 0; }
+.concept-heading p { max-width: 370px; font-size: 15px; line-height: 1.45; margin-bottom: 0; }
+.concept-workspace { background: #c7d7cd; padding: 42px 64px; border-radius: 12px; }
+.concept-notebook { display: grid; grid-template-columns: 23% 1fr; min-height: 240px; background: #fafaf2; color: #1c2926; }
+.concept-notebook aside { display: flex; flex-direction: column; background: #e6ece2; padding: 24px; font-size: 13px; line-height: 1.6; }
+.concept-notebook aside strong { font-weight: 500; }
+.concept-notebook > div { padding: 34px 42px; }
+.concept-notebook h3 { font-size: 21px; font-weight: 500; margin-bottom: 22px; }
+.concept-notebook p { font-size: 14px; line-height: 1.5; }
+.concept-demo { margin-top: 16px; }
+.concept-demo > summary { width: fit-content; cursor: pointer; color: #285d52; font-size: 13px; text-decoration: underline; text-underline-offset: 4px; padding: 8px 0; }
+.concept-demo[open] > summary { margin-bottom: 16px; }
+.concept-instruments { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; gap: 24px; }
+.concept-tool { min-width: 0; border-radius: 10px; background: #e6ece4; overflow: hidden; }
+.concept-tool > summary { list-style: none; cursor: pointer; padding: 30px; min-height: 192px; }
+.concept-tool > summary::-webkit-details-marker { display: none; }
+.concept-tool h3 { font-size: 18px; font-weight: 500; margin-bottom: 18px; }
+.concept-tool p { font-size: 14px; line-height: 1.45; max-width: 190px; margin-bottom: 22px; }
+.concept-tool summary > span { font-size: 12px; color: #285d52; }
+.concept-tool[open] { grid-column: 1 / -1; }
+.concept-tool[open] > summary { min-height: 0; }
+.concept-tool > .switcher-shell, .concept-tool > .link-transform, .concept-tool > .graph-field { margin: 0 24px 24px; }
+.concept-tool .graph-field { background: #18332f; color: #f0f1e9; border-radius: 8px; --ink: #f0f1e9; --muted: #bac6c1; --faint: #a3b5ac; --amber: #e7cb8f; }
+.concept-tool .graph-canvas-wrap { min-height: 340px; }
+.concept-tool .graph-grain { display: none; }
+.concept-tool .switcher-shell > *, .concept-tool .link-raw, .concept-tool .link-rendered { background: #f7f7f0; }
+.concept-tool .tok-comment { color: #285d52; }
+.concept-local { padding-top: 40px; }
+.concept-button-gold { background: #e7cb8f; color: #24362e; }
+.concept-button-gold:hover { background: #d9ba78; }
+.concept-footer { display: flex; justify-content: space-between; gap: 24px; padding-block: 16px 36px; font-size: 12px; }
+.concept-footer nav { display: flex; flex-wrap: wrap; gap: 20px; }
+.concept-footer a:hover { text-decoration: underline; text-underline-offset: 4px; }
+@media (max-width: 800px) {
+  .concept-width { width: calc(100% - 40px); }
+  .redesign-home .header-inner { padding-inline: 20px; gap: 16px; flex-wrap: wrap; }
+  .redesign-home .site-header { height: auto; min-height: 100px; padding-block: 18px; }
+  .redesign-home .main-nav { display: flex; order: 3; width: 100%; margin: 0; justify-content: space-between; }
+  .redesign-home .header-actions { margin-left: auto; }
+  .concept-hero { grid-template-columns: 1fr 40%; gap: 24px; padding-block: 36px 56px; }
+  .concept-hero h1 { font-size: 32px; }
+  .concept-hero p { font-size: 14px; }
+  .desktop-break { display: none; }
+  .concept-heading { gap: 24px; }
+  .concept-workspace { padding: 24px; }
+  .concept-notebook > div { padding: 24px; }
+  .concept-instruments { gap: 12px; }
+  .concept-tool > summary { padding: 20px; min-height: 210px; }
+  .concept-tool h3 { font-size: 16px; }
+  .concept-footer { flex-direction: column; }
+}
+@media (max-width: 520px) {
+  .concept-hero { grid-template-columns: 1fr; gap: 32px; }
+  .concept-hero h1 { font-size: 39px; }
+  .constellation { max-width: 360px; }
+  .concept-heading { grid-template-columns: 1fr; gap: 16px; }
+  .concept-instruments { grid-template-columns: 1fr; }
+  .concept-tool > summary { min-height: 0; }
+  .concept-notebook { grid-template-columns: 30% 1fr; min-height: 210px; }
+  .concept-notebook aside { padding: 14px; font-size: 11px; }
+  .concept-notebook > div { padding: 20px; }
+  .concept-notebook h3 { font-size: 17px; }
+  .concept-notebook p { font-size: 12px; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }

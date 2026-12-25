@@ -8,9 +8,9 @@ use std::{collections::HashMap, sync::LazyLock};
 pub const DEFAULT_THEME: &str = "rune:nodus";
 
 /// Brand accent for the default dark theme.
-pub const NODUS_ACCENT_DARK: &str = "#D4B483ff";
+pub const NODUS_ACCENT_DARK: &str = "#A8D5C2ff";
 /// Darker brand accent used on light surfaces to keep text contrast.
-pub const NODUS_ACCENT_LIGHT: &str = "#7A5A2Eff";
+pub const NODUS_ACCENT_LIGHT: &str = "#285D52ff";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -128,29 +128,29 @@ fn nodus_brand() -> ThemeEntry {
 fn nodus_tokens(light: bool) -> Tokens {
     let entries: &[(&str, &str)] = if light {
         &[
-            ("background-bg-base", "#FAF7F1ff"),
-            ("background-bg-layer-01", "#F4EFE6ff"),
-            ("background-bg-layer-02", "#ECE5D9ff"),
-            ("background-bg-layer-03", "#E1D8C8ff"),
-            ("background-bg-deep", "#F6F1E9ff"),
-            ("background-stronger", "#F0EAE0ff"),
-            ("surface-raised-base-hover", "#E9E1D3ff"),
-            ("border-border-base", "#DED3C1ff"),
-            ("border-border-strong", "#C7B9A2ff"),
+            ("background-bg-base", "#F7F7F0ff"),
+            ("background-bg-layer-01", "#EDF1E9ff"),
+            ("background-bg-layer-02", "#E2EAE1ff"),
+            ("background-bg-layer-03", "#D5E0D7ff"),
+            ("background-bg-deep", "#EEF2EBff"),
+            ("background-stronger", "#E8EDE5ff"),
+            ("surface-raised-base-hover", "#DCE6DDff"),
+            ("border-border-base", "#D2DDD4ff"),
+            ("border-border-strong", "#B5C8BCff"),
             ("border-border-focus", NODUS_ACCENT_LIGHT),
-            ("text-text-base", "#211C15ff"),
-            ("text-text-muted", "#5F574Bff"),
-            ("text-text-faint", "#6B6153ff"),
-            ("text-text-contrast", "#FFF9F0ff"),
-            ("text-text-inverse", "#FAF7F1ff"),
+            ("text-text-base", "#1C2926ff"),
+            ("text-text-muted", "#4F6259ff"),
+            ("text-text-faint", "#53665Cff"),
+            ("text-text-contrast", "#F7F7F0ff"),
+            ("text-text-inverse", "#F7F7F0ff"),
             ("text-text-accent", NODUS_ACCENT_LIGHT),
-            ("text-text-accent-hover", "#64481Fff"),
+            ("text-text-accent-hover", "#204C43ff"),
             ("text-text-code-accent", NODUS_ACCENT_LIGHT),
             ("background-bg-accent", NODUS_ACCENT_LIGHT),
-            ("state-bg-info", "#EFE2CCff"),
-            ("state-border-info", "#B08A52ff"),
+            ("state-bg-info", "#DEEAE2ff"),
+            ("state-border-info", "#709F8Aff"),
             ("state-fg-info", NODUS_ACCENT_LIGHT),
-            ("text-text-wikilink", "#8A6533ff"),
+            ("text-text-wikilink", "#285D52ff"),
             ("syntax-comment", "#5C5C5Cff"),
             ("syntax-string", "#198B43ff"),
             ("syntax-keyword", "#C83D8Bff"),
@@ -159,33 +159,33 @@ fn nodus_tokens(light: bool) -> Tokens {
             ("syntax-variable", "#171717ff"),
             ("syntax-punctuation", "#6F6F6Fff"),
             ("icon-icon-accent", NODUS_ACCENT_LIGHT),
-            ("icon-icon-accent-hover", "#64481Fff"),
+            ("icon-icon-accent-hover", "#204C43ff"),
         ]
     } else {
         &[
-            ("background-bg-base", "#161513ff"),
-            ("background-bg-layer-01", "#1C1A17ff"),
-            ("background-bg-layer-02", "#23201Cff"),
-            ("background-bg-layer-03", "#2B2722ff"),
-            ("background-bg-deep", "#0D0C0Aff"),
-            ("background-stronger", "#121110ff"),
-            ("surface-raised-base-hover", "#221F1Aff"),
-            ("border-border-base", "#2F2A24ff"),
-            ("border-border-strong", "#433C32ff"),
+            ("background-bg-base", "#191F22ff"),
+            ("background-bg-layer-01", "#232F33ff"),
+            ("background-bg-layer-02", "#29383Bff"),
+            ("background-bg-layer-03", "#324347ff"),
+            ("background-bg-deep", "#172023ff"),
+            ("background-stronger", "#151D20ff"),
+            ("surface-raised-base-hover", "#293A3Cff"),
+            ("border-border-base", "#303D40ff"),
+            ("border-border-strong", "#4B6160ff"),
             ("border-border-focus", NODUS_ACCENT_DARK),
-            ("text-text-base", "#F2EDE4ff"),
-            ("text-text-muted", "#B5ACA0ff"),
-            ("text-text-faint", "#91887Cff"),
-            ("text-text-contrast", "#1B1712ff"),
-            ("text-text-inverse", "#161513ff"),
+            ("text-text-base", "#F2EDE2ff"),
+            ("text-text-muted", "#BAC6C1ff"),
+            ("text-text-faint", "#A3B5ACff"),
+            ("text-text-contrast", "#162A24ff"),
+            ("text-text-inverse", "#191F22ff"),
             ("text-text-accent", NODUS_ACCENT_DARK),
-            ("text-text-accent-hover", "#E3C69Bff"),
+            ("text-text-accent-hover", "#C3E3D5ff"),
             ("text-text-code-accent", NODUS_ACCENT_DARK),
             ("background-bg-accent", NODUS_ACCENT_DARK),
-            ("state-bg-info", "#3A2F1Fff"),
-            ("state-border-info", "#8A6F4Aff"),
+            ("state-bg-info", "#243B37ff"),
+            ("state-border-info", "#6E9C8Aff"),
             ("state-fg-info", NODUS_ACCENT_DARK),
-            ("text-text-wikilink", "#C9A36Aff"),
+            ("text-text-wikilink", "#A8D5C2ff"),
             ("syntax-comment", "#AEAEAEff"),
             ("syntax-string", "#96E3A6ff"),
             ("syntax-keyword", "#F799C6ff"),
@@ -194,7 +194,7 @@ fn nodus_tokens(light: bool) -> Tokens {
             ("syntax-variable", "#EDEDEDff"),
             ("syntax-punctuation", "#707070ff"),
             ("icon-icon-accent", NODUS_ACCENT_DARK),
-            ("icon-icon-accent-hover", "#E3C69Bff"),
+            ("icon-icon-accent-hover", "#C3E3D5ff"),
         ]
     };
     entries

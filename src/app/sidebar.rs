@@ -157,8 +157,48 @@ pub fn render_sidebar(
                         .border_color(t.border)
                 })
                 .when(has_workspace, |el| {
-                    el.child(nav)
-                        .child(render_sidebar_header(root, mode, has_workspace, cx))
+                    el.child(
+                        nav_button(
+                            "sidebar-workspace",
+                            "workspace",
+                            root.runtime.as_ref().unwrap().workspace.name(),
+                            false,
+                            t,
+                        )
+                        .h(px(theme::HEADER_HEIGHT))
+                        .child(div().flex_1())
+                        .child(icon("chevron-down", 12.0, t.muted))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.modal = Some(ModalKind::WorkspaceSwitcher);
+                            this.modal_field = None;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        nav_button("sidebar-quick-search", "search", "Search notes", false, t)
+                            .bg(t.surface)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_quick_switcher(
+                                    &crate::app::actions::QuickSwitcher,
+                                    window,
+                                    cx,
+                                )
+                            })),
+                    )
+                    .child(nav)
+                    .child(
+                        nav_button("sidebar-new-note", "plus", "New note", true, t).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.open_new_note_modal(&NewNote, window, cx)
+                            }),
+                        ),
+                    )
+                    .child(render_sidebar_header(
+                        root,
+                        mode,
+                        has_workspace,
+                        cx,
+                    ))
                 })
                 .child(render_sidebar_body(root, mode, cx))
                 .child(footer),
@@ -192,6 +232,7 @@ fn nav_button(
     let color = if selected { t.fg } else { t.dim };
     div()
         .id(id)
+        .min_w_0()
         .tab_index(0)
         .key_context("NodusControl")
         .h(px(theme::ROW_HEIGHT))
@@ -211,7 +252,7 @@ fn nav_button(
         .text_color(color)
         .cursor_pointer()
         .child(icon(glyph, 16.0, color))
-        .child(label.to_owned())
+        .child(div().min_w_0().truncate().child(label.to_owned()))
 }
 
 fn render_sidebar_header(
@@ -221,7 +262,7 @@ fn render_sidebar_header(
     cx: &mut Context<NodusRoot>,
 ) -> impl IntoElement {
     let heading = match mode {
-        SidebarMode::Files => "Explorer",
+        SidebarMode::Files => "Folders",
         SidebarMode::Search => "Workspace search",
         SidebarMode::Tags => "All tags",
     };

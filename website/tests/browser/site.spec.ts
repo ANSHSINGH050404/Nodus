@@ -15,6 +15,8 @@ for (const path of ['/', '/download', '/guide', '/support', '/privacy', '/change
     expect(errors).toEqual([])
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true)
     if (path === '/') {
+      await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
+      await page.getByText('Explore the graph ↗', { exact: true }).click()
       const canvas = page.locator('.graph-canvas')
       await canvas.scrollIntoViewIfNeeded()
       await expect.poll(() => canvas.evaluate((element) => {
@@ -29,6 +31,27 @@ for (const path of ['/', '/download', '/guide', '/support', '/privacy', '/change
     if (path === '/guide') await page.screenshot({ path: testInfo.outputPath('page.png'), fullPage: true })
   })
 }
+
+test('instrument previews preserve search, links, and keyboard graph navigation', async ({ page }) => {
+  await page.goto('/')
+  await page.getByText('Try it ↗', { exact: true }).click()
+  const search = page.getByRole('combobox')
+  await search.fill('reading')
+  await expect(page.getByRole('option')).toHaveCount(1)
+  await search.press('Enter')
+  await expect(page.locator('.switcher-opened')).toContainText('Reading notes')
+  await page.getByRole('button', { name: 'Back to the switcher', exact: true }).click()
+  await page.getByText('Follow a link ↗', { exact: true }).click()
+  await expect(page.locator('.link-rendered')).toBeVisible()
+  const { violations } = await new AxeBuilder({ page }).analyze()
+  expect(violations.filter(({ impact }) => impact === 'serious' || impact === 'critical').map(({ id, nodes }) => ({ id, elements: nodes.map(({ target }) => target) }))).toEqual([])
+  await page.getByText('Explore the graph ↗', { exact: true }).click()
+  const graph = page.locator('.graph-canvas')
+  await graph.focus()
+  await graph.press('ArrowRight')
+  await graph.press('Enter')
+  await expect(page.locator('.graph-readout')).toHaveClass(/is-pinned/)
+})
 
 test('help links lead to useful pages and downloads stay external', async ({ page }) => {
   await page.goto('/')
