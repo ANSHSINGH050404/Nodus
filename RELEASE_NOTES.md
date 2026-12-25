@@ -1,3 +1,19 @@
+# Nodus 0.4.14
+
+A calmer workspace, refreshed branding, and a website aligned with the Nodus Figma redesign.
+
+- Charcoal-green and warm-paper surfaces with mint and forest accents. Classic and imported themes retain their palettes.
+- A connected-node N logo across the desktop icons, website, favicon, and social preview.
+- Bundled Lora display headings, with Inter interface text and the existing user-controlled typography scale.
+- Workspace identity, Search notes, and New note actions in the sidebar.
+- A Reading note-context panel combining a clickable outline and backlinks, controlled by the existing backlinks shortcut. Narrow windows retain the discovery strip, and focus mode restores the prior layout.
+- A scrollable settings layout with section navigation and a compact-window presentation.
+- A light website with expandable interactive workspace, link, search, and graph previews. Download and help routes remain available.
+
+Notes and attachments remain ordinary files. No workspace migration is required.
+
+Release preparation only: signing, platform packaging, installation/upgrade checks, and package checksums are pending. No 0.4.14 packages have been published. Confirm and document the actual Windows/macOS signing status before tagging or publishing these notes.
+
 # Nodus 0.4.13
 
 This release combines the 0.4.11 editor, 0.4.12 linking and 0.4.13 capture milestones.
