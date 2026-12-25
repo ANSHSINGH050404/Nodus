@@ -11,6 +11,28 @@ export default function ChangelogPage() {
       <article>
         <h2>Version {RELEASE_VERSION}</h2>
         <section className="download-row">
+          <h3>A calmer workspace and refreshed branding</h3>
+          <ul>
+            <li>Charcoal-green and warm-paper surfaces with Mint and Forest accents, while Classic and imported themes retain their palettes.</li>
+            <li>A connected-node N logo across the desktop icons, website, favicon, and social preview, with bundled Lora display headings alongside Inter interface text.</li>
+            <li>Workspace identity, Search notes, and New note in the sidebar, plus a scrollable settings layout with section navigation and a compact-window view.</li>
+            <li>A Reading note-context panel combining a clickable outline and backlinks, controlled by the existing backlinks shortcut. Narrow windows keep the discovery strip, and focus mode restores the prior layout.</li>
+            <li>A light website with expandable interactive workspace, link, search, and graph previews.</li>
+          </ul>
+          <p>Windows is unsigned. The universal macOS app is ad-hoc signed without Apple notarization. Linux requires glibc 2.35 or newer. See the <Link href="/guide">installation guide</Link> and verify the SHA-256 checksum for your download.</p>
+        </section>
+        <h2>Version 0.4.13</h2>
+        <section className="download-row">
+          <h3>Writing, linking, and capture improvements</h3>
+          <ul>
+            <li>Select text with the selection toolbar or editor menu, insert Markdown links, and reopen closed tabs. Switch editing modes without losing your place, and double-click a Reading block to edit its source.</li>
+            <li>Complete WikiLinks and headings as you type, create linked notes, and extract selected text into a new note. Paste or drop images into Attachments with a keyboard-accessible picker.</li>
+            <li>Use slash commands on an empty line for Markdown structures and local templates. Background Quick Capture saves notes with descriptive filenames and returns focus to the current note.</li>
+          </ul>
+          <p>Windows is unsigned. The universal macOS app is ad-hoc signed without Apple notarization. Linux requires glibc 2.35 or newer. See the <Link href="/guide">installation guide</Link> and verify the SHA-256 checksum for your download.</p>
+        </section>
+        <h2>Version 0.4.10</h2>
+        <section className="download-row">
           <h3>Built-in plugins with clearer settings</h3>
           <ul>
             <li>Calendar works with no note open, including creating the first daily note in a workspace.</li>

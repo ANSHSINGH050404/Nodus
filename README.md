@@ -19,7 +19,7 @@ The installer runs per-user, does not require administrator rights, and can be
 removed from **Settings → Apps**.
 
 macOS 11 and newer users can download the universal DMG or ZIP from the
-[0.4.10 release](https://github.com/ANSHSINGH050404/Nodus/releases/tag/v0.4.10). The app is ad-hoc signed without Apple notarization and may be blocked on first launch. See the website installation guide before installing.
+[0.4.14 release](https://github.com/ANSHSINGH050404/Nodus/releases/tag/v0.4.14). The app is ad-hoc signed without Apple notarization and may be blocked on first launch. See the website installation guide before installing.
 Previously published builds may be unsigned. Release builds publish a SHA256 checksum next to
 every archive so you can verify the download.
 
@@ -29,7 +29,7 @@ signature does not guarantee that SmartScreen immediately trusts a new publisher
 
 ## Code signing policy
 
-The normal Windows 0.4.10 release is unsigned, published with maintainer approval
+The normal Windows 0.4.14 release is unsigned, published with maintainer approval
 from the tested CI installer. Windows may show a SmartScreen warning.
 Future Windows release tags require Authenticode signatures unless explicitly approved; macOS uses Developer ID
 signing plus Apple notarization. New tagged releases fail if required credentials
@@ -90,6 +90,22 @@ files. Attachments remain ordinary files in the workspace and can be opened
 from the file explorer. Nodus does not provide a hosted sync service, a native
 mobile app, or an executable plugin runtime. Mobile Git clients can commit
 vault changes for desktop sync.
+
+## Workspace redesign in 0.4.14
+
+Version 0.4.14 refreshes the workspace, branding, and website. New profiles use
+charcoal-green and warm-paper surfaces with Mint and Forest accents, a
+connected-node N mark, and bundled Lora display headings alongside Inter
+interface text. Classic and imported themes retain their existing palettes.
+
+- The sidebar shows the workspace identity, Search notes, and New note. Settings
+  scrolls in a single column with section navigation on wide windows and a
+  compact layout on smaller ones.
+- Reading mode adds a note-context panel with a clickable outline and backlinks,
+  controlled by the existing backlinks shortcut. Narrow windows retain the
+  discovery strip, and focus mode restores the prior layout.
+- The website uses a light design with expandable workspace, link, search, and
+  graph previews. Download and help routes remain available.
 
 ## Capture, recovery, and project views
 
