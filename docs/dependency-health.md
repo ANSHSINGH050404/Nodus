@@ -1,5 +1,17 @@
 # Dependency health
 
+## Release security update, 2026-12-29
+
+The 0.4.15 release lockfile upgrades `zbus` and `zbus_macros` to 5.19.1
+to address RUSTSEC-2026-0724, reported by the release preparation's security
+workflow. Its compatible dependency family now uses `zbus_names` 4.3.4 and
+`zvariant` / `zvariant_derive` 5.15.0. These packages require Rust 1.87, so
+the manifest's minimum Rust version is raised accordingly.
+
+The `cargo audit --deny yanked` gate remains enabled. The maintenance warnings
+in the historical inventory below are not suppressed by this update. Platform
+release workflows verify the updated lockfile before publishing packages.
+
 ## Lockfile review, 2026-12-25
 
 `cargo-audit 0.23.0 audit --deny yanked --json` passed with zero
