@@ -204,7 +204,12 @@ impl NodusRoot {
                         read_note(&path)? == expected,
                         "The note changed while saving properties"
                     );
-                    atomic_write_if_unchanged(&path, &updated, content_revision(&expected))?;
+                    write_note_if_unchanged(
+                        &workroot,
+                        &worknote,
+                        &updated,
+                        content_revision(&expected),
+                    )?;
                     Ok::<_, anyhow::Error>((updated, modified_time(&path)))
                 })
                 .await;

@@ -253,7 +253,9 @@ fn apply_with_writer(
             fs::read_to_string(&destination)? == source.updated,
             "New note changed during rename; original is preserved"
         );
+        let history_move = history.move_note(&plan.old, &plan.new)?;
         fs::remove_file(&source_path).context("Could not finish renaming original note")?;
+        history_move.commit();
         Ok(())
     })();
     if let Err(error) = result {
@@ -352,11 +354,75 @@ fn code_ranges(markdown: &str) -> Vec<std::ops::Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rename_keeps_old_versions_under_the_new_note_identity() {
+        let (root, index) = fixture(&[("Old.md", "current"), ("Source.md", "[[Old]]")]);
+        let storage = tempfile::tempdir().unwrap();
+        let history = HistoryStore::at(storage.path().into());
+        let old = note("Old.md");
+        let new = note("New.md");
+        history.capture_before_write(&old, "earlier").unwrap();
+        history
+            .capture_before_write(&new, "previous occupant")
+            .unwrap();
+        let plan = build_plan(root.path(), &index, &old, "New").unwrap();
+        apply_plan(root.path(), &plan, &history).unwrap();
+        assert!(history.list(&old).unwrap().is_empty());
+        let versions: Vec<_> = history
+            .list(&new)
+            .unwrap()
+            .iter()
+            .map(|snapshot| history.read(snapshot).unwrap())
+            .collect();
+        assert!(versions.contains(&"earlier".to_string()));
+        assert!(versions.contains(&"current".to_string()));
+        assert!(versions.contains(&"previous occupant".to_string()));
+    }
+
+    #[test]
+    fn history_transfer_failure_rolls_back_note_and_incoming_links() {
+        let (root, index) = fixture(&[("Old.md", "current"), ("Source.md", "[[Old]]")]);
+        let storage = tempfile::tempdir().unwrap();
+        let history = HistoryStore::at(storage.path().into());
+        let old = note("Old.md");
+        let snapshot = history
+            .capture_before_write(&old, "current")
+            .unwrap()
+            .unwrap();
+        let existing = storage.path().join("notes/New.md/snapshots");
+        fs::create_dir_all(&existing).unwrap();
+        fs::write(
+            existing.join(format!("{}.md", snapshot.id)),
+            "destination history",
+        )
+        .unwrap();
+        let plan = build_plan(root.path(), &index, &old, "New").unwrap();
+        assert!(apply_plan(root.path(), &plan, &history).is_err());
+        assert_eq!(
+            fs::read_to_string(root.path().join("Old.md")).unwrap(),
+            "current"
+        );
+        assert_eq!(
+            fs::read_to_string(root.path().join("Source.md")).unwrap(),
+            "[[Old]]"
+        );
+        assert!(!root.path().join("New.md").exists());
+        assert_eq!(history.read(&snapshot).unwrap(), "current");
+        assert_eq!(
+            history
+                .read(&history.list(&note("New.md")).unwrap()[0])
+                .unwrap(),
+            "destination history"
+        );
+    }
+
     #[test]
     fn external_edit_between_validation_and_replacement_is_preserved() {
         let (root, index) = fixture(&[("Old.md", "original"), ("Source.md", "[[Old]]")]);
         let plan = build_plan(root.path(), &index, &note("Old.md"), "New").unwrap();
-        let history = HistoryStore::for_workspace(root.path()).unwrap();
+        let history_storage = tempfile::tempdir().unwrap();
+        let history = HistoryStore::at(history_storage.path().to_path_buf());
         let result = apply_with_writer(root.path(), &plan, &history, |path, text, expected| {
             fs::write(path, "external edit").unwrap();
             atomic_write_if_unchanged(path, text, expected)
@@ -418,7 +484,8 @@ mod tests {
         fs::create_dir(root.path().join("B")).unwrap();
         let plan =
             build_plan_to(root.path(), &index, &note("A/Old.md"), &note("B/Old.md")).unwrap();
-        let history = HistoryStore::for_workspace(root.path()).unwrap();
+        let history_storage = tempfile::tempdir().unwrap();
+        let history = HistoryStore::at(history_storage.path().to_path_buf());
         apply_plan(root.path(), &plan, &history).unwrap();
         assert_eq!(
             fs::read_to_string(root.path().join("B/Old.md")).unwrap(),
@@ -439,7 +506,8 @@ mod tests {
             ("B.md", "[[Old]]"),
         ]);
         let plan = build_plan(root.path(), &index, &note("Old.md"), "New").unwrap();
-        let history = HistoryStore::for_workspace(root.path()).unwrap();
+        let history_storage = tempfile::tempdir().unwrap();
+        let history = HistoryStore::at(history_storage.path().to_path_buf());
         let mut writes = 0;
         let result = apply_with_writer(root.path(), &plan, &history, |path, text, expected| {
             writes += 1;
@@ -530,7 +598,8 @@ mod tests {
         let (root, index) = fixture(&[("Old.md", "original"), ("Source.md", "[[Old]]")]);
         let plan = build_plan(root.path(), &index, &note("Old.md"), "New").unwrap();
         fs::write(root.path().join("Source.md"), "external").unwrap();
-        let history = HistoryStore::for_workspace(root.path()).unwrap();
+        let history_storage = tempfile::tempdir().unwrap();
+        let history = HistoryStore::at(history_storage.path().to_path_buf());
         assert!(apply_plan(root.path(), &plan, &history).is_err());
         assert_eq!(
             fs::read_to_string(root.path().join("Old.md")).unwrap(),
@@ -543,7 +612,8 @@ mod tests {
     fn commits_rename_and_updates_incoming_links_with_history() {
         let (root, index) = fixture(&[("Old.md", "original"), ("Source.md", "[[Old]]")]);
         let plan = build_plan(root.path(), &index, &note("Old.md"), "New").unwrap();
-        let history = HistoryStore::for_workspace(root.path()).unwrap();
+        let history_storage = tempfile::tempdir().unwrap();
+        let history = HistoryStore::at(history_storage.path().to_path_buf());
         apply_plan(root.path(), &plan, &history).unwrap();
         assert!(!root.path().join("Old.md").exists());
         assert_eq!(
@@ -585,7 +655,8 @@ mod tests {
         assert_eq!(source.updated, "[[Archive/New]] and [[Archive/New#Part]]");
         assert!(plan.edits.iter().all(|edit| edit.note != note("Links.md")));
 
-        let history = HistoryStore::for_workspace(root.path()).unwrap();
+        let history_storage = tempfile::tempdir().unwrap();
+        let history = HistoryStore::at(history_storage.path().to_path_buf());
         apply_plan(root.path(), &plan, &history).unwrap();
         let renamed = fs::read_to_string(root.path().join("Archive/New.md")).unwrap();
         assert_eq!(

@@ -7,6 +7,7 @@
 pub mod attachments;
 pub mod capture;
 mod fs;
+pub(crate) use fs::move_to_os_trash;
 pub(crate) mod import;
 mod lease;
 pub(crate) mod save;
@@ -15,7 +16,7 @@ pub use lease::WorkspaceLease;
 pub use fs::{
     atomic_write, atomic_write_if_unchanged, content_revision, create_folder, create_note,
     create_note_with_contents, delete_entry, modified_time, move_entry, open_external, read_note,
-    rename_entry, safe_join, unique_path,
+    rename_entry, safe_join, unique_path, write_note_if_unchanged,
 };
 
 use anyhow::{Context, Result, bail};
@@ -180,6 +181,7 @@ impl Workspace {
     }
 
     pub fn read_note(&self, note: &NoteId) -> Result<String> {
+        fs::validate_workspace_root(&self.root)?;
         fs::read_note(&safe_join(&self.root, note.as_path())?)
     }
 

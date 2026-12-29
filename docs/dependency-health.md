@@ -1,5 +1,43 @@
 # Dependency health
 
+## Lockfile review, 2026-12-25
+
+`cargo-audit 0.23.0 audit --deny yanked --json` passed with zero
+vulnerabilities and no yanked packages. The advisory database was commit
+`bc59f0e1a3b483937cc168f612e1fee83e0216ec` (updated 2026-12-24).
+All twelve maintenance advisories in the earlier inventory below remain: none
+disappeared. Multiple font package versions produce fifteen package warnings.
+No dependency or lockfile update is included in this review.
+
+Inverse paths were checked with `cargo tree --locked --target all -i <package>`;
+the all-targets graph matters because several warnings are absent on Windows.
+
+| Remaining package | Path from a direct Nodus dependency | Replacement candidate / blocker |
+| --- | --- | --- |
+| async-std 1.13.2 | gpui_http_client 0.2.2 → zed-async-tar 0.5.0-zed | Upstream tar/client migration to smol; not a lockfile-only replacement |
+| pin-utils 0.1.1 | Same path → async-std | Upstream replacement with `core::pin::pin!` / pin-project-lite |
+| chrono 0.4.45 | trash 5.2.9 (non-Windows path) | Upstream trash date handling must migrate to jiff/time; preserve OS trash timestamps |
+| instant 0.1.13 | gpui / gpui_http_client → gpui_util 0.2.2 → futures-lite 1.13.0 → fastrand 1.9.0 | Upstream futures-lite/fastrand upgrade or web-time migration |
+| paste 1.0.15 | gpui 0.2.2 → image 0.25.9 → ravif 0.12.0 → rav1e 0.8.1 | Upstream rav1e migration to pastey or built-in macros |
+| proc-macro-error2 2.0.1 | gpui 0.2.2 → stacksafe 0.1.4 → stacksafe-macro 0.1.4 | Upstream macro migration to manyhow/proc-macro2-diagnostics; also emits the existing future-compatibility warning |
+| rustls-pemfile 2.2.0 | gpui_http_client 0.2.2 → zed-reqwest 0.12.15-zed | Upstream HTTP fork migration to rustls-pki-types `PemObject` |
+| rustybuzz 0.14.1 | gpui 0.2.2 → cosmic-text 0.14.2 | Upstream text shaping migration to harfrust |
+| rustybuzz 0.20.1 | gpui 0.2.2 → usvg 0.45.1 (also via resvg) | Upstream SVG shaping migration to harfrust |
+| ttf-parser 0.20.0 / 0.21.1 | gpui → cosmic-text (fontdb 0.16.2 / rustybuzz 0.14.1) | Upstream font stack migration to skrifa |
+| ttf-parser 0.25.1 | latex-rust 2.1.1; also gpui → usvg → fontdb 0.23.0 / rustybuzz 0.20.1 | Both math and SVG/font stacks need migration to skrifa |
+| zbus_names 4.3.1 | gpui → ashpd 0.11.1 or oo7 0.5.0 → zbus 5.13.2 / zbus_macros | zbus 6 integrates names; ashpd/oo7 API migration required |
+| zvariant 5.9.2 / zvariant_derive 5.9.2 | Same portal/keyring paths through zbus and zbus_names | zbus 6 integrates wire/derive functionality; GVariant users need zgvariant |
+
+These are candidates identified by the advisories, not verified drop-in updates.
+No patched version is advertised by these maintenance advisories. Prefer an
+upstream GPUI/HTTP-client update that migrates its parents together. Forcing
+unrelated major versions through Cargo patches would bypass those API changes.
+Any proposed update needs locked fmt/clippy/tests/build on Windows, macOS and
+Linux, plus native text shaping, math/SVG rendering, TLS, portal/keyring and
+trash/restore checks as applicable. Keep the audit gate and warnings visible.
+
+## Earlier inventory (2026-12-09)
+
 The 2026-12-09 RustSec audit reported three vulnerabilities in `serde_json`
 1.0.154: RUSTSEC-2026-0649, RUSTSEC-2026-0650, and RUSTSEC-2026-0659. The
 lockfile updates `serde_json` to 1.0.157, which resolves all three. The same

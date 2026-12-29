@@ -1,7 +1,7 @@
 //! A guarded note save that can run entirely on a worker, including index COW.
 use std::{path::PathBuf, sync::Arc, time::SystemTime};
 
-use super::{atomic_write_if_unchanged, content_revision, modified_time, read_note};
+use super::{content_revision, modified_time, read_note, safe_join, write_note_if_unchanged};
 use crate::{
     history::HistoryStore,
     index::{IndexRevision, SharedNoteIndex},
@@ -10,7 +10,7 @@ use crate::{
 };
 
 pub(crate) struct SaveRequest {
-    pub path: PathBuf,
+    pub root: PathBuf,
     pub note: NoteId,
     pub text: String,
     pub expected_revision: [u8; 32],
@@ -33,7 +33,9 @@ pub(crate) enum SaveError {
 
 impl SaveRequest {
     pub(crate) fn run(mut self) -> Result<SavedNote, SaveError> {
-        let disk = read_note(&self.path).map_err(SaveError::Storage)?;
+        super::fs::validate_workspace_root(&self.root).map_err(SaveError::Storage)?;
+        let path = safe_join(&self.root, self.note.as_path()).map_err(SaveError::Storage)?;
+        let disk = read_note(&path).map_err(SaveError::Storage)?;
         if content_revision(&disk) != self.expected_revision {
             return Err(SaveError::Conflict(disk));
         }
@@ -42,9 +44,10 @@ impl SaveRequest {
                 .capture_before_write(&self.note, &disk)
                 .map_err(SaveError::Storage)?;
             if let Err(error) =
-                atomic_write_if_unchanged(&self.path, &self.text, self.expected_revision)
+                write_note_if_unchanged(&self.root, &self.note, &self.text, self.expected_revision)
             {
-                if let Ok(latest) = read_note(&self.path)
+                if let Ok(latest) =
+                    safe_join(&self.root, self.note.as_path()).and_then(|path| read_note(&path))
                     && content_revision(&latest) != self.expected_revision
                 {
                     return Err(SaveError::Conflict(latest));
@@ -53,7 +56,7 @@ impl SaveRequest {
             }
         }
         let revision = content_revision(&self.text);
-        let mtime = modified_time(&self.path);
+        let mtime = modified_time(&path);
         let base_index = self.index.revision_token();
         let text: Arc<str> = Arc::from(self.text);
         let signals = crate::markdown::extract_note_signals(&text);
@@ -83,7 +86,7 @@ mod tests {
         let index: SharedNoteIndex = NoteIndex::build([(note.clone(), "before".into())]).into();
         let reader = index.clone();
         let request = SaveRequest {
-            path: path.clone(),
+            root: std::fs::canonicalize(temp.path()).unwrap(),
             note: note.clone(),
             text: "after #tag".into(),
             expected_revision: content_revision("before"),
@@ -99,7 +102,7 @@ mod tests {
         assert_eq!(saved.index.links().source(&note), Some("after #tag"));
         atomic_write(&path, "external").unwrap();
         let request = SaveRequest {
-            path: path.clone(),
+            root: std::fs::canonicalize(temp.path()).unwrap(),
             note,
             text: "must not overwrite".into(),
             expected_revision: saved.revision,
@@ -121,7 +124,7 @@ mod tests {
         let index: SharedNoteIndex = NoteIndex::build([(note.clone(), "before".into())]).into();
         let reader = index.clone();
         let request = SaveRequest {
-            path: path.clone(),
+            root: std::fs::canonicalize(temp.path()).unwrap(),
             note: note.clone(),
             text: "must not write".into(),
             expected_revision: content_revision("before"),

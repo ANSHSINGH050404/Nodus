@@ -11,15 +11,53 @@ use crate::notes::{NoteId, is_markdown_path, is_safe_file_name, note_file_name};
 /// Write a file atomically: a temporary file in the same directory is flushed
 /// to disk, then renamed over the destination.
 pub fn atomic_write(path: &Path, contents: &str) -> Result<()> {
-    persist_note(path, contents, None)
+    persist_note(path, contents, None, || Ok(()))
 }
 
 /// Recheck content after staging the write so history capture cannot hide an external edit.
 pub fn atomic_write_if_unchanged(path: &Path, contents: &str, expected: [u8; 32]) -> Result<()> {
-    persist_note(path, contents, Some(expected))
+    persist_note(path, contents, Some(expected), || Ok(()))
 }
 
-fn persist_note(path: &Path, contents: &str, expected: Option<[u8; 32]>) -> Result<()> {
+/// Save a workspace note, rechecking its path before staging and committing.
+pub fn write_note_if_unchanged(
+    root: &Path,
+    note: &NoteId,
+    contents: &str,
+    expected: [u8; 32],
+) -> Result<()> {
+    validate_workspace_root(root)?;
+    let path = safe_join(root, note.as_path())?;
+    persist_note(&path, contents, Some(expected), || {
+        validate_workspace_root(root)?;
+        safe_join(root, note.as_path()).map(|_| ())
+    })
+}
+
+/// Workspace::open resolves roots canonically. Recheck their entire ancestry:
+/// a regular-looking root can be redirected through a newly replaced parent.
+pub(super) fn validate_workspace_root(root: &Path) -> Result<()> {
+    for ancestor in root.ancestors().filter(|path| !path.as_os_str().is_empty()) {
+        let metadata = fs::symlink_metadata(ancestor).with_context(|| {
+            format!(
+                "could not inspect workspace ancestor {}",
+                ancestor.display()
+            )
+        })?;
+        if is_link(&metadata) {
+            bail!("symbolic links are not allowed in workspace root ancestry");
+        }
+    }
+    Ok(())
+}
+
+fn persist_note(
+    path: &Path,
+    contents: &str,
+    expected: Option<[u8; 32]>,
+    validate: impl Fn() -> Result<()>,
+) -> Result<()> {
+    validate()?;
     let parent = path
         .parent()
         .with_context(|| format!("{} has no parent directory", path.display()))?;
@@ -39,6 +77,7 @@ fn persist_note(path: &Path, contents: &str, expected: Option<[u8; 32]>) -> Resu
         let guard = COMMIT
             .lock()
             .map_err(|_| anyhow::anyhow!("note save lock unavailable"))?;
+        validate()?;
         let current = read_note(path)?;
         if content_revision(&current) != expected {
             bail!(
@@ -49,6 +88,7 @@ fn persist_note(path: &Path, contents: &str, expected: Option<[u8; 32]>) -> Resu
     } else {
         None
     };
+    validate()?;
     temp.persist(path)
         .map_err(|error| error.error)
         .with_context(|| format!("could not replace {}", path.display()))?;
@@ -263,12 +303,34 @@ pub fn delete_entry(root: &Path, relative: &Path) -> Result<()> {
     if !path.exists() {
         bail!("{} does not exist", relative.display());
     }
-    trash::delete(&path).with_context(|| {
+    move_to_os_trash(&path).with_context(|| {
         format!(
             "could not move {} to the recycle bin; nothing was deleted",
             relative.display()
         )
     })
+}
+
+/// Windows shell trash uses an STA COM apartment. GPUI's executor threads can
+/// already be initialized as MTA, and reinitializing one as STA panics inside
+/// the trash crate. A fresh thread owns the shell operation and its apartment.
+/// Callers still run this blocking operation outside the foreground executor.
+pub(crate) fn move_to_os_trash(path: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let path = path.to_path_buf();
+        std::thread::Builder::new()
+            .name("nodus-trash".into())
+            .spawn(move || trash::delete(path))
+            .context("could not start the Windows trash worker")?
+            .join()
+            .map_err(|_| {
+                anyhow::anyhow!("Windows trash worker failed; check the retained recovery copy")
+            })??;
+    }
+    #[cfg(not(windows))]
+    trash::delete(path)?;
+    Ok(())
 }
 
 pub fn open_external(path: &Path) -> Result<()> {
@@ -278,6 +340,9 @@ pub fn open_external(path: &Path) -> Result<()> {
 
 /// Join a workspace-relative path, rejecting traversal and absolute paths.
 pub fn safe_join(root: &Path, relative: &Path) -> Result<PathBuf> {
+    if fs::symlink_metadata(root).is_ok_and(|metadata| is_link(&metadata)) {
+        bail!("symbolic links are not allowed as workspace operation roots");
+    }
     if relative.is_absolute() {
         bail!("absolute paths are not allowed");
     }
@@ -370,6 +435,73 @@ pub fn modified_time(path: &Path) -> Option<std::time::SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn workspace_save_rejects_a_redirected_parent_without_changing_external_text() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let folder = root.path().join("Folder");
+        fs::create_dir(&folder).unwrap();
+        atomic_write(&folder.join("A.md"), "saved").unwrap();
+        atomic_write(&outside.path().join("A.md"), "saved").unwrap();
+        fs::rename(&folder, root.path().join("Moved")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), &folder).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", "New-Item -ItemType Junction -Path $env:NODUS_TEST_LINK -Target $env:NODUS_TEST_TARGET -ErrorAction Stop | Out-Null"])
+            .env("NODUS_TEST_LINK", &folder)
+            .env("NODUS_TEST_TARGET", outside.path())
+            .status().unwrap().success());
+        let note = NoteId::parse("Folder/A.md").unwrap();
+        assert!(
+            write_note_if_unchanged(
+                &fs::canonicalize(root.path()).unwrap(),
+                &note,
+                "local edits",
+                content_revision("saved")
+            )
+            .is_err()
+        );
+        assert_eq!(read_note(&outside.path().join("A.md")).unwrap(), "saved");
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn workspace_read_and_save_reject_a_redirected_ancestor_of_the_root() {
+        let base = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let parent = base.path().join("Parent");
+        let root = parent.join("Workspace");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir(outside.path().join("Workspace")).unwrap();
+        atomic_write(&root.join("A.md"), "saved").unwrap();
+        let external_note = outside.path().join("Workspace/A.md");
+        atomic_write(&external_note, "saved").unwrap();
+        let workspace = super::super::Workspace::open(&root).unwrap();
+        fs::rename(&parent, base.path().join("Moved")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), &parent).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", "New-Item -ItemType Junction -Path $env:NODUS_TEST_LINK -Target $env:NODUS_TEST_TARGET -ErrorAction Stop | Out-Null"])
+            .env("NODUS_TEST_LINK", &parent)
+            .env("NODUS_TEST_TARGET", outside.path())
+            .status().unwrap().success());
+        let note = NoteId::parse("A.md").unwrap();
+        assert!(workspace.read_note(&note).is_err());
+        assert!(
+            write_note_if_unchanged(
+                workspace.root(),
+                &note,
+                "local edits",
+                content_revision("saved")
+            )
+            .is_err()
+        );
+        assert_eq!(read_note(&external_note).unwrap(), "saved");
+    }
 
     #[test]
     fn concurrent_guarded_saves_only_accept_one_writer_per_revision() {

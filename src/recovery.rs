@@ -299,7 +299,7 @@ impl RecoveryStore {
         }
         fs::rename(staging.path(), &committed)
             .context("could not commit recovery copy; original is unchanged")?;
-        trash::delete(&source).context(
+        crate::workspace::move_to_os_trash(&source).context(
             "could not move original to OS trash; original and Nodus recovery copy were retained",
         )?;
         Ok(info)
@@ -726,6 +726,47 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(source.join("A.md")).unwrap(), "note");
         assert!(store.list_trash().unwrap().is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn renamed_unicode_note_can_be_trashed_from_an_mta_worker_and_restored() {
+        // GPUI may have already initialized pooled workers as MTA. Shell trash
+        // must own a different thread rather than trying to change that worker.
+        #[link(name = "ole32")]
+        unsafe extern "system" {
+            fn CoInitializeEx(reserved: *const std::ffi::c_void, mode: u32) -> i32;
+            fn CoUninitialize();
+        }
+        std::thread::spawn(|| {
+            let initialized = unsafe { CoInitializeEx(std::ptr::null(), 0) };
+            assert!(initialized >= 0);
+            struct Apartment;
+            impl Drop for Apartment {
+                fn drop(&mut self) {
+                    unsafe { CoUninitialize() };
+                }
+            }
+            let _apartment = Apartment;
+            let root = tempfile::tempdir().unwrap();
+            let storage = tempfile::tempdir().unwrap();
+            let store = RecoveryStore::at(root.path(), storage.path()).unwrap();
+            let original =
+                crate::workspace::create_note(root.path(), Path::new(""), "QA é 東京").unwrap();
+            let duplicate =
+                crate::workspace::create_note(root.path(), Path::new(""), "QA é 東京").unwrap();
+            let renamed =
+                crate::workspace::rename_entry(root.path(), duplicate.as_path(), "QA Renamed")
+                    .unwrap();
+            let entry = store.trash_entry(&renamed).unwrap();
+            assert!(!root.path().join(&renamed).exists());
+            assert!(root.path().join(original.as_path()).exists());
+            let restored = store.restore_trash(&entry.id).unwrap();
+            assert_eq!(std::fs::read(root.path().join(restored)).unwrap(), b"");
+            assert!(store.list_trash().unwrap().is_empty());
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

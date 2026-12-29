@@ -379,8 +379,7 @@ impl EntityInputHandler for TextField {
         }
         self.selected_range = new_selected_range_utf16
             .as_ref()
-            .map(|r| self.range_from_utf16(r))
-            .map(|r| r.start + range.start..r.end + range.start)
+            .map(|r| composition_selection(new_text, r, range.start))
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
         self.selection_reversed = false;
         cx.emit(TextFieldEvent::Changed(next));
@@ -652,5 +651,30 @@ impl Render for TextField {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .child(FieldTextElement { field: cx.entity() })
+    }
+}
+
+fn composition_selection(text: &str, selected: &Range<usize>, start: usize) -> Range<usize> {
+    let byte_offset = |offset| {
+        let mut units = 0;
+        for (byte, ch) in text.char_indices() {
+            if units >= offset {
+                return byte;
+            }
+            units += ch.len_utf16();
+        }
+        text.len()
+    };
+    start + byte_offset(selected.start)..start + byte_offset(selected.end)
+}
+
+#[cfg(test)]
+mod ime_tests {
+    use super::*;
+    #[test]
+    fn composition_selection_is_relative_to_inserted_unicode_not_field_prefix() {
+        assert_eq!(composition_selection("\u{6f22}", &(1..1), 1), 4..4);
+        assert_eq!(composition_selection("\u{1f980}\u{6587}", &(2..3), 2), 6..9);
+        assert_eq!(composition_selection("\u{6f22}", &(99..99), 1), 4..4);
     }
 }

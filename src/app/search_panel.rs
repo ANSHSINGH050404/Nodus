@@ -61,6 +61,8 @@ pub fn render_search_panel(root: &NodusRoot, cx: &mut Context<NodusRoot>) -> Any
             div().flex().flex_wrap().gap(px(6.0)).children(
                 [
                     ("filter-title", "Title", "title:"),
+                    ("filter-file", "File", "file:"),
+                    ("filter-content", "Content", "content:"),
                     ("filter-folder", "Folder", "path:"),
                     ("filter-tag", "Tag", "tag:"),
                     ("filter-clear", "Clear", ""),
@@ -143,7 +145,7 @@ pub fn render_search_panel(root: &NodusRoot, cx: &mut Context<NodusRoot>) -> Any
         })
         .child(
             div().text_xs().text_color(theme::active().muted).child(
-                "Use \"exact phrases\", title:meeting, path:projects/, tag:work or -exclude",
+                "Use \"exact phrases\", file:notes.md, content:meeting, path:projects/, tag:work or -exclude",
             ),
         )
         .child(
@@ -562,8 +564,9 @@ impl NodusRoot {
                 if let Some(tab) = this.active_tab_item_mut().and_then(|item| item.note_mut())
                     && let Some(editor) = &tab.editor
                 {
-                    revealed =
-                        editor.update(cx, |editor, cx| editor.reveal_search_match(&query, cx));
+                    revealed = editor.update(cx, |editor, cx| {
+                        editor.reveal_search_match(&hit.note, &query, cx)
+                    });
                     if revealed {
                         tab.reading = false;
                         tab.editor_mode = crate::persistence::EditorMode::Source;

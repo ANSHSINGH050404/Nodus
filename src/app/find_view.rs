@@ -87,6 +87,7 @@ impl NodusRoot {
             );
             return;
         };
+        editor.update(cx, |editor, _| editor.begin_find());
         let selected = {
             let editor = editor.read(cx);
             editor
@@ -348,6 +349,42 @@ impl NodusRoot {
                     ),
             )
             .child(find_row);
+
+        if !reading && let Some(editor) = self.find_active_editor() {
+            let options = editor.read(cx).find_options();
+            let mut controls = div().flex().flex_wrap().gap(px(theme::SPACE_2));
+            for (option, id, label, active) in [
+                (0, "find-case", "Match case", options.match_case),
+                (1, "find-word", "Whole word", options.whole_word),
+                (
+                    2,
+                    "find-selection",
+                    "In selection",
+                    options.selection.is_some(),
+                ),
+                (3, "find-regex", "Regex", options.regex),
+            ] {
+                let editor = editor.clone();
+                controls = controls.child(
+                    secondary_button(id, label, theme)
+                        .when(active, |button| button.bg(theme.accent_soft))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            editor.update(cx, |editor, cx| editor.toggle_find_option(option, cx));
+                            cx.notify();
+                        })),
+                );
+            }
+            card = card.child(controls);
+            if let Some(error) = self
+                .find_active_editor()
+                .and_then(|editor| editor.read(cx).find_error().map(str::to_string))
+            {
+                card = card.child(div().text_xs().text_color(theme.danger).child(error));
+            }
+            if options.regex {
+                card = card.child(div().text_xs().text_color(theme.muted).child("Regex replacements: $1 or ${name} for captures; $$ for a literal dollar. In selection limits matches, not anchors."));
+            }
+        }
 
         if replace {
             card = card.child(

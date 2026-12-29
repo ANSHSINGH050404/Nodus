@@ -41,6 +41,7 @@ pub struct ReadingDocument {
 pub struct ReadingCache {
     cached: RefCell<Option<(u64, Rc<ReadingDocument>)>>,
     loaded_lines: Cell<usize>,
+    context: RefCell<Option<(u64, Rc<ReferenceContext>)>>,
     find: find_cache::ReadingFindCache,
 }
 
@@ -49,29 +50,37 @@ impl ReadingCache {
         &self,
         source: &str,
         revision: u64,
-        operation: impl FnOnce(&mut Rc<ReadingDocument>) -> T,
+        operation: impl FnOnce(&mut Rc<ReadingDocument>, &ReferenceContext) -> T,
     ) -> T {
+        let mut context = self.context.borrow_mut();
+        if context
+            .as_ref()
+            .is_none_or(|(current, _)| *current != revision)
+        {
+            *context = Some((revision, Rc::new(ReferenceContext::new(source))));
+        }
+        let context = &context.as_ref().expect("initialized reference context").1;
         let mut cached = self.cached.borrow_mut();
         if cached
             .as_ref()
             .is_none_or(|(current, _)| *current != revision)
         {
-            let mut document = parse(source);
+            let mut document = parse_from_context(source, 0, context);
             while document.truncated && document.next_line < self.loaded_lines.get() {
-                document.append_from(source);
+                document.append_from_context(source, context);
             }
             *cached = Some((revision, Rc::new(document)));
         }
         let document = &mut cached.as_mut().expect("initialized reading cache").1;
-        let result = operation(document);
+        let result = operation(document, context);
         self.loaded_lines.set(document.next_line);
         result
     }
 
     pub fn block_for_offset(&self, source: &str, revision: u64, offset: usize) -> usize {
-        self.with_cache(source, revision, |document| {
+        self.with_cache(source, revision, |document, context| {
             while document.truncated && byte_offset_for_line(source, document.next_line) <= offset {
-                if !Rc::make_mut(document).append_from(source) {
+                if !Rc::make_mut(document).append_from_context(source, context) {
                     break;
                 }
             }
@@ -83,7 +92,7 @@ impl ReadingCache {
     }
 
     pub fn document(&self, source: &str, revision: u64) -> Rc<ReadingDocument> {
-        self.with_cache(source, revision, |document| document.clone())
+        self.with_cache(source, revision, |document, _| document.clone())
     }
 
     pub fn matches(&self, source: &str, revision: u64, query: &str) -> Rc<Vec<ReadingMatch>> {
@@ -91,15 +100,21 @@ impl ReadingCache {
     }
 
     pub fn load_more(&self, source: &str, revision: u64) -> bool {
-        self.with_cache(source, revision, |document| {
-            Rc::make_mut(document).append_from(source)
+        self.with_cache(source, revision, |document, context| {
+            Rc::make_mut(document).append_from_context(source, context)
         })
     }
 
     pub fn heading(&self, source: &str, revision: u64, heading: &str) -> Option<usize> {
-        self.with_cache(source, revision, |document| {
-            heading_index(document, heading)
-                .or_else(|| Rc::make_mut(document).load_through_heading(source, heading))
+        self.with_cache(source, revision, |document, context| {
+            loop {
+                if let Some(index) = heading_index(document, heading) {
+                    break Some(index);
+                }
+                if !Rc::make_mut(document).append_from_context(source, context) {
+                    break None;
+                }
+            }
         })
     }
 
@@ -119,10 +134,17 @@ impl ReadingDocument {
         if !self.truncated {
             return false;
         }
+        self.append_from_context(markdown, &ReferenceContext::new(markdown))
+    }
+
+    fn append_from_context(&mut self, markdown: &str, context: &ReferenceContext) -> bool {
+        if !self.truncated {
+            return false;
+        }
         let start = byte_offset_for_line(markdown, self.next_line);
         let continuing_table = open_fence_before(markdown, start).is_none()
             && open_table_before(markdown, start).is_some();
-        let mut next = parse_from(markdown, self.next_line);
+        let mut next = parse_from_context(markdown, self.next_line, context);
         let merge = continuing_table
             && matches!((self.blocks.last(), next.blocks.first()),
             (Some(Block::Table { alignments: a, head: h, .. }), Some(Block::Table { alignments: b, head: k, .. })) if a == b && h == k);
@@ -143,11 +165,12 @@ impl ReadingDocument {
     }
 
     pub fn load_through_heading(&mut self, markdown: &str, heading: &str) -> Option<usize> {
+        let context = ReferenceContext::new(markdown);
         loop {
             if let Some(index) = heading_index(self, heading) {
                 return Some(index);
             }
-            if !self.append_from(markdown) {
+            if !self.append_from_context(markdown, &context) {
                 return None;
             }
         }
@@ -269,7 +292,51 @@ pub fn parse(markdown: &str) -> ReadingDocument {
 /// inside a fenced code block, the opener is prepended for parsing and its
 /// length is subtracted from the offset so positions remain aligned.
 pub fn parse_from(markdown: &str, first_line: usize) -> ReadingDocument {
-    let start = byte_offset_for_line(markdown, first_line);
+    parse_from_context(markdown, first_line, &ReferenceContext::new(markdown))
+}
+
+#[derive(Debug, Default)]
+struct ReferenceContext {
+    definitions: String,
+}
+
+impl ReferenceContext {
+    fn new(markdown: &str) -> Self {
+        let body = without_frontmatter(markdown.strip_prefix('\u{feff}').unwrap_or(markdown));
+        let mut definitions = String::new();
+        // Avoid a document-wide parser prepass for the common reference-free
+        // case. Reference-bearing documents need the block parser's authoritative
+        // definitions (excluding code/HTML). ReadingCache does this once per
+        // revision, retains only definitions, and drops the temporary block tree.
+        if body.contains("]:") {
+            let parser = Parser::new_ext(body, reading_options());
+            for (_, definition) in parser.reference_definitions().iter() {
+                definitions.push_str(&body[definition.span.clone()]);
+                definitions.push_str("\n\n");
+            }
+        }
+        Self { definitions }
+    }
+}
+
+fn reading_options() -> Options {
+    Options::ENABLE_TABLES
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_WIKILINKS
+        | Options::ENABLE_MATH
+}
+
+fn parse_from_context(
+    markdown: &str,
+    first_line: usize,
+    context: &ReferenceContext,
+) -> ReadingDocument {
+    let requested_start = byte_offset_for_line(markdown, first_line);
+    let without_bom = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
+    let body = without_frontmatter(without_bom);
+    let body_start = markdown.len() - body.len();
+    let start = requested_start.max(body_start);
     let tail = &markdown[start..];
     let cutoff = tail
         .match_indices('\n')
@@ -292,31 +359,21 @@ pub fn parse_from(markdown: &str, first_line: usize) -> ReadingDocument {
         }
     }
     let truncated = end < markdown.len();
-    let limited = &markdown[start..end];
-    let source = if start == 0 {
-        without_frontmatter(limited.strip_prefix('\u{feff}').unwrap_or(limited))
-    } else {
-        limited
-    };
-    let mut source_offset = (start + limited.len() - source.len()) as isize;
-    let fence = if start > 0 {
+    let source = &markdown[start..end];
+    let mut source_offset = start as isize;
+    let fence = if start > body_start {
         open_fence_before(markdown, start).or_else(|| open_table_before(markdown, start))
     } else {
         None
     };
-    let prefixed;
-    let source = if let Some(fence) = fence {
-        prefixed = format!("{fence}{source}");
-        source_offset -= fence.len() as isize;
-        prefixed.as_str()
-    } else {
-        source
-    };
-    let options = Options::ENABLE_TABLES
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_WIKILINKS
-        | Options::ENABLE_MATH;
+    let mut prefix = context.definitions.clone();
+    if let Some(fence) = fence {
+        prefix.push_str(&fence);
+    }
+    source_offset -= prefix.len() as isize;
+    let prefixed = format!("{prefix}{source}");
+    let source = prefixed.as_str();
+    let options = reading_options();
     let mut starts = Vec::new();
     let mut event_depth = 0usize;
     let mut events =
@@ -336,7 +393,7 @@ pub fn parse_from(markdown: &str, first_line: usize) -> ReadingDocument {
     let nodes = collect_nodes(&mut events, source, source_offset, 0);
     let next_line = if truncated {
         first_line
-            + markdown[start..end]
+            + markdown[requested_start..end]
                 .bytes()
                 .filter(|byte| *byte == b'\n')
                 .count()
@@ -373,24 +430,28 @@ fn table_header(header: &str, delimiter: &str) -> Option<String> {
 
 fn open_table_before(markdown: &str, offset: usize) -> Option<String> {
     let lines: Vec<_> = markdown[..offset]
-        .lines()
+        .split_inclusive('\n')
         .rev()
-        .take_while(|line| {
-            !line.trim().is_empty()
-                && (line.contains('|')
-                    || line
-                        .chars()
-                        .all(|ch| ch.is_whitespace() || matches!(ch, ':' | '-')))
-        })
+        .take_while(|line| !line.trim().is_empty())
         .collect();
-    for pair in lines.windows(2).rev() {
+    for (index, pair) in lines.windows(2).enumerate().rev() {
         if pair[0].contains('-')
             && pair[0]
                 .chars()
                 .all(|ch| ch.is_whitespace() || matches!(ch, '|' | ':' | '-'))
             && let Some(header) = table_header(pair[1], pair[0])
         {
-            return Some(header);
+            let start = offset
+                - lines[..index + 2]
+                    .iter()
+                    .map(|line| line.len())
+                    .sum::<usize>();
+            let candidate = &markdown[start..offset];
+            if matches!(Parser::new_ext(candidate, Options::ENABLE_TABLES).into_offset_iter().next(),
+                Some((Event::Start(Tag::Table(_)), range)) if range.end == candidate.len())
+            {
+                return Some(header);
+            }
         }
     }
     None
@@ -674,8 +735,68 @@ fn collect_nodes<'a>(
     nodes
 }
 
-/// Find a top-level heading by visible text, case, percent encoding, or hyphens.
-pub fn heading_index(document: &ReadingDocument, heading: &str) -> Option<usize> {
+/// Navigation resolves nested headings and explicit paragraph IDs in reading
+/// order. The returned index identifies the containing virtualized top-level row.
+#[derive(Clone, Copy)]
+struct Destination<'a> {
+    top: usize,
+    siblings: &'a [Block],
+    index: usize,
+}
+
+fn destinations<'a>(blocks: &'a [Block], top: Option<usize>, out: &mut Vec<Destination<'a>>) {
+    for (index, block) in blocks.iter().enumerate() {
+        let top = top.unwrap_or(index);
+        if matches!(block, Block::Heading { .. } | Block::Paragraph(_)) {
+            out.push(Destination {
+                top,
+                siblings: blocks,
+                index,
+            });
+        }
+        match block {
+            Block::Quote(children)
+            | Block::Callout {
+                blocks: children, ..
+            } => destinations(children, Some(top), out),
+            Block::List { items, .. } => {
+                for item in items {
+                    destinations(&item.blocks, Some(top), out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn destination<'a>(document: &'a ReadingDocument, fragment: &str) -> Option<Destination<'a>> {
+    let fragment = decode_fragment(fragment)?;
+    let mut entries = Vec::new();
+    destinations(&document.blocks, None, &mut entries);
+    if let Some(id) = fragment.strip_prefix('^') {
+        if id.is_empty()
+            || !id
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+        {
+            return None;
+        }
+        return entries.into_iter().find(|entry| {
+            let Block::Paragraph(spans) = &entry.siblings[entry.index] else {
+                return false;
+            };
+            let Some(last) = spans.last().filter(|span| {
+                !span.style.code && span.style.link.is_none() && span.style.wiki_link.is_none()
+            }) else {
+                return false;
+            };
+            let marker = format!("^{id}");
+            let text = last.text.trim_end();
+            text.strip_suffix(&marker).is_some_and(|prefix| {
+                prefix.is_empty() || prefix.chars().last().is_some_and(char::is_whitespace)
+            })
+        });
+    }
     let normalized = |value: &str| {
         value
             .split_whitespace()
@@ -683,50 +804,56 @@ pub fn heading_index(document: &ReadingDocument, heading: &str) -> Option<usize>
             .join(" ")
             .to_lowercase()
     };
-    let heading = normalized(&decode_fragment(heading)?);
+    let heading = normalized(&fragment);
     if heading.is_empty() {
         return None;
     }
     let mut anchors = super::outline::AnchorNames::default();
-    for (index, block) in document.blocks.iter().enumerate() {
-        if let Block::Heading { content, .. } = block {
+    for entry in &entries {
+        if let Block::Heading { content, .. } = &entry.siblings[entry.index] {
             let title = content
                 .iter()
                 .map(|span| span.text.as_str())
                 .collect::<String>();
             if anchors.next(&title) == heading {
-                return Some(index);
+                return Some(*entry);
             }
         }
     }
-    document.blocks.iter().position(|block| match block {
-        Block::Heading { content, .. } => {
-            let title = normalized(
-                &content
-                    .iter()
-                    .map(|span| span.text.as_str())
-                    .collect::<String>(),
-            );
-            title == heading || title.replace(' ', "-") == heading
-        }
-        _ => false,
+    entries.into_iter().find(|entry| {
+        let Block::Heading { content, .. } = &entry.siblings[entry.index] else {
+            return false;
+        };
+        let title = normalized(
+            &content
+                .iter()
+                .map(|span| span.text.as_str())
+                .collect::<String>(),
+        );
+        title == heading || title.replace(' ', "-") == heading
     })
 }
 
-/// Return the blocks from a matching top-level heading through its subsection.
+/// Find a heading or explicit block reference, including nested containers.
+pub fn heading_index(document: &ReadingDocument, heading: &str) -> Option<usize> {
+    destination(document, heading).map(|entry| entry.top)
+}
+
+/// Return a heading's sibling section, or the paragraph identified by a block ID.
 pub fn heading_section(document: &ReadingDocument, heading: &str) -> Option<ReadingDocument> {
-    let index = heading_index(document, heading)?;
-    let Block::Heading { level, .. } = &document.blocks[index] else {
-        return None;
+    let entry = destination(document, heading)?;
+    let start = entry.index;
+    let end = if let Block::Heading { level, .. } = &entry.siblings[start] {
+        entry.siblings[start + 1..]
+            .iter()
+            .position(|block| matches!(block, Block::Heading { level: next, .. } if next <= level))
+            .map_or(entry.siblings.len(), |offset| start + 1 + offset)
+    } else {
+        start + 1
     };
-    let level = *level;
-    let end = document.blocks[index + 1..]
-        .iter()
-        .position(|block| matches!(block, Block::Heading { level: next, .. } if *next <= level))
-        .map_or(document.blocks.len(), |offset| index + 1 + offset);
     Some(ReadingDocument {
-        blocks: document.blocks[index..end].to_vec(),
-        source_offsets: document.source_offsets[index..end].to_vec(),
+        blocks: entry.siblings[start..end].to_vec(),
+        source_offsets: vec![document.source_offsets[entry.top]; end - start],
         truncated: document.truncated,
         next_line: document.next_line,
     })
@@ -1184,6 +1311,118 @@ fn append_inline(node: &Node<'_>, style: &InlineStyle, out: &mut Vec<Inline>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_single_column_rows_continue_without_absorbing_following_blocks() {
+        let source =
+            "| Header |\n| --- |\n".to_owned() + &"row\n".repeat(1100) + "# End\nparagraph\n";
+        let mut document = parse(&source);
+        while document.append_from(&source) {}
+        let rows: usize = document
+            .blocks
+            .iter()
+            .map(|block| match block {
+                Block::Table { rows, .. } => rows.len(),
+                _ => 0,
+            })
+            .sum();
+        assert_eq!(rows, 1100);
+        assert!(
+            document
+                .blocks
+                .iter()
+                .any(|block| matches!(block, Block::Heading { .. }))
+        );
+        let interrupted = "| Header |\n| --- |\nrow\n# End\nparagraph\n";
+        assert!(open_table_before(interrupted, interrupted.len()).is_none());
+    }
+
+    #[test]
+    fn long_frontmatter_is_skipped_with_absolute_offsets_and_task_positions() {
+        for newline in ["\n", "\r\n"] {
+            let source = format!(
+                "\u{feff}---{newline}{}{newline}---{newline}# Body{newline}{newline}- [ ] task{newline}",
+                format!("private: metadata{newline}").repeat(550)
+            );
+            let mut document = parse(&source);
+            while document.append_from(&source) {}
+            assert!(
+                !document
+                    .blocks
+                    .iter()
+                    .any(|block| block_text(block).contains("private: metadata"))
+            );
+            assert_eq!(document.source_offsets[0], source.find("# Body").unwrap());
+            let Block::List { items, .. } = document.blocks.last().unwrap() else {
+                panic!("task list");
+            };
+            assert_eq!(
+                &source[items[0].task.as_ref().unwrap().range.clone()],
+                "[ ]"
+            );
+            let later = parse_from(&source, 500);
+            assert_eq!(later.blocks, document.blocks);
+        }
+    }
+
+    #[test]
+    fn reference_links_resolve_across_chunks_without_inventing_definitions() {
+        let source = "---\nmetadata: '[hidden]: https://hidden.test'\n---\n[before]: https://before.test \"Title\"\n\n[First][after]\n\n".to_owned()
+            + &"\n".repeat(600)
+            + "[Second][before]\n\n[after]: https://after.test\n\n```\n[code]: https://code.test\n```\n\n[No][code] [No][hidden]\n";
+        let cache = ReadingCache::default();
+        let initial = cache.document(&source, 1);
+        assert!(initial.blocks.iter().any(|block| matches!(block, Block::Paragraph(spans) if spans.iter().any(|span| span.style.link.as_deref() == Some("https://after.test")))));
+        let context = cache.context.borrow().as_ref().unwrap().1.clone();
+        while cache.load_more(&source, 1) {}
+        assert!(Rc::ptr_eq(
+            &context,
+            &cache.context.borrow().as_ref().unwrap().1
+        ));
+        let document = cache.document(&source, 1);
+        let links: Vec<_> = document
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Paragraph(spans) => Some(
+                    spans
+                        .iter()
+                        .filter_map(|span| span.style.link.as_deref())
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(links, vec!["https://after.test", "https://before.test"]);
+        assert_eq!(document.source_offsets[0], source.find("[First]").unwrap());
+    }
+
+    #[test]
+    fn reference_free_context_does_not_keep_document_blocks() {
+        let source = "paragraph\n\n".repeat(20_000);
+        assert!(ReferenceContext::new(&source).definitions.is_empty());
+        assert!(parse(&source).truncated);
+    }
+
+    #[test]
+    fn destinations_walk_nested_headings_and_explicit_ids_in_reading_order() {
+        let source = "# Same\n\n> [!NOTE]- Folded\n> ## Same\n>\n> Text ^decision\n\n- ### List heading\n\n```md\n# Fake\ntext ^fake\n```\n\n`^inline`\n\nOther ^decision\n";
+        let document = parse(source);
+        assert_eq!(heading_index(&document, "same-1"), Some(1));
+        assert_eq!(heading_index(&document, "List%20heading"), Some(2));
+        assert_eq!(heading_index(&document, "^decision"), Some(1));
+        assert_eq!(heading_index(&document, "^fake"), None);
+        assert_eq!(heading_index(&document, "^inline"), None);
+        assert_eq!(heading_index(&document, "missing"), None);
+        let section = heading_section(&document, "same-1").unwrap();
+        assert!(matches!(section.blocks[0], Block::Heading { level: 2, .. }));
+        let section = heading_section(&document, "^decision").unwrap();
+        assert_eq!(section.blocks.len(), 1);
+        let later = format!("{}Paragraph ^later\n", "\n".repeat(501));
+        let cache = ReadingCache::default();
+        assert_eq!(cache.heading(&later, 1, "^later"), Some(0));
+    }
 
     fn text(spans: &[Inline]) -> String {
         spans.iter().map(|span| span.text.as_str()).collect()

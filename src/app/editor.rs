@@ -96,6 +96,8 @@ pub struct NoteEditor {
     drag_selecting: bool,
     drag_start: Option<usize>,
     find_query: String,
+    find_options: crate::search::find::FindOptions,
+    find_initial_selection: Range<usize>,
     find_matches: Arc<Vec<Range<usize>>>,
     find_cache: crate::search::find::FindCache,
     find_active: Option<usize>,
@@ -175,6 +177,8 @@ impl NoteEditor {
             drag_selecting: false,
             drag_start: None,
             find_query: String::new(),
+            find_options: Default::default(),
+            find_initial_selection: 0..0,
             find_matches: Arc::default(),
             find_cache: Default::default(),
             find_active: None,
@@ -236,6 +240,38 @@ impl NoteEditor {
     }
 
     /// Replace the editor's find query and recompute highlighted matches.
+    pub fn begin_find(&mut self) {
+        self.find_initial_selection = self.buffer.selection();
+        self.find_options.selection = None;
+    }
+
+    pub fn find_options(&self) -> &crate::search::find::FindOptions {
+        &self.find_options
+    }
+
+    pub fn find_error(&self) -> Option<&str> {
+        self.find_cache.error()
+    }
+
+    pub fn toggle_find_option(&mut self, option: usize, cx: &mut Context<Self>) {
+        match option {
+            0 => self.find_options.match_case = !self.find_options.match_case,
+            1 => self.find_options.whole_word = !self.find_options.whole_word,
+            2 => {
+                self.find_options.selection = if self.find_options.selection.is_some() {
+                    None
+                } else {
+                    Some(self.find_initial_selection.clone())
+                }
+            }
+            3 => self.find_options.regex = !self.find_options.regex,
+            _ => return,
+        }
+        self.find_active = None;
+        self.refresh_find_matches();
+        cx.notify();
+    }
+
     pub fn set_find_query(&mut self, query: &str, cx: &mut Context<Self>) {
         if self.find_query == query {
             return;
@@ -291,8 +327,16 @@ impl NoteEditor {
             Some(range) => range.start,
             None => self.buffer.cursor(),
         };
-        let Some(index) = crate::search::find::next_index(&self.find_matches, cursor, forward)
-        else {
+        let next = if let Some(index) = active {
+            Some(if forward {
+                (index + 1) % self.find_matches.len()
+            } else {
+                (index + self.find_matches.len() - 1) % self.find_matches.len()
+            })
+        } else {
+            crate::search::find::next_index(&self.find_matches, cursor, forward)
+        };
+        let Some(index) = next else {
             return false;
         };
         self.activate_find_match(index);
@@ -311,9 +355,18 @@ impl NoteEditor {
             self.find_next(true, cx);
             return false;
         }
+        let Ok(Some((range, replacement, _))) = crate::search::find::replacement_edit(
+            self.buffer.text(),
+            &self.find_query,
+            &self.find_options,
+            std::slice::from_ref(&selection),
+            replacement,
+        ) else {
+            return self.find_next(true, cx);
+        };
         let next_cursor = selection.start + replacement.len();
         self.buffer
-            .replace_range(selection, replacement, EditKind::Replace);
+            .replace_range(range, &replacement, EditKind::Replace);
         self.note_edited(cx);
         self.refresh_find_matches();
         self.find_active = None;
@@ -334,9 +387,18 @@ impl NoteEditor {
             return 0;
         }
         let first = self.find_matches[0].start;
-        let replaced =
-            self.buffer
-                .replace_ranges(&self.find_matches, replacement, EditKind::Replace);
+        let Ok(Some((range, text, replaced))) = crate::search::find::replacement_edit(
+            self.buffer.text(),
+            &self.find_query,
+            &self.find_options,
+            &self.find_matches,
+            replacement,
+        ) else {
+            return 0;
+        };
+        self.buffer.begin_undo_group();
+        self.buffer.replace_range(range, &text, EditKind::Replace);
+        self.buffer.end_undo_group();
         self.buffer.set_cursor(first);
         self.note_edited(cx);
         self.refresh_find_matches();
@@ -346,9 +408,12 @@ impl NoteEditor {
     }
 
     fn refresh_find_matches(&mut self) {
-        self.find_matches =
-            self.find_cache
-                .matches(self.buffer.text(), self.buffer.revision(), &self.find_query);
+        self.find_matches = self.find_cache.matches_with_options(
+            self.buffer.text(),
+            self.buffer.revision(),
+            &self.find_query,
+            &self.find_options,
+        );
         if self
             .find_active
             .is_some_and(|index| index >= self.find_matches.len())
@@ -538,9 +603,11 @@ impl NoteEditor {
         self.layout_dirty = true;
         self.layout_anchor = None;
         self.shapes_dirty = true;
-        let len = self.buffer.text().len();
-        self.buffer
-            .select(0, len.min(self.buffer.selection().start));
+        // The buffer reload already restores a collapsed, UTF-8-safe cursor.
+        self.find_initial_selection = 0..0;
+        if self.find_options.selection.is_some() {
+            self.find_options.selection = Some(0..0);
+        }
         self.refresh_find_matches();
     }
 
@@ -591,8 +658,14 @@ impl NoteEditor {
     }
 
     /// Reveal a workspace search match in source mode without editing text.
-    pub fn reveal_search_match(&mut self, query: &str, cx: &mut Context<Self>) -> bool {
-        let Some(range) = crate::search::body_match(self.buffer.text(), query) else {
+    pub fn reveal_search_match(
+        &mut self,
+        note: &crate::notes::NoteId,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(range) = crate::search::body_match_for_note(self.buffer.text(), query, note)
+        else {
             return false;
         };
         self.set_live_preview(false, cx);
@@ -903,6 +976,10 @@ impl NoteEditor {
     /// comparison pass. Recovery consumes the same bounded edit batch.
     fn note_edited(&mut self, cx: &mut Context<Self>) {
         let changes = self.buffer.take_changes();
+        update_find_scope(&mut self.find_initial_selection, changes.patches());
+        if let Some(scope) = &mut self.find_options.selection {
+            update_find_scope(scope, changes.patches());
+        }
         if changes.epoch() == &self.highlighted_epoch
             && changes.after_revision() == self.highlighted_revision
             && changes.patches().is_some_and(|patches| patches.is_empty())
@@ -1870,5 +1947,73 @@ impl Render for NoteEditor {
             .children(toolbar)
             .children(suggestions)
             .into_any_element()
+    }
+}
+
+/// Track both the active scope and the remembered scope through the same edits.
+/// A replacement snapshot has no reliable mapping, so keep the scope empty.
+fn update_find_scope(scope: &mut Range<usize>, patches: Option<&[crate::notes::TextPatch]>) {
+    let Some(patches) = patches else {
+        *scope = 0..0;
+        return;
+    };
+    for patch in patches {
+        let delta = patch.inserted.len() as isize - patch.range.len() as isize;
+        let map = |offset: usize, end: bool| {
+            if offset < patch.range.start || (offset == patch.range.start && !end) {
+                offset
+            } else if offset >= patch.range.end {
+                offset.saturating_add_signed(delta)
+            } else {
+                patch.range.start + if end { patch.inserted.len() } else { 0 }
+            }
+        };
+        *scope = map(scope.start, false)..map(scope.end, true);
+    }
+}
+
+#[cfg(test)]
+mod find_scope_tests {
+    use super::*;
+    #[test]
+    fn scope_moves_with_edits_before_it_and_excludes_following_text() {
+        let mut buffer = crate::notes::NoteBuffer::new("prefix cat suffix");
+        buffer.take_changes();
+        let mut scope = 7..10;
+        buffer.replace_range(0..6, "p", EditKind::Replace);
+        update_find_scope(&mut scope, buffer.take_changes().patches());
+        assert_eq!(&buffer.text()[scope.clone()], "cat");
+        let before = scope.clone();
+        buffer.set_cursor(buffer.len());
+        buffer.insert_text("!");
+        update_find_scope(&mut scope, buffer.take_changes().patches());
+        assert_eq!(scope, before);
+    }
+
+    #[test]
+    fn remembered_scope_tracks_replacements_undo_and_unmapped_reload() {
+        let mut buffer = crate::notes::NoteBuffer::new("cat cat cat");
+        buffer.take_changes();
+        let mut scope = 0..7;
+        buffer.replace_range(0..7, "x x", EditKind::Replace);
+        update_find_scope(&mut scope, buffer.take_changes().patches());
+        assert_eq!(scope, 0..3);
+        assert!(
+            crate::search::find::find_with_options(
+                buffer.text(),
+                "cat",
+                &crate::search::find::FindOptions {
+                    selection: Some(scope.clone()),
+                    ..Default::default()
+                }
+            )
+            .is_empty()
+        );
+        buffer.undo();
+        update_find_scope(&mut scope, buffer.take_changes().patches());
+        assert_eq!(scope, 0..7);
+        buffer.reload("different text");
+        update_find_scope(&mut scope, buffer.take_changes().patches());
+        assert_eq!(scope, 0..0);
     }
 }

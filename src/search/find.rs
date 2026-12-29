@@ -7,6 +7,16 @@
 
 use std::ops::Range;
 use std::sync::Arc;
+use unicode_segmentation::UnicodeSegmentation;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FindOptions {
+    pub match_case: bool,
+    pub whole_word: bool,
+    pub regex: bool,
+    /// Fixed source scope, independent of the currently highlighted match.
+    pub selection: Option<Range<usize>>,
+}
 
 /// One editor's literal Find results, shared with painting until its text
 /// revision or query changes.
@@ -14,18 +24,133 @@ use std::sync::Arc;
 pub struct FindCache {
     revision: Option<u64>,
     query: String,
+    options: FindOptions,
     matches: Arc<Vec<Range<usize>>>,
+    error: Option<String>,
 }
 
 impl FindCache {
     pub fn matches(&mut self, text: &str, revision: u64, query: &str) -> Arc<Vec<Range<usize>>> {
-        if self.revision != Some(revision) || self.query != query {
-            self.matches = Arc::new(find_all(text, query));
+        self.matches_with_options(text, revision, query, &FindOptions::default())
+    }
+
+    pub fn matches_with_options(
+        &mut self,
+        text: &str,
+        revision: u64,
+        query: &str,
+        options: &FindOptions,
+    ) -> Arc<Vec<Range<usize>>> {
+        if self.revision != Some(revision) || self.query != query || self.options != *options {
+            let result = try_find(text, query, options);
+            self.error = result.as_ref().err().cloned();
+            self.matches = Arc::new(result.unwrap_or_default());
             self.revision = Some(revision);
             query.clone_into(&mut self.query);
+            self.options = options.clone();
         }
         self.matches.clone()
     }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+}
+
+pub fn find_with_options(text: &str, query: &str, options: &FindOptions) -> Vec<Range<usize>> {
+    try_find(text, query, options).unwrap_or_default()
+}
+
+pub fn try_find(
+    text: &str,
+    query: &str,
+    options: &FindOptions,
+) -> Result<Vec<Range<usize>>, String> {
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let matches = if options.regex {
+        compile(query, options)?
+            .find_iter(text)
+            .map(|found| found.range())
+            .collect()
+    } else {
+        find_all(text, query)
+    };
+    let scope = options
+        .selection
+        .as_ref()
+        .map(|range| range.start.min(range.end)..range.start.max(range.end));
+    let boundaries: Vec<_> = if options.whole_word {
+        text.split_word_bound_indices()
+            .map(|(offset, _)| offset)
+            .chain(std::iter::once(text.len()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok(matches
+        .into_iter()
+        .filter(|range| {
+            (options.regex || !options.match_case || &text[range.clone()] == query)
+                && scope
+                    .as_ref()
+                    .is_none_or(|scope| range.start >= scope.start && range.end <= scope.end)
+                && (!options.whole_word
+                    || (boundaries.binary_search(&range.start).is_ok()
+                        && boundaries.binary_search(&range.end).is_ok()))
+        })
+        .collect())
+}
+
+fn compile(query: &str, options: &FindOptions) -> Result<regex::Regex, String> {
+    regex::RegexBuilder::new(query)
+        .case_insensitive(!options.match_case)
+        .size_limit(8 * 1024 * 1024)
+        .build()
+        .map_err(|error| error.to_string())
+}
+
+/// One replacement edit keeps Replace All atomic and undoable, including
+/// variable-length capture expansion and zero-width matches.
+pub fn replacement_edit(
+    text: &str,
+    query: &str,
+    options: &FindOptions,
+    ranges: &[Range<usize>],
+    replacement: &str,
+) -> Result<Option<(Range<usize>, String, usize)>, String> {
+    let Some(first) = ranges.first() else {
+        return Ok(None);
+    };
+    let regex = options.regex.then(|| compile(query, options)).transpose()?;
+    let end = ranges.last().expect("nonempty ranges").end;
+    let mut updated = String::new();
+    let mut cursor = first.start;
+    let mut changed = 0;
+    for range in ranges {
+        let original = text
+            .get(range.clone())
+            .ok_or("The note changed. Find again before replacing.")?;
+        if range.start < cursor {
+            return Err("Overlapping Find matches".into());
+        }
+        updated.push_str(&text[cursor..range.start]);
+        let mut expanded = String::new();
+        if let Some(regex) = &regex {
+            let captures = regex
+                .captures_at(text, range.start)
+                .filter(|captures| captures.get(0).is_some_and(|found| found.range() == *range))
+                .ok_or("The note changed. Find again before replacing.")?;
+            captures.expand(replacement, &mut expanded);
+        } else {
+            expanded.push_str(replacement);
+        }
+        changed += usize::from(original != expanded);
+        updated.push_str(&expanded);
+        cursor = range.end;
+    }
+    Ok((changed > 0).then_some((first.start..end, updated, changed)))
 }
 
 /// Return every non-overlapping, case-insensitive match of `query` in `text`.
@@ -113,6 +238,59 @@ fn match_prefix(text: &str, query: &[char]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn options_use_unicode_boundaries_case_and_fixed_reversed_scope() {
+        let text = "Cat cat scatter café cafe\u{301} 東京";
+        let mut options = FindOptions {
+            match_case: true,
+            whole_word: true,
+            ..Default::default()
+        };
+        assert_eq!(find_with_options(text, "cat", &options), vec![4..7]);
+        options.match_case = false;
+        assert_eq!(find_with_options(text, "cat", &options), vec![0..3, 4..7]);
+        assert!(find_with_options(text, "cafe", &options).is_empty());
+        options.selection = Some(Range { start: 7, end: 4 });
+        assert_eq!(find_with_options(text, "cat", &options), vec![4..7]);
+        options.selection = Some(4..4);
+        assert!(find_with_options(text, "cat", &options).is_empty());
+    }
+
+    #[test]
+    fn regex_errors_captures_zero_width_unicode_and_undo() {
+        use crate::notes::{EditKind, NoteBuffer};
+        let options = FindOptions {
+            regex: true,
+            ..Default::default()
+        };
+        assert!(try_find("text", "[", &options).is_err());
+        assert_eq!(
+            find_with_options("a.b", ".", &FindOptions::default()),
+            vec![1..2]
+        );
+        let mut buffer = NoteBuffer::new("é task-12 task-34");
+        let original = buffer.text().to_string();
+        let ranges = try_find(buffer.text(), r"task-(\d+)", &options).unwrap();
+        let (range, text, count) =
+            replacement_edit(buffer.text(), r"task-(\d+)", &options, &ranges, "id:${1}$$")
+                .unwrap()
+                .unwrap();
+        assert_eq!(count, 2);
+        buffer.replace_range(range, &text, EditKind::Replace);
+        assert_eq!(buffer.text(), "é id:12$ id:34$");
+        buffer.undo();
+        assert_eq!(buffer.text(), original);
+        let ranges = try_find("é", "^|$", &options).unwrap();
+        assert_eq!(ranges, vec![0..0, 2..2]);
+        assert_eq!(
+            replacement_edit("é", "^|$", &options, &ranges, "!")
+                .unwrap()
+                .unwrap()
+                .1,
+            "!é!"
+        );
+    }
 
     #[test]
     fn results_are_shared_until_the_query_or_source_revision_changes() {

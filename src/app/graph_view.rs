@@ -197,10 +197,11 @@ impl NodusRoot {
     }
 
     pub(super) fn set_graph_motion(&mut self, motion: bool, cx: &mut Context<Self>) {
-        if self.graph_motion == motion {
+        if self.graph_motion == motion && self.graph_motion_override == Some(motion) {
             return;
         }
         self.graph_motion = motion;
+        self.graph_motion_override = Some(motion);
         self.graph_simulation.set_motion(motion);
         self.graph_last_tick = Instant::now();
         self.persist_graph_preferences(cx);
@@ -232,10 +233,10 @@ impl NodusRoot {
         cx.notify();
     }
 
-    fn persist_graph_preferences(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn persist_graph_preferences(&mut self, cx: &mut Context<Self>) {
         let result = {
             let mut persisted = self.persisted.lock().unwrap();
-            persisted.graph_motion = self.graph_motion;
+            persisted.graph_motion = self.graph_motion_override;
             persisted.graph_sound = self.graph_sound_enabled;
             persisted.save()
         };
@@ -791,6 +792,14 @@ impl NodusRoot {
                                 this.set_graph_motion(!this.graph_motion, cx)
                             }),
                         ),
+                    )
+                    .child(
+                        compact_button(
+                            "graph-system-motion",
+                            "System motion",
+                            self.graph_motion_override.is_none(),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.follow_system_motion(cx))),
                     )
                     .child(
                         compact_button("graph-sound", "Sound", self.graph_sound_enabled).on_click(

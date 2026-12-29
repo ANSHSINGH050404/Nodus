@@ -228,10 +228,17 @@ title matches rank ahead of body matches. Narrow a query with:
 
 - `"release plan"` to match an adjacent phrase.
 - `title:meeting` to match a note title.
+- `file:meeting.md` to match only the filename, including its extension.
+- `content:meeting` to match only the note body; `-file:` and `-content:` exclude matches in those fields.
 - `path:projects/` to search within matching workspace-relative paths.
 - `-draft` or `-"needs review"` to exclude text in titles or bodies.
 
 Combine these, for example `release path:projects/ title:plan -draft`.
+Use `(design OR research) tag:work -draft` for alternatives. Adjacent terms and
+filters bind more tightly than uppercase `OR`; parentheses group alternatives.
+Quote an operator or parentheses to search literally: `"OR"`, `"(draft)"`.
+An unfinished group remains searchable while typing. Boolean queries are
+limited to 512 tokens and 64 nested groups. Saved searches use the same syntax.
 Filters are case insensitive. Quote values containing spaces, such as
 `path:"Project Notes/"`. Path and title filters also work without body terms.
 Use Up/Down and Enter to open a result, or click a result. Body matches open

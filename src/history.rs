@@ -27,7 +27,72 @@ pub struct HistoryStore {
     root: PathBuf,
 }
 
+/// Moves are reversible until the note rename has committed.
+pub(crate) struct HistoryMove {
+    moved: Vec<(PathBuf, PathBuf)>,
+    committed: bool,
+}
+
+impl HistoryMove {
+    pub(crate) fn commit(mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for HistoryMove {
+    fn drop(&mut self) {
+        if !self.committed {
+            for (source, destination) in self.moved.iter().rev() {
+                // Do not replace a snapshot created while the rename was running.
+                if !source.exists() {
+                    let _ = fs::rename(destination, source);
+                }
+            }
+        }
+    }
+}
+
 impl HistoryStore {
+    /// Merge the old note's snapshots into its new identity without replacing
+    /// any history from an earlier note at the destination. Failure rolls back.
+    pub(crate) fn move_note(&self, old: &NoteId, new: &NoteId) -> Result<HistoryMove> {
+        validate_note(old)?;
+        validate_note(new)?;
+        let mut transaction = HistoryMove {
+            moved: Vec::new(),
+            committed: false,
+        };
+        let snapshots = self.list(old)?;
+        if snapshots.is_empty() {
+            return Ok(transaction);
+        }
+        let source = self.note_directory(old).join("snapshots");
+        let destination = self.note_directory(new).join("snapshots");
+        fs::create_dir_all(&destination)?;
+        // On case-insensitive filesystems both identities may already refer
+        // to the same directory; no migration is needed in that case.
+        if fs::canonicalize(&source)? == fs::canonicalize(&destination)? {
+            return Ok(transaction);
+        }
+        for snapshot in &snapshots {
+            let name = format!("{}.md", snapshot.id);
+            if destination.join(&name).try_exists()? {
+                bail!(
+                    "Destination history already contains snapshot {}; nothing was renamed",
+                    snapshot.id
+                );
+            }
+        }
+        for snapshot in snapshots {
+            let name = format!("{}.md", snapshot.id);
+            let from = source.join(&name);
+            let to = destination.join(&name);
+            fs::rename(&from, &to).context("Could not transfer note history")?;
+            transaction.moved.push((from, to));
+        }
+        Ok(transaction)
+    }
+
     #[cfg(test)]
     pub(crate) fn at(root: PathBuf) -> Self {
         Self { root }
@@ -202,6 +267,57 @@ fn workspace_key(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn note_history_move_merges_existing_history_and_rolls_back_until_committed() {
+        let storage = tempfile::tempdir().unwrap();
+        let history = HistoryStore::at(storage.path().into());
+        let old = NoteId::parse("Old.md").unwrap();
+        let new = NoteId::parse("New.md").unwrap();
+        history.capture_before_write(&old, "old version").unwrap();
+        history
+            .capture_before_write(&new, "previous destination")
+            .unwrap();
+        {
+            let _uncommitted = history.move_note(&old, &new).unwrap();
+            assert!(history.list(&old).unwrap().is_empty());
+            assert_eq!(history.list(&new).unwrap().len(), 2);
+        }
+        assert_eq!(history.list(&old).unwrap().len(), 1);
+        assert_eq!(history.list(&new).unwrap().len(), 1);
+        history.move_note(&old, &new).unwrap().commit();
+        assert!(history.list(&old).unwrap().is_empty());
+        let contents: Vec<_> = history
+            .list(&new)
+            .unwrap()
+            .iter()
+            .map(|snapshot| history.read(snapshot).unwrap())
+            .collect();
+        assert!(contents.contains(&"old version".to_string()));
+        assert!(contents.contains(&"previous destination".to_string()));
+    }
+
+    #[test]
+    fn colliding_history_snapshot_is_never_overwritten() {
+        let storage = tempfile::tempdir().unwrap();
+        let history = HistoryStore::at(storage.path().into());
+        let old = NoteId::parse("Old.md").unwrap();
+        let new = NoteId::parse("New.md").unwrap();
+        let snapshot = history.capture_before_write(&old, "old").unwrap().unwrap();
+        let destination = history.note_directory(&new).join("snapshots");
+        fs::create_dir_all(&destination).unwrap();
+        atomic_write(
+            &destination.join(format!("{}.md", snapshot.id)),
+            "destination",
+        )
+        .unwrap();
+        assert!(history.move_note(&old, &new).is_err());
+        assert_eq!(history.read(&snapshot).unwrap(), "old");
+        assert_eq!(
+            history.read(&history.list(&new).unwrap()[0]).unwrap(),
+            "destination"
+        );
+    }
 
     #[test]
     fn captures_deduplicates_lists_and_reads_previous_versions() {

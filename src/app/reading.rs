@@ -317,6 +317,14 @@ impl ReadingRenderer<'_, '_, '_> {
                 let folded = self
                     .callouts
                     .get(&key)
+                    .or_else(|| {
+                        self.callouts.get(&(
+                            self.note.clone(),
+                            self.revision,
+                            self.block_index,
+                            usize::MAX,
+                        ))
+                    })
                     .copied()
                     .unwrap_or(collapsed.unwrap_or(false));
                 let title = self.content(
@@ -1408,7 +1416,14 @@ impl NodusRoot {
                 let editor = editor.read(cx);
                 let index = editor.reading_heading(heading);
                 if let Some(index) = index {
+                    // Reveal folded containers in the destination row. Specific
+                    // user fold choices subsequently override this row default.
+                    let revision = editor.revision();
                     tab.reading_scroll.scroll_to_top_of_item(index);
+                    this.reading_callouts
+                        .retain(|(path, _, block, _), _| path != &note || *block != index);
+                    this.reading_callouts
+                        .insert((note.clone(), revision, index, usize::MAX), false);
                 } else {
                     this.push_toast(
                         ToastKind::Info,

@@ -4,7 +4,38 @@ Nodus remains a native Rust/GPUI application whose workspaces are ordinary
 Markdown folders. The target is familiar note-taking workflows and compatible
 files. Installing development tools does not establish feature parity.
 
-## Rust Anything setup
+## Current workflow coverage (0.4.14 source, 2026-12-25)
+
+This table describes shipped behavior, not cross-platform certification. The
+[README](../README.md) is the user-facing feature guide; the
+[architecture](architecture.md) and [ADRs](adr/) define scope. Windows interaction
+results below are historical and do not certify the redesigned 0.4.14 interface.
+macOS and Linux native interaction remains unverified in this review.
+
+| Workflow | Current support | Limitation or follow-up |
+| --- | --- | --- |
+| Plain Markdown folders | Scan, atomic writes, conflicts, history, recovery, verified backups | No workspace metadata or persistent database index |
+| Navigation | Explorer filtering, split panes, heading outline, WikiLinks, aliases, duplicate-target chooser | Nested headings [#38](https://github.com/ANSHSINGH050404/Nodus/issues/38); block references [#39](https://github.com/ANSHSINGH050404/Nodus/issues/39) |
+| Retrieval | Terms, phrases, exclusions, title/path/tag filters, saved searches and ranked paging | Boolean groups [#45](https://github.com/ANSHSINGH050404/Nodus/issues/45) |
+| Reading mode | Tasks, local images, note embeds, callouts, math, tables, Find and chunk loading | No Live Preview note embeds; nested navigation remains incomplete |
+| Editing | Source mode, inline Live Preview, undo, autosave, literal Find and Replace | Find options [#33](https://github.com/ANSHSINGH050404/Nodus/issues/33) and regex [#34](https://github.com/ANSHSINGH050404/Nodus/issues/34); no block WYSIWYG |
+| Data-only templates | Markdown and a manifest under OS config `Nodus/extensions/`; substitutions and preview | No executable extension code; see README template format |
+| Built-in plugins | Word Count, Writing Prompt, Calendar, Tasks, Kanban, Advanced Templates | Bundled Rust implementations only; installed per device and enabled per workspace; editing needs separate opt-in |
+| Plugin editing | Tasks, Kanban and Advanced Templates use normal undo, recovery and autosave | Editable notes up to 80 KiB outside split mode; no third-party executable plugins or Obsidian JavaScript API |
+| Session and appearance | OS-side state, cursor/scroll positions, per-tab modes, themes and typography | Native keyboard, screen-reader and scaled-window verification [#46](https://github.com/ANSHSINGH050404/Nodus/issues/46), [#47](https://github.com/ANSHSINGH050404/Nodus/issues/47), [#48](https://github.com/ANSHSINGH050404/Nodus/issues/48) |
+| Other formats and sync | Attachments stay ordinary files; user-configured Git sync | No `.canvas`/`.base` editing or Obsidian Sync compatibility claim |
+
+Built-in plugins and data-only templates are separate facilities. Neither loads
+third-party executable code. Unknown Markdown and frontmatter must survive
+unrelated edits verbatim. Remaining correctness and performance work is tracked
+in [#64](https://github.com/ANSHSINGH050404/Nodus/issues/64).
+
+## Historical tooling and verification (pre-0.4.14)
+
+The following increment notes are retained as historical evidence. Their test
+counts, feature gaps and interaction results apply to those increments only.
+
+### Rust Anything setup
 
 [Rust Anything](https://github.com/erkamyaman/rust-anything) migrates supported
 source languages to Rust and compares recorded behavior with a port. Nodus's
@@ -35,7 +66,7 @@ module. No Obsidian source module or executable recording was supplied here.
 No migration bridge, behavioral recording, or `gate` parity result exists for
 Nodus. GPUI interaction and Markdown compatibility require their own tests.
 
-## Compatibility priorities
+### Historical compatibility priorities
 
 | Workflow | Current implementation | Next verification or gap |
 | --- | --- | --- |
@@ -67,7 +98,7 @@ These documents describe intended behavior; they are not proof that Nodus
 matches it. Do not label this application a complete Obsidian clone until the
 remaining workflows have been implemented and verified.
 
-## Verification for this increment
+### Historical verification for the Rust Anything increment
 
 - `scripts/setup-rust-anything.ps1` succeeded, including a repeated setup with
   unchanged Codex entries. The original Codex config was backed up by the tool.

@@ -20,6 +20,7 @@ mod journal;
 mod link_discovery;
 pub mod math;
 mod menus;
+mod motion;
 mod opening;
 mod outline;
 mod plugins;
@@ -88,9 +89,9 @@ use crate::search::SearchHit;
 use crate::update;
 use crate::vault_health::{VaultHealthReport, analyze_vault};
 use crate::workspace::{
-    FileKind, Workspace, WorkspaceLease, atomic_write_if_unchanged, content_revision,
-    create_folder, create_note, create_note_with_contents, modified_time, move_entry,
-    open_external, read_note, rename_entry,
+    FileKind, Workspace, WorkspaceLease, content_revision, create_folder, create_note,
+    create_note_with_contents, modified_time, move_entry, open_external, read_note, rename_entry,
+    write_note_if_unchanged,
 };
 use menus::{MenuTarget, PopupMenu};
 
@@ -239,6 +240,8 @@ pub struct NodusRoot {
     pub graph_hovered: Option<NoteId>,
     pub graph_depth: usize,
     graph_motion: bool,
+    graph_motion_override: Option<bool>,
+    system_reduced_motion: Option<bool>,
     graph_sound_enabled: bool,
     graph_sound: Option<crate::audio::GraphSound>,
     graph_sound_at: Option<Instant>,
@@ -365,7 +368,9 @@ impl NodusRoot {
                 TextFieldEvent::Submit(_) => {}
             },
         );
-        let graph_motion = persisted.graph_motion;
+        let graph_motion_override = persisted.graph_motion;
+        // Keep the initial frame static until the worker reads the preference.
+        let graph_motion = graph_motion_override.unwrap_or(false);
         let graph_sound_enabled = persisted.graph_sound;
         let daily_preferences = persisted.daily_preferences.clone();
         let daily_folder_field = cx.new(|cx| TextField::new("Daily note folder", cx));
@@ -534,6 +539,8 @@ impl NodusRoot {
             graph_hovered: None,
             graph_depth: 2,
             graph_motion,
+            graph_motion_override,
+            system_reduced_motion: None,
             graph_sound_enabled,
             graph_sound: None,
             graph_sound_at: None,
@@ -605,6 +612,7 @@ impl NodusRoot {
             update_download: UpdateDownload::Idle,
         };
 
+        root.watch_motion_preference(cx);
         root.appearance_subscription =
             Some(cx.observe_window_appearance(window, |this, window, cx| {
                 let system_is_light = matches!(
@@ -2561,7 +2569,7 @@ impl NodusRoot {
         };
         let path = runtime.workspace.note_path(note);
         let history = runtime.history.clone();
-        let disk_text = match read_note(&path) {
+        let disk_text = match runtime.workspace.read_note(note) {
             Ok(text) => text,
             Err(error) => {
                 self.push_toast(
@@ -2593,7 +2601,14 @@ impl NodusRoot {
         if disk_text != text {
             if let Err(error) = history
                 .capture_before_write(note, &disk_text)
-                .and_then(|_| atomic_write_if_unchanged(&path, &text, expected_revision))
+                .and_then(|_| {
+                    write_note_if_unchanged(
+                        runtime.workspace.root(),
+                        note,
+                        &text,
+                        expected_revision,
+                    )
+                })
             {
                 self.push_toast(
                     ToastKind::Error,
@@ -2657,7 +2672,7 @@ impl NodusRoot {
             return;
         };
         let path = runtime.workspace.note_path(&note);
-        let current_disk = match read_note(&path) {
+        let current_disk = match runtime.workspace.read_note(&note) {
             Ok(text) => text,
             Err(error) => {
                 self.push_toast(
@@ -2698,8 +2713,9 @@ impl NodusRoot {
                     .history
                     .capture_before_write(&note, &current_disk)
                     .and_then(|_| {
-                        atomic_write_if_unchanged(
-                            &path,
+                        write_note_if_unchanged(
+                            runtime.workspace.root(),
+                            &note,
                             &local_text,
                             content_revision(&current_disk),
                         )
@@ -3789,8 +3805,7 @@ impl NodusRoot {
         let Some(runtime) = &self.runtime else {
             return;
         };
-        let path = runtime.workspace.note_path(&note);
-        let expected_current = match read_note(&path) {
+        let expected_current = match runtime.workspace.read_note(&note) {
             Ok(contents) => contents,
             Err(error) => {
                 self.push_toast(
@@ -3851,7 +3866,7 @@ impl NodusRoot {
             return;
         };
         let path = runtime.workspace.note_path(&note);
-        let current = match read_note(&path) {
+        let current = match runtime.workspace.read_note(&note) {
             Ok(current) => current,
             Err(error) => {
                 self.push_toast(
@@ -3873,7 +3888,14 @@ impl NodusRoot {
         let result = runtime
             .history
             .capture_before_write(&note, &current)
-            .and_then(|_| atomic_write_if_unchanged(&path, &contents, content_revision(&current)));
+            .and_then(|_| {
+                write_note_if_unchanged(
+                    runtime.workspace.root(),
+                    &note,
+                    &contents,
+                    content_revision(&current),
+                )
+            });
         if let Err(error) = result {
             self.push_toast(
                 ToastKind::Error,

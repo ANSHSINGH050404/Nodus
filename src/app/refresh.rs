@@ -146,6 +146,9 @@ impl NodusRoot {
 
     /// Rotation of the refresh glyph in radians while a refresh is visible.
     pub fn refresh_spin_angle(&self) -> Option<f32> {
+        if !self.graph_motion {
+            return None;
+        }
         let started = self.refresh_spin_started?;
         let turns = started.elapsed().as_secs_f32() / REFRESH_SPIN_PERIOD.as_secs_f32();
         Some(turns.fract() * std::f32::consts::TAU)
@@ -154,6 +157,11 @@ impl NodusRoot {
     /// Request frames until the spin reaches its stopping point, then clear it
     /// so an idle window schedules no animation work.
     pub fn advance_refresh_spin(&mut self, window: &mut Window) {
+        if !self.graph_motion {
+            self.refresh_spin_started = None;
+            self.refresh_spin_until = None;
+            return;
+        }
         if self.refresh_spin_started.is_none() {
             self.refresh_spin_until = None;
             return;

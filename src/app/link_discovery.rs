@@ -332,7 +332,12 @@ impl NodusRoot {
                     if read_note(&path)? != current {
                         anyhow::bail!("Source changed while linking. Refresh mentions.");
                     }
-                    atomic_write_if_unchanged(&path, &updated, content_revision(&current))?;
+                    write_note_if_unchanged(
+                        &root,
+                        &mention.source,
+                        &updated,
+                        content_revision(&current),
+                    )?;
                     Ok(updated)
                 })
                 .await;

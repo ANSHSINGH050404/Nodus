@@ -196,6 +196,7 @@ impl NodusRoot {
         cx.spawn(async move |weak, cx| {
             let _lease = lease;
             let work_path = path.clone();
+            let work_root = root.clone();
             let work_task = task.clone();
             let result = cx
                 .background_executor()
@@ -209,7 +210,12 @@ impl NodusRoot {
                         if read_note(&work_path)? != source {
                             anyhow::bail!("This note changed. Refresh before completing the task");
                         }
-                        atomic_write_if_unchanged(&work_path, &updated, content_revision(&source))?;
+                        write_note_if_unchanged(
+                            &work_root,
+                            &work_task.note,
+                            &updated,
+                            content_revision(&source),
+                        )?;
                         Ok(updated)
                     })()
                 })

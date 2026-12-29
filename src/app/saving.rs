@@ -41,7 +41,7 @@ impl NodusRoot {
             return;
         };
         let request = SaveRequest {
-            path: runtime.workspace.note_path(note),
+            root: runtime.workspace.root().to_path_buf(),
             note: note.clone(),
             text: editor.read(cx).text().to_owned(),
             expected_revision: tab.disk_revision,

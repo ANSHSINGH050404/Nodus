@@ -147,12 +147,17 @@ impl NodusRoot {
             panel = panel.child(
                 div()
                     .flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
                     .justify_between()
                     .items_center()
                     .gap(px(8.0))
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .text_sm()
                             .text_color(theme.fg)
                             .child(draft.note.to_string()),
@@ -160,7 +165,7 @@ impl NodusRoot {
                     .child(
                         secondary_button(
                             SharedString::from(format!("preview-draft-{}", draft.id)),
-                            "Preview",
+                            "Preview and restore",
                             theme,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -200,12 +205,17 @@ impl NodusRoot {
             panel = panel.child(
                 div()
                     .flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
                     .justify_between()
                     .items_center()
                     .gap(px(8.0))
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .text_sm()
                             .text_color(theme.fg)
                             .child(entry.relative.display().to_string()),
