@@ -218,7 +218,8 @@ export default function GraphField() {
     }
 
     const draw = (now: number) => {
-      const delta = Math.min(48, now - last)
+      // A queued frame can predate effect startup or a visibility reset.
+      const delta = Math.max(0, Math.min(48, now - last))
       last = now
 
       if (inView && !document.hidden) {

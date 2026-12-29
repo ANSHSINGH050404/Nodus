@@ -32,6 +32,24 @@ for (const path of ['/', '/download', '/guide', '/support', '/privacy', '/change
   })
 }
 
+test('graph handles a frame timestamp earlier than animation startup', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  await page.addInitScript(() => {
+    const requestFrame = window.requestAnimationFrame.bind(window)
+    window.requestAnimationFrame = (callback) => requestFrame((time) => callback(time - 1000))
+  })
+  await page.goto('/')
+  await page.getByText('Explore the graph', { exact: false }).click()
+  const canvas = page.locator('.graph-canvas')
+  await canvas.scrollIntoViewIfNeeded()
+  await expect(canvas).toBeVisible()
+  await page.evaluate(() => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+  }))
+  expect(errors).toEqual([])
+})
+
 test('instrument previews preserve search, links, and keyboard graph navigation', async ({ page }) => {
   await page.goto('/')
   await page.getByText('Try it ↗', { exact: true }).click()

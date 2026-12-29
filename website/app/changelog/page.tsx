@@ -11,6 +11,18 @@ export default function ChangelogPage() {
       <article>
         <h2>Version {RELEASE_VERSION}</h2>
         <section className="download-row">
+          <h3>Safer saves and more reliable editing</h3>
+          <ul>
+            <li>Note saves recheck workspace paths and their ancestors, and linked workspace folders resolve safely.</li>
+            <li>Renaming or moving a note preserves its Version History, with rollback if the operation fails.</li>
+            <li>External reload keeps the cursor collapsed. Find selection scopes stay aligned through edits and undo, and IME input uses the correct text offsets.</li>
+            <li>Boolean search opens the matching branch. Long-note reading preserves single-column table rows, reference links across chunks, and hidden frontmatter.</li>
+            <li>Updated Linux desktop integration dependencies to fix a D-Bus denial-of-service issue.</li>
+          </ul>
+          <p>Windows is unsigned. The universal macOS app is ad-hoc signed without Apple notarization. Linux requires glibc 2.35 or newer. See the <Link href="/guide">installation guide</Link> and verify the SHA-256 checksum for your download.</p>
+        </section>
+        <h2>Version 0.4.14</h2>
+        <section className="download-row">
           <h3>A calmer workspace and refreshed branding</h3>
           <ul>
             <li>Charcoal-green and warm-paper surfaces with Mint and Forest accents, while Classic and imported themes retain their palettes.</li>
