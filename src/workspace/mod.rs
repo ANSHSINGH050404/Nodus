@@ -101,15 +101,17 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    /// Open an existing folder. The path is made absolute but symlinks are not
-    /// resolved, so the workspace keeps the name the user chose.
+    /// Open an existing folder. The root is resolved canonically so save
+    /// validation can recheck its ancestry for replaced parents; the workspace
+    /// name still comes from the path the user chose.
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
-        let root = std::path::absolute(root.as_ref())
-            .with_context(|| format!("could not resolve {}", root.as_ref().display()))?;
-        if !root.is_dir() {
-            bail!("{} is not a folder", root.display());
+        let requested = root.as_ref();
+        if !requested.is_dir() {
+            bail!("{} is not a folder", requested.display());
         }
-        let name = root
+        let root = fs::resolve_root(requested)
+            .with_context(|| format!("could not resolve {}", requested.display()))?;
+        let name = requested
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .filter(|name| !name.is_empty())

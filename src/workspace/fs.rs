@@ -34,8 +34,9 @@ pub fn write_note_if_unchanged(
     })
 }
 
-/// Workspace::open resolves roots canonically. Recheck their entire ancestry:
-/// a regular-looking root can be redirected through a newly replaced parent.
+/// Workspace::open resolves roots canonically through [`resolve_root`].
+/// Recheck their entire ancestry: a regular-looking root can be redirected
+/// through a newly replaced parent.
 pub(super) fn validate_workspace_root(root: &Path) -> Result<()> {
     for ancestor in root.ancestors().filter(|path| !path.as_os_str().is_empty()) {
         let metadata = fs::symlink_metadata(ancestor).with_context(|| {
@@ -49,6 +50,40 @@ pub(super) fn validate_workspace_root(root: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Resolve a workspace root to its canonical form. Verbatim Windows prefixes
+/// are dropped when the path still works without them, so session keys and
+/// displayed paths keep their ordinary form.
+pub(super) fn resolve_root(path: &Path) -> Result<PathBuf> {
+    let resolved =
+        fs::canonicalize(path).with_context(|| format!("could not resolve {}", path.display()))?;
+    Ok(strip_verbatim(resolved))
+}
+
+#[cfg(windows)]
+fn strip_verbatim(resolved: PathBuf) -> PathBuf {
+    let Some(text) = resolved.to_str() else {
+        return resolved;
+    };
+    let stripped = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}").into()
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        return resolved;
+    };
+    // Keep the verbatim form only when the ordinary path cannot be used.
+    if stripped.is_dir() {
+        stripped
+    } else {
+        resolved
+    }
+}
+
+#[cfg(not(windows))]
+fn strip_verbatim(resolved: PathBuf) -> PathBuf {
+    resolved
 }
 
 fn persist_note(
@@ -501,6 +536,45 @@ mod tests {
             .is_err()
         );
         assert_eq!(read_note(&external_note).unwrap(), "saved");
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn opening_through_a_linked_parent_reads_and_saves_notes() {
+        let base = tempfile::tempdir().unwrap();
+        let real = base.path().join("Real");
+        fs::create_dir(&real).unwrap();
+        atomic_write(&real.join("A.md"), "saved").unwrap();
+        #[cfg(unix)]
+        let linked = {
+            let link = base.path().join("Link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            link
+        };
+        #[cfg(windows)]
+        let linked = {
+            let link = base.path().join("Link");
+            assert!(std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", "New-Item -ItemType Junction -Path $env:NODUS_TEST_LINK -Target $env:NODUS_TEST_TARGET -ErrorAction Stop | Out-Null"])
+                .env("NODUS_TEST_LINK", &link)
+                .env("NODUS_TEST_TARGET", &real)
+                .status().unwrap().success());
+            link
+        };
+        let workspace = super::super::Workspace::open(&linked).unwrap();
+        assert_eq!(workspace.name(), "Link");
+        let note = NoteId::parse("A.md").unwrap();
+        assert_eq!(workspace.read_note(&note).unwrap(), "saved");
+        assert!(
+            write_note_if_unchanged(
+                workspace.root(),
+                &note,
+                "local edits",
+                content_revision("saved")
+            )
+            .is_ok()
+        );
+        assert_eq!(read_note(&real.join("A.md")).unwrap(), "local edits");
     }
 
     #[test]
