@@ -2271,7 +2271,7 @@ dependencies = [
  "futures",
  "gpui-macros",
  "gpui_collections",
- "gpui_http_client",
+ "gpui_http_client 0.2.2",
  "gpui_media",
  "gpui_refineable",
  "gpui_semantic_version",
@@ -2387,6 +2387,24 @@ dependencies = [
  "url",
  "zed-async-tar",
  "zed-reqwest",
+]
+
+[[package]]
+name = "gpui_http_client"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d2edae5a297bdf0a19a91d7d6ec370d85ae18cd966690c3aa004d5578b4c85b"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "futures",
+ "http",
+ "http-body",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "url",
 ]
 
 [[package]]
@@ -3591,7 +3609,7 @@ dependencies = [
  "dirs 7.0.0",
  "fs2",
  "gpui",
- "gpui_http_client",
+ "gpui_http_client 0.3.0",
  "latex-rust",
  "libc",
  "open",
