@@ -1,5 +1,16 @@
 # Dependency health
 
+## Advisory follow-up, 2026-12-30
+
+RustSec advisories RUSTSEC-2026-0740 (zbus) and RUSTSEC-2026-0741 (zvariant)
+were published on 2026-12-29, after the release lockfile was audited, and both
+flag the versions shipped in 0.4.15. The lockfile now uses `zbus` and
+`zbus_macros` 5.19.2 and `zvariant` 5.15.2, the patched releases named by the
+advisories. No other packages changed.
+
+The `cargo audit --deny yanked` gate remains enabled and the maintenance
+warnings in the inventory below are unchanged.
+
 ## Release security update, 2026-12-29
 
 The 0.4.15 release lockfile upgrades `zbus` and `zbus_macros` to 5.19.1
