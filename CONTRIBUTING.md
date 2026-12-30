@@ -17,7 +17,7 @@ contributions are released under the [MIT License](LICENSE).
 ## Development setup
 
 Install a Rust toolchain. The crate uses Rust 2024 and declares
-`rust-version = "1.85"`. Platform prerequisites match what CI installs; see
+`rust-version = "1.87"`. Platform prerequisites match what CI installs; see
 [Build](README.md#build) and [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
 Windows development in this repository targets
